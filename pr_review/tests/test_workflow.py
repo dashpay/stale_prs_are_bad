@@ -91,6 +91,34 @@ class PermissionTests(unittest.TestCase):
             self.assertNotIn('permissions', job, name)
 
 
+class PythonSetupTests(unittest.TestCase):
+    """The engine runs on Python 3.12 whichever runner picks the job up.
+
+    The runner's own python3 is used only when it is 3.12; anything else,
+    including no python3 at all, installs 3.12. Both happen before any step
+    runs python3, so no step can run on a Python the engine is not tested on.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.steps = yaml.safe_load(WORKFLOW.read_text())['jobs']['reconcile']['steps']
+        cls.names = [step.get('name') for step in cls.steps]
+
+    def test_only_a_3_12_runner_python_skips_the_install(self):
+        check = self.steps[self.names.index("Check the runner's Python")]
+        self.assertEqual(check.get('id'), 'python')
+        self.assertIn('sys.version_info[:2] != (3, 12)', check['run'])
+        install = self.steps[self.names.index('Set up Python 3.12')]
+        self.assertEqual(install['with']['python-version'], '3.12')
+        self.assertEqual(re.sub(r'\s+', ' ', install['if']).strip(), "steps.python.outputs.present != 'true'")
+
+    def test_python_is_settled_before_any_step_runs_it(self):
+        settled = self.names.index('Set up Python 3.12')
+        self.assertLess(self.names.index("Check the runner's Python"), settled)
+        for step in self.steps[:self.names.index("Check the runner's Python")] + self.steps[self.names.index("Check the runner's Python") + 1:settled]:
+            self.assertNotIn('python3', step.get('run') or '', step.get('name'))
+
+
 class VerdictPostTests(unittest.TestCase):
     """The last step hands this run's verdicts to the dashboard.
 
