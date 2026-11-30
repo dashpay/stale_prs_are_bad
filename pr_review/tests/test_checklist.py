@@ -1174,8 +1174,8 @@ class RecordTests(unittest.TestCase):
         self.policy, self.pr = bartek()
         self.pr['controller_state'] = None
 
-    def publish(self, pr, result, now=LATER):
-        api = Mock()
+    def publish(self, pr, result, now=LATER, api=None):
+        api = api or Mock()
         api.state_comment_body.side_effect = GitHub.state_comment_body
         api.snapshot.return_value = copy.deepcopy(pr)
         api.pull.return_value = copy.deepcopy(pr)
@@ -1198,6 +1198,27 @@ class RecordTests(unittest.TestCase):
         settled['controller_state'] = record
         settled['controller_comment_id'] = move_comment_id
         return settled
+
+    def test_a_stale_request_is_withdrawn_without_unsettling_the_published_verdict(self):
+        # Waiting on its author, with an owner of a touched area still asked:
+        # the request goes, and the verdict already on the head is not
+        # flipped to pending and back to do it.
+        result = evaluate(self.policy, self.pr, NOW, LATER)
+        pr = dict(self.settled(self.pr, result), requested_reviewers=['romchornyi'])
+        api = self.publish(pr, result)
+        api.withdraw_reviewers.assert_called_once_with(pr['number'], ['romchornyi'])
+        self.assertFalse(any(c.args[1] == 'pending' and 'Evaluating' in c.args[2] for c in api.post_status.call_args_list))
+        self.assertEqual(api.post_status.call_args.args[1], result['status'])
+
+    def test_a_refused_withdrawal_still_publishes_the_verdict(self):
+        result = evaluate(self.policy, self.pr, NOW, LATER)
+        pr = dict(self.settled(self.pr, result), requested_reviewers=['romchornyi'])
+        api = Mock()
+        api.withdraw_reviewers.side_effect = main.GitHubError('refused')
+        with patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.publish(pr, result, api=api)
+        self.assertEqual(api.post_status.call_args.args[1], result['status'])
+        self.assertIn('could not withdraw romchornyi', err.getvalue())
 
     def test_an_evidence_only_change_refreshes_the_record_in_place_and_posts_nothing(self):
         result = evaluate(self.policy, self.pr, NOW, LATER)

@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 
 from pr_review import main
 from pr_review.github import GitHubError
-from pr_review.policy import NUDGE_MARKER, nudged_at
-from pr_review.tests.test_policy import fixture, NOW, platform_policy
+from pr_review.policy import NUDGE_MARKER, evaluate, nudged_at
+from pr_review.tests.test_policy import HEAD, fixture, NOW, platform_policy
 
 
 @contextlib.contextmanager
@@ -612,6 +612,73 @@ class NudgeTests(unittest.TestCase):
         self.assertIn('PR #7: could not ask thepastaclaw to review; will retry', said)
         self.assertEqual([c.args[1].split('\n')[1] for c in self.api.comment.call_args_list],
                          ['@thepastaclaw review', '@coderabbitai review'])
+
+
+class StaleRequestTests(unittest.TestCase):
+    """A request for someone the policy names lasts while their review is wanted."""
+
+    def setUp(self):
+        self.policy, self.pr = fixture()
+        self.policy['areas'].append(dict(id='core', paths=['packages/core/'], owners=['core-owner'], reviewers=[]))
+        # Written by somebody who owns neither area, so both need an approval.
+        self.pr.update(author='someone', files=[{'filename': 'packages/drive/a.rs'}, {'filename': 'packages/core/b.rs'}],
+                       comments=[dict(id=3, user='someone', body=f'/self-reviewed {HEAD}',
+                                      created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')])
+        self.pr['permissions'].update({'someone': 'write', 'core-owner': 'write'})
+
+    def review(self, user, state):
+        self.pr['reviews'].append(dict(id=len(self.pr['reviews']) + 10, user=user, state=state, commit_id=HEAD,
+                                       submitted_at=NOW, body=''))
+
+    def stale(self, *requested):
+        pr = dict(self.pr, requested_reviewers=list(requested))
+        result = evaluate(self.policy, pr, NOW, NOW)
+        return result['state'], main.stale_requests(self.policy, pr, result)
+
+    def test_a_bot_finding_takes_every_request_back(self):
+        # The move is the author's until the finding is answered, and nobody
+        # is asked to review code that is about to change.
+        self.review('thepastaclaw', 'CHANGES_REQUESTED')
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-author', ['owner', 'core-owner']))
+
+    def test_once_an_area_is_covered_its_other_people_are_let_go(self):
+        # One approval per area is enough: the other owner of a covered area
+        # has nothing left to do here.
+        self.review('reviewer', 'APPROVED')
+        self.assertEqual(self.stale('owner', 'core-owner'), ('ready-for-human', ['owner']))
+
+    def test_a_pull_request_ready_to_merge_asks_nobody(self):
+        self.review('reviewer', 'APPROVED')
+        self.review('core-owner', 'APPROVED')
+        self.assertEqual(self.stale('owner'), ('ready-to-merge', ['owner']))
+
+    def test_during_a_human_objection_the_other_areas_stay_asked(self):
+        # The author answers one reviewer's objection; the owners of areas
+        # nobody has approved can review in parallel, and their approval
+        # outlives a fix to a different area.
+        self.review('reviewer', 'CHANGES_REQUESTED')
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-author', []))
+
+    def test_a_build_or_an_unreadable_snapshot_changes_nothing(self):
+        # A new head with the same diff waits for its build with every review
+        # still carried; taking the requests back and asking again on green
+        # would notify every reviewer on every branch update.
+        self.pr['build'] = 'running'
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-build', []))
+        self.pr.update(build='green', complete=False)
+        self.assertEqual(self.stale('owner', 'core-owner'), ('configuration-error', []))
+
+    def test_only_people_the_policy_names_are_touched(self):
+        # A bot somebody asked for, or a person the policy does not name, is
+        # somebody else's request.
+        self.review('thepastaclaw', 'CHANGES_REQUESTED')
+        self.assertEqual(self.stale('thepastaclaw', 'outsider', 'owner'), ('waiting-author', ['owner']))
+
+    def test_logins_compare_whatever_their_case(self):
+        # GitHub spells a login its own way and the policy file its own; the
+        # request is withdrawn under GitHub's spelling.
+        self.review('reviewer', 'APPROVED')
+        self.assertEqual(self.stale('Owner', 'Core-Owner'), ('ready-for-human', ['Owner']))
 
 
 if __name__ == '__main__':

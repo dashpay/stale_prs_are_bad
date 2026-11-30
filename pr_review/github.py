@@ -1236,3 +1236,8 @@ class GitHub:
         if not users:
             return None
         return self.request("POST", f"{self.root}/pulls/{number}/requested_reviewers", {"reviewers": list(users)})
+
+    def withdraw_reviewers(self, number, users):
+        if not users:
+            return None
+        return self.request("DELETE", f"{self.root}/pulls/{number}/requested_reviewers", {"reviewers": list(users)})

@@ -730,6 +730,30 @@ def nudge(api, pr, result, allowance):
     return posted
 
 
+def stale_requests(policy, pr, result):
+    """Requested people the policy names whose review is not wanted now.
+
+    Asking them is this controller's job, so taking the ask back is too. They
+    stay asked while an area they can approve still needs an approval and the
+    bots and the author are done with it — during a human objection as well,
+    so the other areas can be reviewed in parallel. A pull request waiting on
+    its build keeps everyone: a new head with the same diff waits there with
+    every review carried, and asking again on green would notify every
+    reviewer on every branch update. Nobody the policy does not name is
+    touched: whoever asked a bot, or a person outside it, made their own
+    request.
+    """
+    if result['state'] in {'configuration-error', 'waiting-build'}:
+        return []
+    keep = {login.lower() for login in result.get('reviewers') or []}
+    keep |= {login.lower() for area in result.get('approvals') or []
+             if not area['owned'] and not area['approved_by'] for login in area['approvers']}
+    roster = {login.lower() for area in policy['areas'] + [policy['fallback']]
+              for login in area['owners'] + area['reviewers']}
+    return [login for login in pr.get('requested_reviewers') or []
+            if login.lower() in roster and login.lower() not in keep]
+
+
 def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, confirmed=None):
     """Publish only after revalidating the PR and its policy evidence.
 
@@ -796,6 +820,17 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
 
     ready = result['state'] == 'ready-for-human'
     requested = set(pr.get('requested_reviewers', []))
+    # Before deciding whether anything else has to change: withdrawing a
+    # request is not a reason to set the status pending, and a verdict that
+    # is already green must not flicker for it.
+    stale = stale_requests(policy, pr, result)
+    if stale:
+        try:
+            api.withdraw_reviewers(pr['number'], stale)
+            requested -= set(stale)
+        except GitHubError:
+            print(f"PR #{pr['number']}: could not withdraw {', '.join(stale)}; the next run tries again",
+                  file=sys.stderr)
     missing = [u for u in result.get('reviewers', []) if u not in requested] if ready else []
     labels = pr.get('labels', [])
     wanted = ({LABEL_FOR_STATE[result['state']]} if result['state'] in LABEL_FOR_STATE else set()) \
