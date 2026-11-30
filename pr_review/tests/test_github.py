@@ -363,6 +363,22 @@ class BuildVerdictTests(unittest.TestCase):
         raw["user"]["type"] = "User"
         self.assertFalse(GitHub._pr(raw)["author_is_bot"])
 
+    def test_the_snapshot_names_the_trunk_of_a_github_stack(self):
+        # A pull request above the bottom of a GitHub stack targets the branch
+        # below it, but GitHub holds it to the rules of the stack's base. The
+        # REST pull request carries that base, on the listing and on a single
+        # read alike.
+        raw = {"number": 6364, "user": {"login": "Claudius-Maginificent", "type": "User"},
+               "head": {"sha": "a" * 40}, "base": {"ref": "chore/gitleaks-clean-tree", "sha": "b" * 40},
+               "stack": {"base": {"ref": "v5.2-dev", "sha": "c" * 40}, "id": 4246699, "number": 6367,
+                         "position": 2, "size": 2},
+               "draft": False, "state": "open", "created_at": "2026-11-27T14:11:18Z",
+               "html_url": "https://github.com/dashpay/platform/pull/6364", "title": "t"}
+        pr = GitHub._pr(raw)
+        self.assertEqual((pr["base"], pr["stack_base"]), ("chore/gitleaks-clean-tree", "v5.2-dev"))
+        del raw["stack"]
+        self.assertIsNone(GitHub._pr(raw)["stack_base"])
+
     def test_someone_the_listing_omits_is_asked_about_directly(self):
         # An organisation's own members reach a repository through the
         # organisation, and a repository-scoped token does not enumerate them.

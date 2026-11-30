@@ -509,6 +509,10 @@ class GitHub:
                 "head": _text(raw["head"]["sha"], "head SHA"),
                 "base": _text(raw["base"]["ref"], "base branch"),
                 "base_sha": _text(raw["base"]["sha"], "base SHA"),
+                # In a GitHub stack, the branch the whole stack merges into.
+                # GitHub holds every pull request in the stack to that
+                # branch's rules, not to those of the branch it targets.
+                "stack_base": _text(raw["stack"]["base"]["ref"], "stack base branch") if raw.get("stack") else None,
                 "created_at": _text(raw["created_at"], "PR creation time"),
                 "draft": raw["draft"], "state": raw["state"],
                 "url": _text(raw["html_url"], "PR URL"), "title": raw["title"],
