@@ -466,10 +466,13 @@ fn engine_available(inp: &Inputs<'_>, repo: &str) -> bool {
 
 fn tracked_pr(s: &ScoredPr, inp: &Inputs<'_>) -> PrOut {
     let raw = &s.pr.raw;
-    let governed = inp
-        .policies
-        .get(&raw.repo)
-        .is_some_and(|p| p.governs(&raw.base_ref));
+    // A pull request above the bottom of a GitHub stack targets the branch
+    // below it, but the engine holds it to the stack's base and judges it.
+    let governed = s.policy_state.is_some()
+        || inp
+            .policies
+            .get(&raw.repo)
+            .is_some_and(|p| p.governs(&raw.base_ref));
     let state = s.policy_state.as_ref();
     let stage = stage(
         raw.is_draft,
@@ -1192,6 +1195,26 @@ mod tests {
         let alice = person(&d, "alice");
         assert_eq!(alice.wip.get(REPO), Some(&1));
         assert_eq!(alice.authored.len(), 3);
+    }
+
+    #[test]
+    fn a_pull_request_mid_stack_is_governed_when_the_engine_judged_it() {
+        // Above the bottom of a GitHub stack a pull request targets the branch
+        // below it, yet GitHub holds it to the stack's base, and so does the
+        // engine. Its verdict is what says it is governed.
+        let scored = vec![scored(
+            2,
+            "alice",
+            "chore/below-in-stack",
+            Some(engine_state("waiting-bots")),
+        )];
+        let engine = HashMap::from([(
+            REPO.to_string(),
+            HashMap::from([(2, engine_state("waiting-bots"))]),
+        )]);
+        let d = board(&scored, &engine);
+        assert_ne!(d.prs[0].stage, Stage::NotGoverned);
+        assert_eq!(person(&d, "alice").wip.get(REPO), Some(&1));
     }
 
     #[test]

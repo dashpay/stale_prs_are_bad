@@ -1533,6 +1533,20 @@ class StaleMarkTests(unittest.TestCase):
         # What the history read answers: the comments, each with who last edited it.
         return {4660: {'comments': list(comments), 'lifecycle_at': None}}
 
+    def test_a_pull_request_mid_stack_keeps_its_marks(self):
+        # It targets a feature branch, but its stack's base is governed: the
+        # marks are this controller's current verdict, and clearing them would
+        # undo every run's labels on the next sweep.
+        pr = dict(self.pr('chore/gitleaks-clean-tree', ['waiting-bots'], f'{CHECKLIST_START}\nx\n{CHECKLIST_END}'),
+                  stack_base='v4.2-dev')
+        record = main.state_record({}, {'number': 4660, 'head': 'a' * 40, 'state': 'waiting-bots', 'admitted_at': None, 'ready_since': None}, 'c' * 64)
+        api = Mock()
+        api.histories.return_value = self.history(dict(id=7, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                                       body=GitHub.state_comment_body(record, main.POINTER)))
+        main.clear_marks(api, self.policy, [pr], apply=True)
+        api.set_label.assert_not_called()
+        api.remove_checklist.assert_not_called()
+
     def test_labels_and_block_are_cleared_when_the_base_leaves_the_policy(self):
         # dashpay/platform#4660: rebased onto a feature branch, and two days
         # later still wearing `waiting-bots` and `bot-review-skipped` from the

@@ -284,6 +284,23 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(governs(p, None))
         self.assertFalse(governs(p, ''))
 
+
+    def test_a_pull_request_mid_stack_is_held_to_its_stacks_trunk(self):
+        # dashpay/platform#6364 sat above #6350 in a GitHub stack into
+        # v5.2-dev. GitHub holds every pull request in a stack to the rules of
+        # the stack's base, so it needed the required PR Hygiene status; read
+        # by the branch it targets directly it was outside the policy, got no
+        # status at all, and the stack could not merge.
+        p, pr = fixture()
+        pr.update(base='chore/gitleaks-clean-tree', stack_base='v4.2-dev')
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
+        # It asks for a human's attention like any other, so it takes a slot.
+        self.assertEqual(admit(p, [pr], NOW), {1: NOW})
+        # The same branch outside a stack is somebody's feature branch, and
+        # GitHub holds it to nothing of the trunk's.
+        pr['stack_base'] = None
+        self.assertIn('PR is outside the active policy scope', evaluate(p, pr, NOW, NOW)['blockers'])
+        self.assertEqual(admit(p, [pr], NOW), {})
     def test_only_the_star_is_a_pattern(self):
         # GitHub's rules also know `?`, `[...]` and `**`; read literally here
         # they would match nothing and quietly take a branch out of the policy,
