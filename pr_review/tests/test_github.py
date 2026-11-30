@@ -363,6 +363,36 @@ class BuildVerdictTests(unittest.TestCase):
         raw["user"]["type"] = "User"
         self.assertFalse(GitHub._pr(raw)["author_is_bot"])
 
+    def test_the_newest_request_for_each_person_names_who_made_it(self):
+        # GraphQL names an app by its bare login; this controller knows itself
+        # as `github-actions[bot]`. A deleted requester resolves to nothing,
+        # and a team request names no person.
+        api = GitHub("dashpay/platform")
+        event = lambda actor, login: {"actor": actor, "requestedReviewer": {"login": login} if login else {}}
+        engine = {"login": "github-actions", "__typename": "Bot"}
+        answer = {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [
+            event({"login": "ZocoLini", "__typename": "User"}, "xdustinface"),
+            event(engine, "romchornyi"),
+            event(engine, "xdustinface"),
+            event(None, "ghostly"),
+            event(engine, None)]}}}}}
+        with patch.object(api, "request", return_value=answer):
+            requesters = api.review_requesters(5281)
+        self.assertEqual(requesters, {"xdustinface": "github-actions[bot]", "romchornyi": "github-actions[bot]",
+                                      "ghostly": None})
+        # A partial answer can hold a null node: that is an unreadable
+        # timeline, not a crash that ends the run.
+        # So is an answer that carries errors beside its data: an event it
+        # could not resolve may be the newest request for somebody, and
+        # without it an older request would be read as the standing one.
+        errored = dict(answer, errors=[{"type": "NOT_FOUND", "message": "Could not resolve"}])
+        for partial in ({"data": {"repository": None}},
+                        {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [None]}}}}},
+                        errored):
+            with patch.object(api, "request", return_value=partial):
+                with self.assertRaises(GitHubError):
+                    api.review_requesters(5281)
+
     def test_the_snapshot_names_the_trunk_of_a_github_stack(self):
         # A pull request above the bottom of a GitHub stack targets the branch
         # below it, but GitHub holds it to the rules of the stack's base. The

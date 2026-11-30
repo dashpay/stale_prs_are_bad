@@ -1240,3 +1240,46 @@ class GitHub:
         if not users:
             return None
         return self.request("POST", f"{self.root}/pulls/{number}/requested_reviewers", {"reviewers": list(users)})
+
+    def review_requesters(self, number):
+        """Who made each review request: requested login, lowercased, to the requester's login.
+
+        The newest request for a person is the one standing. A requester GitHub
+        no longer resolves, a deleted account, reads as None, and so does a
+        request older than the hundred newest: neither is this controller's.
+        """
+        owner, repo = self.repo.split("/")
+        query = """query($owner:String!, $repo:String!, $number:Int!) {
+          repository(owner:$owner, name:$repo) {
+            pullRequest(number:$number) {
+              timelineItems(last:100, itemTypes:[REVIEW_REQUESTED_EVENT]) {
+                nodes { ... on ReviewRequestedEvent {
+                  actor { login __typename }
+                  requestedReviewer { ... on User { login } }
+                } }
+              }
+            }
+          }
+        }"""
+        response = self.request("POST", "graphql", {"query": query, "variables": {
+            "owner": owner, "repo": repo, "number": number}})
+        try:
+            # An event GitHub could not resolve may be somebody's newest
+            # request; reading on without it would credit an older one.
+            if response.get("errors"):
+                raise GitHubError("Incomplete review request timeline")
+            nodes = response["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
+            requesters = {}
+            for node in nodes:
+                login = (node.get("requestedReviewer") or {}).get("login")
+                if isinstance(login, str):
+                    actor = node.get("actor")
+                    requesters[login.lower()] = _graphql_login(actor) if isinstance(actor, dict) else None
+            return requesters
+        except (KeyError, TypeError, AttributeError) as error:
+            raise GitHubError("Incomplete review request timeline") from error
+
+    def withdraw_reviewers(self, number, users):
+        if not users:
+            return None
+        return self.request("DELETE", f"{self.root}/pulls/{number}/requested_reviewers", {"reviewers": list(users)})

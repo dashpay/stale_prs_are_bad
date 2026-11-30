@@ -16,7 +16,8 @@ from .github import (AREAS_KEPT, DIFF_MARKER, STATE_MARKER, STATE_PATTERN, GitHu
                      parse_controller_diff, parse_controller_state)
 from .policy import (CHECKLIST_END, CHECKLIST_START, LABEL_FOR_STATE, MOVE_MARKER, NUDGE_MARKER, RETIRED_LABELS,
                      STATE_LABELS, THREAD_LEFT_OPEN, admit, codeowners, diff_print, effective_admission, evaluate,
-                     fingerprint, governs, is_engine, machine_author, missing_paths, trunk, validate_policy)
+                     fingerprint, governs, is_engine, machine_author, missing_paths, trunk, validate_policy,
+                     _latest_reviews)
 from .registry import POLICIES, entry_for, load_registry, policy_path
 
 WAIVED_LABEL = 'bot-review-skipped'
@@ -730,6 +731,34 @@ def nudge(api, pr, result, allowance):
     return posted
 
 
+def stale_requests(pr, result):
+    """Requested people whose review is not wanted now.
+
+    They stay asked while an area they can approve still needs an approval and
+    the bots and the author are done with it — during a human objection as
+    well, so the other areas can be reviewed in parallel — and while an
+    objection of theirs stands. A pull request
+    waiting on its build keeps everyone: a new head with the same diff waits
+    there with every review carried, and asking again on green would notify
+    every reviewer on every branch update. Only the requests this controller
+    made are its to take back; `publish` asks GitHub who made each one.
+    """
+    if result['state'] in {'configuration-error', 'waiting-build'}:
+        return []
+    keep = {login.lower() for login in result.get('reviewers') or []}
+    keep |= {login.lower() for area in result.get('approvals') or []
+             if not area['owned'] and not area['approved_by'] for login in area['approvers']}
+    # Whoever still holds an objection, by a change request or in an open
+    # thread, is waiting to see it answered, whatever else is going on. A
+    # change request holds only while it is that person's newest decisive
+    # review, as `evaluate` reads it.
+    keep |= {user for user, review in _latest_reviews(pr.get('reviews') or []).items()
+             if review['state'].upper() == 'CHANGES_REQUESTED'}
+    keep |= {voice['user'].lower() for thread in pr.get('threads') or [] if not thread['is_resolved']
+             for voice in thread.get('voices') or [dict(user=thread['author'])]}
+    return [login for login in pr.get('requested_reviewers') or [] if login.lower() not in keep]
+
+
 def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, confirmed=None):
     """Publish only after revalidating the PR and its policy evidence.
 
@@ -796,6 +825,23 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
 
     ready = result['state'] == 'ready-for-human'
     requested = set(pr.get('requested_reviewers', []))
+    # Before deciding whether anything else has to change: withdrawing a
+    # request is not a reason to set the status pending, and a verdict that
+    # is already green must not flicker for it.
+    stale = stale_requests(pr, result)
+    if stale:
+        try:
+            # A request somebody made themselves stays theirs, whoever it
+            # names: an author who asks a reviewer the day a pull request
+            # opens has decided that, not this controller.
+            asked = api.review_requesters(pr['number'])
+            stale = [login for login in stale if is_engine(asked.get(login.lower()))]
+            if stale:
+                api.withdraw_reviewers(pr['number'], stale)
+                requested -= set(stale)
+        except GitHubError as error:
+            print(f"PR #{pr['number']}: review requests left as they are ({error}); the next run tries again",
+                  file=sys.stderr)
     missing = [u for u in result.get('reviewers', []) if u not in requested] if ready else []
     labels = pr.get('labels', [])
     wanted = ({LABEL_FOR_STATE[result['state']]} if result['state'] in LABEL_FOR_STATE else set()) \

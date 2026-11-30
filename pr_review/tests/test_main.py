@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 
 from pr_review import main
 from pr_review.github import GitHubError
-from pr_review.policy import NUDGE_MARKER, nudged_at
-from pr_review.tests.test_policy import fixture, NOW, platform_policy
+from pr_review.policy import NUDGE_MARKER, evaluate, nudged_at
+from pr_review.tests.test_policy import HEAD, fixture, NOW, platform_policy
 
 
 @contextlib.contextmanager
@@ -649,6 +649,101 @@ class NudgeTests(unittest.TestCase):
         self.assertIn('PR #7: could not ask thepastaclaw to review; will retry', said)
         self.assertEqual([c.args[1].split('\n')[1] for c in self.api.comment.call_args_list],
                          ['@thepastaclaw review', '@coderabbitai review'])
+
+
+class StaleRequestTests(unittest.TestCase):
+    """A request lasts while that person's review is wanted."""
+
+    def setUp(self):
+        self.policy, self.pr = fixture()
+        self.policy['areas'].append(dict(id='core', paths=['packages/core/'], owners=['core-owner'], reviewers=[]))
+        # Written by somebody who owns neither area, so both need an approval.
+        self.pr.update(author='someone', files=[{'filename': 'packages/drive/a.rs'}, {'filename': 'packages/core/b.rs'}],
+                       comments=[dict(id=3, user='someone', body=f'/self-reviewed {HEAD}',
+                                      created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')])
+        self.pr['permissions'].update({'someone': 'write', 'core-owner': 'write'})
+
+    def review(self, user, state):
+        self.pr['reviews'].append(dict(id=len(self.pr['reviews']) + 10, user=user, state=state, commit_id=HEAD,
+                                       submitted_at=NOW, body=''))
+
+    def stale(self, *requested):
+        pr = dict(self.pr, requested_reviewers=list(requested))
+        result = evaluate(self.policy, pr, NOW, NOW)
+        return result['state'], main.stale_requests(pr, result)
+
+    def test_a_bot_finding_takes_every_request_back(self):
+        # The move is the author's until the finding is answered, and nobody
+        # is asked to review code that is about to change.
+        self.review('thepastaclaw', 'CHANGES_REQUESTED')
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-author', ['owner', 'core-owner']))
+
+    def test_once_an_area_is_covered_its_other_people_are_let_go(self):
+        # One approval per area is enough: the other owner of a covered area
+        # has nothing left to do here.
+        self.review('reviewer', 'APPROVED')
+        self.assertEqual(self.stale('owner', 'core-owner'), ('ready-for-human', ['owner']))
+
+    def test_a_pull_request_ready_to_merge_asks_nobody(self):
+        self.review('reviewer', 'APPROVED')
+        self.review('core-owner', 'APPROVED')
+        self.assertEqual(self.stale('owner'), ('ready-to-merge', ['owner']))
+
+    def test_during_a_human_objection_the_other_areas_stay_asked(self):
+        # The author answers one reviewer's objection; the owners of areas
+        # nobody has approved can review in parallel, and their approval
+        # outlives a fix to a different area.
+        self.review('reviewer', 'CHANGES_REQUESTED')
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-author', []))
+
+    def test_a_build_or_an_unreadable_snapshot_changes_nothing(self):
+        # A new head with the same diff waits for its build with every review
+        # still carried; taking the requests back and asking again on green
+        # would notify every reviewer on every branch update.
+        self.review('reviewer', 'APPROVED')
+        self.pr['build'] = 'running'
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-build', []))
+        self.pr.update(build='green', complete=False)
+        self.assertEqual(self.stale('owner', 'core-owner'), ('configuration-error', []))
+
+    def test_whoever_still_holds_an_objection_stays_asked(self):
+        # reviewer objected, the author answered, and reviewer was asked to
+        # look again; then core-owner objects. Until it is withdrawn or
+        # resolved, reviewer's objection still holds the merge, so the ask
+        # stands while the author answers the newer one.
+        earlier = '2026-09-11T10:30:00Z'
+        self.review('owner', 'APPROVED')
+        self.review('core-owner', 'CHANGES_REQUESTED')
+        held = {
+            'a change request': dict(reviews=self.pr['reviews'] + [dict(
+                id=9, user='reviewer', state='CHANGES_REQUESTED', commit_id=HEAD, submitted_at=earlier, body='')]),
+            'an open thread': dict(threads=[dict(id='t1', author='reviewer', is_resolved=False, created_at=earlier,
+                                                 voices=[dict(user='reviewer', created_at=earlier)])]),
+        }
+        for how, changes in held.items():
+            with self.subTest(held_by=how):
+                pr = dict(self.pr, requested_reviewers=['reviewer'], **changes)
+                result = evaluate(self.policy, pr, NOW, NOW)
+                self.assertEqual((result['state'], main.stale_requests(pr, result)), ('waiting-author', []))
+
+    def test_an_objection_since_approved_holds_nobody(self):
+        # reviewer once requested changes and later approved, on an earlier
+        # head. Only the newest decisive review stands, as in `evaluate`: with
+        # both areas covered on this head, reviewer's request is let go.
+        self.pr['reviews'] += [
+            dict(id=20, user='reviewer', state='CHANGES_REQUESTED', commit_id='c' * 40,
+                 submitted_at='2026-09-11T09:00:00Z', body=''),
+            dict(id=21, user='reviewer', state='APPROVED', commit_id='c' * 40,
+                 submitted_at='2026-09-11T09:30:00Z', body='')]
+        self.review('owner', 'APPROVED')
+        self.review('core-owner', 'APPROVED')
+        self.assertEqual(self.stale('reviewer'), ('ready-to-merge', ['reviewer']))
+
+    def test_logins_compare_whatever_their_case(self):
+        # GitHub spells a login its own way and the policy file its own; the
+        # request is withdrawn under GitHub's spelling.
+        self.review('reviewer', 'APPROVED')
+        self.assertEqual(self.stale('Owner', 'Core-Owner'), ('ready-for-human', ['Owner']))
 
 
 if __name__ == '__main__':
