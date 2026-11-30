@@ -1205,7 +1205,9 @@ class RecordTests(unittest.TestCase):
         # flipped to pending and back to do it.
         result = evaluate(self.policy, self.pr, NOW, LATER)
         pr = dict(self.settled(self.pr, result), requested_reviewers=['romchornyi'])
-        api = self.publish(pr, result)
+        api = Mock()
+        api.review_requesters.return_value = {'romchornyi': 'github-actions[bot]'}
+        self.publish(pr, result, api=api)
         api.withdraw_reviewers.assert_called_once_with(pr['number'], ['romchornyi'])
         self.assertFalse(any(c.args[1] == 'pending' and 'Evaluating' in c.args[2] for c in api.post_status.call_args_list))
         self.assertEqual(api.post_status.call_args.args[1], result['status'])
@@ -1214,11 +1216,38 @@ class RecordTests(unittest.TestCase):
         result = evaluate(self.policy, self.pr, NOW, LATER)
         pr = dict(self.settled(self.pr, result), requested_reviewers=['romchornyi'])
         api = Mock()
+        api.review_requesters.return_value = {'romchornyi': 'github-actions[bot]'}
         api.withdraw_reviewers.side_effect = main.GitHubError('refused')
         with patch('sys.stderr', new_callable=io.StringIO) as err:
             self.publish(pr, result, api=api)
         self.assertEqual(api.post_status.call_args.args[1], result['status'])
-        self.assertIn('could not withdraw romchornyi', err.getvalue())
+        self.assertIn('review requests left as they are (refused)', err.getvalue())
+
+    def test_a_request_somebody_made_themselves_stays(self):
+        # rust-dashcore's authors ask their reviewer the day a pull request
+        # opens. Taking that back while the author is still self-reviewing
+        # would leave the reviewer without it until this controller asks.
+        result = evaluate(self.policy, self.pr, NOW, LATER)
+        pr = dict(self.settled(self.pr, result), requested_reviewers=['romchornyi'])
+        api = Mock()
+        api.review_requesters.return_value = {'romchornyi': 'llbartekll'}
+        self.publish(pr, result, api=api)
+        api.withdraw_reviewers.assert_not_called()
+
+    def test_who_asked_is_read_only_when_somebody_is_not_wanted(self):
+        result = evaluate(self.policy, self.pr, NOW, LATER)
+        api = self.publish(self.settled(self.pr, result), result)
+        api.review_requesters.assert_not_called()
+
+    def test_an_unreadable_requester_leaves_the_requests_and_publishes_the_verdict(self):
+        result = evaluate(self.policy, self.pr, NOW, LATER)
+        pr = dict(self.settled(self.pr, result), requested_reviewers=['romchornyi'])
+        api = Mock()
+        api.review_requesters.side_effect = main.GitHubError('Incomplete review request timeline')
+        with patch('sys.stderr', new_callable=io.StringIO):
+            self.publish(pr, result, api=api)
+        api.withdraw_reviewers.assert_not_called()
+        self.assertEqual(api.post_status.call_args.args[1], result['status'])
 
     def test_an_evidence_only_change_refreshes_the_record_in_place_and_posts_nothing(self):
         result = evaluate(self.policy, self.pr, NOW, LATER)

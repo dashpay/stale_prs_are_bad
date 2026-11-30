@@ -615,7 +615,7 @@ class NudgeTests(unittest.TestCase):
 
 
 class StaleRequestTests(unittest.TestCase):
-    """A request for someone the policy names lasts while their review is wanted."""
+    """A request lasts while that person's review is wanted."""
 
     def setUp(self):
         self.policy, self.pr = fixture()
@@ -633,7 +633,7 @@ class StaleRequestTests(unittest.TestCase):
     def stale(self, *requested):
         pr = dict(self.pr, requested_reviewers=list(requested))
         result = evaluate(self.policy, pr, NOW, NOW)
-        return result['state'], main.stale_requests(self.policy, pr, result)
+        return result['state'], main.stale_requests(pr, result)
 
     def test_a_bot_finding_takes_every_request_back(self):
         # The move is the author's until the finding is answered, and nobody
@@ -667,12 +667,6 @@ class StaleRequestTests(unittest.TestCase):
         self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-build', []))
         self.pr.update(build='green', complete=False)
         self.assertEqual(self.stale('owner', 'core-owner'), ('configuration-error', []))
-
-    def test_only_people_the_policy_names_are_touched(self):
-        # A bot somebody asked for, or a person the policy does not name, is
-        # somebody else's request.
-        self.review('thepastaclaw', 'CHANGES_REQUESTED')
-        self.assertEqual(self.stale('thepastaclaw', 'outsider', 'owner'), ('waiting-author', ['owner']))
 
     def test_logins_compare_whatever_their_case(self):
         # GitHub spells a login its own way and the policy file its own; the

@@ -363,6 +363,27 @@ class BuildVerdictTests(unittest.TestCase):
         raw["user"]["type"] = "User"
         self.assertFalse(GitHub._pr(raw)["author_is_bot"])
 
+    def test_the_newest_request_for_each_person_names_who_made_it(self):
+        # GraphQL names an app by its bare login; this controller knows itself
+        # as `github-actions[bot]`. A deleted requester resolves to nothing,
+        # and a team request names no person.
+        api = GitHub("dashpay/platform")
+        event = lambda actor, login: {"actor": actor, "requestedReviewer": {"login": login} if login else {}}
+        engine = {"login": "github-actions", "__typename": "Bot"}
+        answer = {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [
+            event({"login": "ZocoLini", "__typename": "User"}, "xdustinface"),
+            event(engine, "romchornyi"),
+            event(engine, "xdustinface"),
+            event(None, "ghostly"),
+            event(engine, None)]}}}}}
+        with patch.object(api, "request", return_value=answer):
+            requesters = api.review_requesters(5281)
+        self.assertEqual(requesters, {"xdustinface": "github-actions[bot]", "romchornyi": "github-actions[bot]",
+                                      "ghostly": None})
+        with patch.object(api, "request", return_value={"data": {"repository": None}}):
+            with self.assertRaises(GitHubError):
+                api.review_requesters(5281)
+
     def test_someone_the_listing_omits_is_asked_about_directly(self):
         # An organisation's own members reach a repository through the
         # organisation, and a repository-scoped token does not enumerate them.
