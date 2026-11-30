@@ -663,10 +663,31 @@ class StaleRequestTests(unittest.TestCase):
         # A new head with the same diff waits for its build with every review
         # still carried; taking the requests back and asking again on green
         # would notify every reviewer on every branch update.
+        self.review('reviewer', 'APPROVED')
         self.pr['build'] = 'running'
         self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-build', []))
         self.pr.update(build='green', complete=False)
         self.assertEqual(self.stale('owner', 'core-owner'), ('configuration-error', []))
+
+    def test_whoever_still_holds_an_objection_stays_asked(self):
+        # reviewer objected, the author answered, and reviewer was asked to
+        # look again; then core-owner objects. Until it is withdrawn or
+        # resolved, reviewer's objection still holds the merge, so the ask
+        # stands while the author answers the newer one.
+        earlier = '2026-09-11T10:30:00Z'
+        self.review('owner', 'APPROVED')
+        self.review('core-owner', 'CHANGES_REQUESTED')
+        held = {
+            'a change request': dict(reviews=self.pr['reviews'] + [dict(
+                id=9, user='reviewer', state='CHANGES_REQUESTED', commit_id=HEAD, submitted_at=earlier, body='')]),
+            'an open thread': dict(threads=[dict(id='t1', author='reviewer', is_resolved=False, created_at=earlier,
+                                                 voices=[dict(user='reviewer', created_at=earlier)])]),
+        }
+        for how, changes in held.items():
+            with self.subTest(held_by=how):
+                pr = dict(self.pr, requested_reviewers=['reviewer'], **changes)
+                result = evaluate(self.policy, pr, NOW, NOW)
+                self.assertEqual((result['state'], main.stale_requests(pr, result)), ('waiting-author', []))
 
     def test_logins_compare_whatever_their_case(self):
         # GitHub spells a login its own way and the policy file its own; the

@@ -380,9 +380,13 @@ class BuildVerdictTests(unittest.TestCase):
             requesters = api.review_requesters(5281)
         self.assertEqual(requesters, {"xdustinface": "github-actions[bot]", "romchornyi": "github-actions[bot]",
                                       "ghostly": None})
-        with patch.object(api, "request", return_value={"data": {"repository": None}}):
-            with self.assertRaises(GitHubError):
-                api.review_requesters(5281)
+        # A partial answer can hold a null node: that is an unreadable
+        # timeline, not a crash that ends the run.
+        for partial in ({"data": {"repository": None}},
+                        {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [None]}}}}}):
+            with patch.object(api, "request", return_value=partial):
+                with self.assertRaises(GitHubError):
+                    api.review_requesters(5281)
 
     def test_someone_the_listing_omits_is_asked_about_directly(self):
         # An organisation's own members reach a repository through the

@@ -735,7 +735,8 @@ def stale_requests(pr, result):
 
     They stay asked while an area they can approve still needs an approval and
     the bots and the author are done with it — during a human objection as
-    well, so the other areas can be reviewed in parallel. A pull request
+    well, so the other areas can be reviewed in parallel — and while an
+    objection of theirs stands. A pull request
     waiting on its build keeps everyone: a new head with the same diff waits
     there with every review carried, and asking again on green would notify
     every reviewer on every branch update. Only the requests this controller
@@ -746,6 +747,12 @@ def stale_requests(pr, result):
     keep = {login.lower() for login in result.get('reviewers') or []}
     keep |= {login.lower() for area in result.get('approvals') or []
              if not area['owned'] and not area['approved_by'] for login in area['approvers']}
+    # Whoever still holds an objection, by a change request or in an open
+    # thread, is waiting to see it answered, whatever else is going on.
+    keep |= {review['user'].lower() for review in pr.get('reviews') or []
+             if review['state'].upper() == 'CHANGES_REQUESTED'}
+    keep |= {voice['user'].lower() for thread in pr.get('threads') or [] if not thread['is_resolved']
+             for voice in thread.get('voices') or [dict(user=thread['author'])]}
     return [login for login in pr.get('requested_reviewers') or [] if login.lower() not in keep]
 
 

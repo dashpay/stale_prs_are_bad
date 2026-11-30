@@ -52,7 +52,11 @@ On every applied reconcile (`publish` with `apply=True`):
    attestation are done (`policy.py:1096-1097`). So the second part matters
    when a human objection sends the pull request back to its author: the people
    for the other areas stay requested and can review in parallel. Since #134,
-   their approval also survives the author's fix to a different area.
+   their approval also survives the author's fix to a different area. Keep
+   also covers anyone still holding an objection: a change request, or a
+   voice in an unresolved thread. Example: A objected, the author answered,
+   and A was asked to look again. Then B objects. A's objection still holds
+   the merge, so A's request stays. Keeping a few too many costs nothing.
 3. **Candidates** = requested users not in keep, compared lowercased
    (`stale_requests`). Without candidates nothing more is read, which is the
    common case.
@@ -151,19 +155,21 @@ Each was seen failing before the change.
 4. During a human objection, the people of unapproved areas are kept.
 5. On `waiting-build` and `configuration-error`, nothing is a candidate.
 6. Logins are compared case-insensitively, under GitHub's spelling.
+7. Whoever still holds an objection, by a change request or in an open
+   thread, stays asked while the author answers a newer one.
 
 `publish`:
 
-7. An engine-made stale request is withdrawn with one DELETE, and a published
+8. An engine-made stale request is withdrawn with one DELETE, and a published
    verdict takes the quiet path (no pending status).
-8. A request somebody made themselves stays.
-9. With no candidates, who asked is not read.
-10. A refused DELETE, or an unreadable timeline, leaves the requests and still
+9. A request somebody made themselves stays.
+10. With no candidates, who asked is not read.
+11. A refused DELETE, or an unreadable timeline, leaves the requests and still
     posts the verdict.
 
 `review_requesters`: the newest request per person; `github-actions` as
 `github-actions[bot]`; a deleted requester as `None`; a team request skipped;
-an incomplete answer raises.
+an incomplete answer, including a null node, raises `GitHubError`.
 
 ## 7. Verification after merge
 

@@ -1268,7 +1268,7 @@ class GitHub:
                     actor = node.get("actor")
                     requesters[login.lower()] = _graphql_login(actor) if isinstance(actor, dict) else None
             return requesters
-        except (KeyError, TypeError) as error:
+        except (KeyError, TypeError, AttributeError) as error:
             raise GitHubError("Incomplete review request timeline") from error
 
     def withdraw_reviewers(self, number, users):
