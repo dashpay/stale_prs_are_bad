@@ -382,8 +382,13 @@ class BuildVerdictTests(unittest.TestCase):
                                       "ghostly": None})
         # A partial answer can hold a null node: that is an unreadable
         # timeline, not a crash that ends the run.
+        # So is an answer that carries errors beside its data: an event it
+        # could not resolve may be the newest request for somebody, and
+        # without it an older request would be read as the standing one.
+        errored = dict(answer, errors=[{"type": "NOT_FOUND", "message": "Could not resolve"}])
         for partial in ({"data": {"repository": None}},
-                        {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [None]}}}}}):
+                        {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [None]}}}}},
+                        errored):
             with patch.object(api, "request", return_value=partial):
                 with self.assertRaises(GitHubError):
                     api.review_requesters(5281)

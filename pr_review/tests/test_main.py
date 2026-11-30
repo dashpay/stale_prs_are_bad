@@ -726,6 +726,19 @@ class StaleRequestTests(unittest.TestCase):
                 result = evaluate(self.policy, pr, NOW, NOW)
                 self.assertEqual((result['state'], main.stale_requests(pr, result)), ('waiting-author', []))
 
+    def test_an_objection_since_approved_holds_nobody(self):
+        # reviewer once requested changes and later approved, on an earlier
+        # head. Only the newest decisive review stands, as in `evaluate`: with
+        # both areas covered on this head, reviewer's request is let go.
+        self.pr['reviews'] += [
+            dict(id=20, user='reviewer', state='CHANGES_REQUESTED', commit_id='c' * 40,
+                 submitted_at='2026-09-11T09:00:00Z', body=''),
+            dict(id=21, user='reviewer', state='APPROVED', commit_id='c' * 40,
+                 submitted_at='2026-09-11T09:30:00Z', body='')]
+        self.review('owner', 'APPROVED')
+        self.review('core-owner', 'APPROVED')
+        self.assertEqual(self.stale('reviewer'), ('ready-to-merge', ['reviewer']))
+
     def test_logins_compare_whatever_their_case(self):
         # GitHub spells a login its own way and the policy file its own; the
         # request is withdrawn under GitHub's spelling.

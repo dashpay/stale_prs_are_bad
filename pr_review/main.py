@@ -16,7 +16,8 @@ from .github import (AREAS_KEPT, DIFF_MARKER, STATE_MARKER, STATE_PATTERN, GitHu
                      parse_controller_diff, parse_controller_state)
 from .policy import (CHECKLIST_END, CHECKLIST_START, LABEL_FOR_STATE, MOVE_MARKER, NUDGE_MARKER, RETIRED_LABELS,
                      STATE_LABELS, THREAD_LEFT_OPEN, admit, codeowners, diff_print, effective_admission, evaluate,
-                     fingerprint, governs, is_engine, machine_author, missing_paths, trunk, validate_policy)
+                     fingerprint, governs, is_engine, machine_author, missing_paths, trunk, validate_policy,
+                     _latest_reviews)
 from .registry import POLICIES, entry_for, load_registry, policy_path
 
 WAIVED_LABEL = 'bot-review-skipped'
@@ -748,8 +749,10 @@ def stale_requests(pr, result):
     keep |= {login.lower() for area in result.get('approvals') or []
              if not area['owned'] and not area['approved_by'] for login in area['approvers']}
     # Whoever still holds an objection, by a change request or in an open
-    # thread, is waiting to see it answered, whatever else is going on.
-    keep |= {review['user'].lower() for review in pr.get('reviews') or []
+    # thread, is waiting to see it answered, whatever else is going on. A
+    # change request holds only while it is that person's newest decisive
+    # review, as `evaluate` reads it.
+    keep |= {user for user, review in _latest_reviews(pr.get('reviews') or []).items()
              if review['state'].upper() == 'CHANGES_REQUESTED'}
     keep |= {voice['user'].lower() for thread in pr.get('threads') or [] if not thread['is_resolved']
              for voice in thread.get('voices') or [dict(user=thread['author'])]}

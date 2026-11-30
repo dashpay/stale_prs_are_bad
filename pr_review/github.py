@@ -1264,6 +1264,10 @@ class GitHub:
         response = self.request("POST", "graphql", {"query": query, "variables": {
             "owner": owner, "repo": repo, "number": number}})
         try:
+            # An event GitHub could not resolve may be somebody's newest
+            # request; reading on without it would credit an older one.
+            if response.get("errors"):
+                raise GitHubError("Incomplete review request timeline")
             nodes = response["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
             requesters = {}
             for node in nodes:
