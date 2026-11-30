@@ -237,8 +237,8 @@ def _mark_configuration_error(repository, policy, number):
             print(f'PR #{number}: shared head; configuration error reported by the workflow only', file=sys.stderr)
             return
         confirmed = api.pull(number)
-        identity = ('head', 'base', 'state', 'draft')
-        if any(confirmed[key] != current[key] for key in identity):
+        identity = ('head', 'base', 'stack_base', 'state', 'draft')
+        if any(confirmed.get(key) != current.get(key) for key in identity):
             return
         run_id = os.environ.get('GITHUB_RUN_ID', '')
         url = f'https://github.com/{repository}/actions/runs/{run_id}' if re.fullmatch(r'[0-9]+', run_id) else None
@@ -761,7 +761,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         if confirmed is not None:
             confirmed.add(pr['number'])
 
-    identity = ('head', 'base', 'base_sha', 'draft', 'state')
+    identity = ('head', 'base', 'stack_base', 'base_sha', 'draft', 'state')
 
     def identity_matches():
         current = api.pull(pr['number'])

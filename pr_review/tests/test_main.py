@@ -259,6 +259,19 @@ class PublicationTests(unittest.TestCase):
             main.publish(self.api, self.policy, stacked, self.result, [stacked], apply=True)
         self.assertEqual(self.api.post_status.call_args.args[1], 'success')
 
+    def test_a_configuration_error_is_not_posted_on_a_pull_request_unstacked_meanwhile(self):
+        # Governed only through its stack, it leaves the policy when the stack
+        # is dissolved, while the branch it targets stays the same.
+        stacked = dict(self.pr, base='chore/below-in-stack', stack_base='v4.2-dev')
+        for still_stacked, posted in ((True, 1), (False, 0)):
+            with self.subTest(still_stacked=still_stacked):
+                api = Mock()
+                api.open_prs.return_value = [stacked]
+                api.pull.side_effect = [stacked, stacked if still_stacked else dict(stacked, stack_base=None)]
+                with patch.object(main, 'GitHub', return_value=api):
+                    main._mark_configuration_error('dashpay/platform', self.policy, 1)
+                self.assertEqual(api.post_status.call_count, posted)
+
     def test_pr_report_does_not_fetch_sibling_full_evidence(self):
         sibling = dict(self.pr,number=2)
         self.api.open_prs.return_value = [self.pr,sibling]
