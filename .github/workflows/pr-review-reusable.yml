@@ -35,8 +35,18 @@ jobs:
     steps:
       # Before anything runs python3. What `fromisoformat` accepts and which
       # characters count as whitespace change between minor versions, so the
-      # engine runs on the one Python it is tested with.
+      # engine runs on the one Python it is tested with. A runner whose own
+      # python3 is already 3.12 uses it: the short-job runners are single-use,
+      # so installing it would download the same interpreter on every run.
+      - name: Check the runner's Python
+        id: python
+        run: |
+          if python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' 2>/dev/null; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            python3 --version
+          fi
       - name: Set up Python 3.12
+        if: steps.python.outputs.present != 'true'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
