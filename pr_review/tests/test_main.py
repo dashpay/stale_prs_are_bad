@@ -235,6 +235,13 @@ class PublicationTests(unittest.TestCase):
             2, self.policy, history={'comments': [], 'lifecycle_at': None})
         self.api.histories.assert_called_once_with([2])
 
+    def test_a_pull_request_mid_stack_is_collected_with_its_trunks_pull_requests(self):
+        stacked = dict(self.pr, number=2, base='chore/gitleaks-clean-tree', stack_base='v4.2-dev')
+        loose = dict(self.pr, number=3, base='chore/other', stack_base=None)
+        self.api.open_prs.return_value = [stacked, loose]
+        _, candidates, _ = main.collect(self.api, self.policy)
+        self.assertEqual([p['number'] for p in candidates], [2])
+
     def test_pr_report_does_not_fetch_sibling_full_evidence(self):
         sibling = dict(self.pr,number=2)
         self.api.open_prs.return_value = [self.pr,sibling]

@@ -189,7 +189,7 @@ def admit(policy, prs, nowISO):
     _time(nowISO)
     grouped = defaultdict(list)
     for pr in prs:
-        if pr['state'] == 'open' and not pr['draft'] and governs(policy, pr['base']):
+        if pr['state'] == 'open' and not pr['draft'] and governs(policy, trunk(pr)):
             grouped[pr['author'].lower()].append(pr)
     result = {}
     for candidates in grouped.values():
@@ -569,6 +569,16 @@ def governs(policy, branch):
                                 for target in policy['target_branches'])
 
 
+def trunk(pr):
+    """The branch whose rules a pull request is held to.
+
+    A pull request above the bottom of a GitHub stack targets the branch below
+    it, but GitHub holds it to the rules of the stack's base: the required
+    status included. Anything else is held to the branch it targets.
+    """
+    return pr.get('stack_base') or pr['base']
+
+
 def machine_author(policy, pr):
     """Whether this pull request was opened by something that cannot attest for itself.
 
@@ -766,7 +776,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             return stop('configuration-error', 'Incomplete GitHub snapshot', status='error')
         if not re.fullmatch(r'[0-9a-f]{40}', pr['head']):
             return stop('configuration-error', 'Invalid head SHA', status='error')
-        if pr['state'] != 'open' or not governs(policy, pr['base']):
+        if pr['state'] != 'open' or not governs(policy, trunk(pr)):
             return stop('configuration-error', 'PR is outside the active policy scope')
         if pr['draft']:
             return stop('draft', 'Draft PR does not occupy a review slot')

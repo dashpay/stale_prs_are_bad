@@ -16,7 +16,7 @@ from .github import (AREAS_KEPT, DIFF_MARKER, STATE_MARKER, STATE_PATTERN, GitHu
                      parse_controller_diff, parse_controller_state)
 from .policy import (CHECKLIST_END, CHECKLIST_START, LABEL_FOR_STATE, MOVE_MARKER, NUDGE_MARKER, RETIRED_LABELS,
                      STATE_LABELS, THREAD_LEFT_OPEN, admit, codeowners, diff_print, effective_admission, evaluate,
-                     fingerprint, governs, is_engine, machine_author, missing_paths, validate_policy)
+                     fingerprint, governs, is_engine, machine_author, missing_paths, trunk, validate_policy)
 from .registry import POLICIES, entry_for, load_registry, policy_path
 
 WAIVED_LABEL = 'bot-review-skipped'
@@ -69,7 +69,7 @@ def load_histories(api, selected):
 def admission_conflicts(policy, candidates):
     counts = {}
     for pr in candidates:
-        if (pr['state'] == 'open' and not pr['draft'] and governs(policy, pr['base'])
+        if (pr['state'] == 'open' and not pr['draft'] and governs(policy, trunk(pr))
                 and effective_admission(pr)):
             author = pr['author'].lower()
             counts[author] = counts.get(author, 0) + 1
@@ -114,7 +114,7 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
             waiting_on_build=False):
     """Load global admission history, then full evidence for requested PRs."""
     prs = api.open_prs()
-    selected = [p for p in prs if governs(policy, p['base'])]
+    selected = [p for p in prs if governs(policy, trunk(p))]
     batch_numbers = None
     if batch_size is not None:
         if number is not None:
@@ -208,7 +208,7 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
 def _mark_unreadable(api, policy, pr):
     try:
         current = api.pull(pr['number'])
-        if current['state'] == 'open' and governs(policy, current['base']):
+        if current['state'] == 'open' and governs(policy, trunk(current)):
             api.post_status(current['head'], 'error', 'Incomplete policy evidence; reconciliation required')
     except GitHubError:
         print(f"PR #{pr['number']}: unable to publish evidence error status", file=sys.stderr)
@@ -231,7 +231,7 @@ def _mark_configuration_error(repository, policy, number):
     api = GitHub(repository)
     try:
         current = api.pull(number)
-        if current['state'] != 'open' or current['draft'] or not governs(policy, current['base']):
+        if current['state'] != 'open' or current['draft'] or not governs(policy, trunk(current)):
             return
         if any(pr['number'] != number and pr['head'] == current['head'] for pr in api.open_prs()):
             print(f'PR #{number}: shared head; configuration error reported by the workflow only', file=sys.stderr)
@@ -274,7 +274,7 @@ def clear_marks(api, policy, prs, apply=False):
     """
     mine = set(STATE_LABELS) | {WAIVED_LABEL}
     for pr in prs:
-        if pr['state'] != 'open' or governs(policy, pr['base']):
+        if pr['state'] != 'open' or governs(policy, trunk(pr)):
             continue
         labels = set(pr.get('labels') or [])
         block = current_checklist(pr.get('body'))
@@ -747,7 +747,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         if context_fingerprint(current_prs, pr['author']) != context:
             return False
         # Only this author's histories can change this PR's admission decision.
-        relevant = [p for p in current_prs if governs(policy, p['base'])
+        relevant = [p for p in current_prs if governs(policy, trunk(p))
                     and p['author'].lower() == pr['author'].lower()]
         histories = load_histories(api, relevant)
         baseline = [p for p in expected if p['author'].lower() == pr['author'].lower()]
