@@ -43,7 +43,7 @@ def context_fingerprint(prs, author):
     """
     # The fields admit() reads and no others: a push to another of the
     # author's pull requests changes its head, and their slots not at all.
-    fields = ('number', 'base', 'draft', 'state')
+    fields = ('number', 'base', 'stack_base', 'draft', 'state')
     values = [tuple(pr.get(k) for k in fields) for pr in prs if pr['author'].lower() == author.lower()]
     return hashlib.sha256(json.dumps(sorted(values), sort_keys=True).encode()).hexdigest()
 

@@ -242,6 +242,23 @@ class PublicationTests(unittest.TestCase):
         _, candidates, _ = main.collect(self.api, self.policy)
         self.assertEqual([p['number'] for p in candidates], [2])
 
+    def test_a_ready_pull_request_mid_stack_can_turn_green(self):
+        # Its slot is read again just before success is posted. Counted by the
+        # branch it targets it would hold none there, and a ready pull request
+        # in a stack would wait at pending for ever.
+        stacked = dict(self.pr, base='chore/below-in-stack', stack_base='v4.2-dev',
+                       controller_state={'admitted_at': self.result['admitted_at']})
+        for read in (self.api.snapshot, self.api.pull):
+            read.return_value = copy.deepcopy(stacked)
+        self.api.open_prs.return_value = [copy.deepcopy(stacked)]
+        # The history read answers for exactly the pull requests it is asked
+        # about, each still holding the slot it was given.
+        read_back = lambda api, prs: [copy.deepcopy(p) for p in prs]
+        with patch.object(main, 'load_histories', side_effect=read_back), \
+             patch.object(main, 'evaluate', return_value=self.result):
+            main.publish(self.api, self.policy, stacked, self.result, [stacked], apply=True)
+        self.assertEqual(self.api.post_status.call_args.args[1], 'success')
+
     def test_pr_report_does_not_fetch_sibling_full_evidence(self):
         sibling = dict(self.pr,number=2)
         self.api.open_prs.return_value = [self.pr,sibling]
