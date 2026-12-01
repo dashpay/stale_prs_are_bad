@@ -609,11 +609,10 @@ def _items(result):
 def unannounced(result):
     """Whether this move goes without a new comment, because something else already tells whoever takes it."""
     items = _items(result)
-    # The bot's own review told the author, and carries the findings. Before
-    # the bots are done the move is the author's only for a bot's finding,
-    # and a person's objection for them is in the self-review item.
-    if (result['state'] == 'waiting-author' and items and not items['bots']['done']
-            and not items['self_review']['address']):
+    # The reviews that made it the author's move told them: the bot's own,
+    # and any person's beside it. Before the bots are done the move is the
+    # author's only for a bot's finding.
+    if result['state'] == 'waiting-author' and items and not items['bots']['done']:
         return True
     # The wait for the bots is in the status and the checklist, and every push would post it again.
     if result['state'] == 'waiting-bots':

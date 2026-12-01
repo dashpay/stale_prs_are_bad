@@ -1045,37 +1045,32 @@ class PublishTests(unittest.TestCase):
                 + f'<!-- final_review_risk_coverage:{covered} -->\n{finding}<!-- final_review_risk_end -->')
 
     def test_only_a_bot_saying_something_new_tells_the_author_again(self):
-        # The author was told to answer a blocker and a reviewer's objection.
-        # CodeRabbit then rewrote its comment: a banner is not a report and must
-        # not notify anyone again, while a new finding about the code is, and
-        # must. With only the bot to answer, neither is announced: the bot's
-        # own review is what tells them.
-        for objected in (True, False):
-            policy, pr = self.policy, copy.deepcopy(self.pr)
-            pr['threads'] = [dict(author='coderabbitai', is_resolved=False, created_at='2026-09-11T11:00:00Z',
-                                  severities=['🟠 Major'])]
-            pr['comments'] = pr['comments'] + [dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
-                                                    created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
-            if objected:
-                pr['reviews'] = pr['reviews'] + [dict(id=7, user='romchornyi', state='CHANGES_REQUESTED', commit_id=HEAD,
-                                                      submitted_at='2026-09-11T11:00:00Z', body='')]
-            first = evaluate(policy, pr, NOW, LATER)
-            self.assertEqual(first['state'], 'waiting-author')
-            told = GitHub.state_comment_body(main.state_record(pr, first, 'c' * 64), main.move_text(first))
-            pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
-                                                    created_at='2026-09-11T11:30:00Z', updated_at='2026-09-11T11:30:00Z')]
-            pr['controller_state'] = main.state_record(pr, dict(first, state='waiting-build'), 'c' * 64)
-            pr['controller_diff'] = {'number': pr['number'], 'receipts': first['receipts']}
-            for body, target in [(self.rabbit_receipt(banner='<a href="#">Review in Change Stack</a>\n'), 50),
-                                 (self.rabbit_receipt(risk='High', finding='Add signer support before merging.\n'),
-                                  None if objected else 50)]:
-                with self.subTest(objected=objected, target=target):
-                    pr['comments'][-2] = dict(pr['comments'][-2], body=body, updated_at='2026-09-11T12:30:00Z')
-                    again = evaluate(policy, pr, NOW, LATER)
-                    self.assertEqual(again['state'], 'waiting-author')
-                    api = self.run_publish(pr, again)
-                    api.upsert_state.assert_called_once()
-                    self.assertEqual(api.upsert_state.call_args.args[3], target)
+        # The author was told to answer a reviewer's objection. CodeRabbit then
+        # rewrote its comment: a banner is not a report and must not notify
+        # anyone again, while a new finding about the code is, and must.
+        policy, pr = self.policy, copy.deepcopy(self.pr)
+        pr['comments'] = pr['comments'] + [
+            dict(id=9, user='llbartekll', body=f'/self-reviewed {HEAD}',
+                 created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z'),
+            dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
+                 created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
+        pr['reviews'] = [dict(pr['reviews'][0], state='CHANGES_REQUESTED', submitted_at='2026-09-11T12:00:00Z')]
+        first = evaluate(policy, pr, NOW, LATER)
+        self.assertEqual(first['state'], 'waiting-author')
+        told = GitHub.state_comment_body(main.state_record(pr, first, 'c' * 64), main.move_text(first))
+        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
+                                                created_at='2026-09-11T12:30:00Z', updated_at='2026-09-11T12:30:00Z')]
+        pr['controller_state'] = main.state_record(pr, dict(first, state='waiting-build'), 'c' * 64)
+        pr['controller_diff'] = {'number': pr['number'], 'receipts': first['receipts']}
+        for body, target in [(self.rabbit_receipt(banner='<a href="#">Review in Change Stack</a>\n'), 50),
+                             (self.rabbit_receipt(risk='High', finding='Add signer support before merging.\n'), None)]:
+            with self.subTest(target=target):
+                pr['comments'][-2] = dict(pr['comments'][-2], body=body, updated_at='2026-09-11T13:00:00Z')
+                again = evaluate(policy, pr, NOW, LATER)
+                self.assertEqual(again['state'], 'waiting-author')
+                api = self.run_publish(pr, again)
+                api.upsert_state.assert_called_once()
+                self.assertEqual(api.upsert_state.call_args.args[3], target)
 
     def test_a_bot_reporting_while_an_objection_waits_tells_the_author_again(self):
         # The move is the author's — a reviewer objected after they attested —
@@ -1156,8 +1151,9 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn('/self-reviewed', text)
 
     def test_a_bots_finding_is_not_announced_and_its_record_rides_along(self):
-        # The bot's own review notified the author and carries the findings;
-        # a comment repeating it, again after every push, is noise. The status
+        # The bot's own review notified the author and carries the findings,
+        # and so did any person's review beside it. A comment repeating them,
+        # again after every push, is noise. The status
         # still names the move, and the record still reaches the comment that
         # holds it, under that comment's own words.
         older = 'b' * 40
@@ -1169,6 +1165,11 @@ class PublishTests(unittest.TestCase):
             'threads left open across a push': dict(threads=[dict(
                 author='coderabbitai[bot]', is_resolved=False, created_at='2026-09-11T08:00:00Z',
                 severities=['🟠 Major'])]),
+            'beside a reviewer who requested changes': dict(reviews=self.pr['reviews'] + [dict(
+                id=8, user='coderabbitai[bot]', state='CHANGES_REQUESTED', commit_id=HEAD,
+                submitted_at='2026-09-11T11:00:00Z', body=''), dict(
+                id=9, user='romchornyi', state='CHANGES_REQUESTED', commit_id=HEAD,
+                submitted_at='2026-09-11T11:00:00Z', body='')]),
         }
         for name, finding in findings.items():
             with self.subTest(name):
