@@ -64,25 +64,44 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((evaluate(p, pr, NOW, NOW)['state'], evaluate(p, pr, NOW, NOW)['status']),
                          ('configuration-error', 'error'))
 
-    def test_manki_reports_with_a_verdict_and_never_with_a_notice(self):
-        def manki(state, commit=HEAD):
-            return dict(id=9, user='manki-review[bot]', state=state, commit_id=commit,
-                        submitted_at='2026-09-11T10:30:00Z', body='')
-        for reviews, expected in [([], 'waiting-bots'),
-                                  # An approval held on a draft, or a review it could not finish.
-                                  ([manki('COMMENTED')], 'waiting-bots'),
-                                  ([manki('APPROVED', 'b' * 40)], 'waiting-bots'),
-                                  ([manki('APPROVED')], 'ready-to-merge'),
-                                  ([manki('CHANGES_REQUESTED')], 'waiting-author')]:
+    def test_manki_is_answered_by_its_latest_verdict_on_the_head(self):
+        stats = '<!-- manki-stats: 1 finding (1 warning), 39 lines, 432s -->'
+        def manki(state, body='', commit=HEAD, at='2026-09-11T10:30:00Z', id=9):
+            return dict(id=id, user='manki-review[bot]', state=state, commit_id=commit, submitted_at=at, body=body)
+        held = 'manki-review holds its approval on this head; fix its warnings or answer them in their threads'
+        for reviews, expected, blocker in [
+                ([], 'waiting-bots', 'manki-review has not reported for the current head'),
+                # Reviews that only post its threads, and a review it could not finish.
+                ([manki('COMMENTED')], 'waiting-bots', None),
+                ([manki('COMMENTED', stats + '<!-- manki-no-verdict -->')], 'waiting-bots', None),
+                ([manki('APPROVED', commit='b' * 40)], 'waiting-bots', None),
+                ([manki('APPROVED')], 'ready-to-merge', None),
+                ([manki('CHANGES_REQUESTED')], 'waiting-author',
+                 'manki-review requested changes on this head; fix its blockers'),
+                # Warnings only: the round closes with a comment review that holds the approval.
+                ([manki('COMMENTED', '⚠️ **1 warning to address.**\n' + stats)], 'waiting-author', held),
+                # The latest verdict decides, whatever came before it.
+                ([manki('CHANGES_REQUESTED'), manki('APPROVED', at='2026-09-11T10:40:00Z', id=10)],
+                 'ready-to-merge', None),
+                ([manki('APPROVED'), manki('COMMENTED', stats, at='2026-09-11T10:40:00Z', id=10)],
+                 'waiting-author', held)]:
             with self.subTest(reviews=reviews):
                 p, pr = fixture()
                 p['required_bots'] = ['manki-review']
                 pr['reviews'] = reviews
-                self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], expected)
-        # Its approval is a bot's, never the approval a human owner owes.
+                result = evaluate(p, pr, NOW, NOW)
+                self.assertEqual(result['state'], expected)
+                if blocker:
+                    self.assertIn(blocker, result['blockers'])
+        # Its threads never hold the pull request by themselves: an approval
+        # already counts them, and a reply it accepted clears one left open.
         p, pr = fixture()
         p['required_bots'] = ['manki-review']
-        pr.update(author='reviewer', reviews=[manki('APPROVED')])
+        pr['reviews'] = [manki('APPROVED')]
+        pr['threads'] = [bot_thread('manki-review', [])]
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
+        # Its approval is a bot's, never the approval a human owner owes.
+        pr.update(author='reviewer', threads=[])
         pr['comments'][0]['user'] = 'reviewer'
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-for-human')
         # A repository that names no required bots does not wait for Manki.
@@ -1857,22 +1876,6 @@ class BotFindingTests(unittest.TestCase):
                 ('coderabbitai', RABBIT_REFACTOR_MAJOR, ['🟠 Major'])]:
             with self.subTest(author=author, body=body[:40]):
                 self.assertEqual(finding_severities(author, body), expected)
-
-    def test_manki_says_in_its_label_whether_a_finding_holds(self):
-        from pr_review.policy import finding_blocks, finding_severities
-        for heading, blocks in [('🚫 **Blocker** · Correctness', True),
-                                ('⚠️ **Warning** · Testing · Quick fix', True),
-                                ('⚠️ **Warning, needs a fix**', True),
-                                ('⚠️ **Warning, not blocking** · Testing', False),
-                                ('✨ **Suggestion, not blocking** · Testing · Moderate', False),
-                                ('🟣 **Something new**', True)]:
-            with self.subTest(heading=heading):
-                body = heading + '\n\n**Rename it.**\n\n**Why:** it reads better.\n<!-- manki -->'
-                labels = finding_severities('manki-review[bot]', body)
-                self.assertEqual(finding_blocks(bot_thread('manki-review', labels)), blocks, labels)
-        # A plain warning named in a suggestion's text still holds it, as any blocking label does.
-        quoted = '✨ **Suggestion, not blocking**\n\nThe old **Warning** here is gone.'
-        self.assertTrue(finding_blocks(bot_thread('manki-review', finding_severities('manki-review', quoted))))
 
     def test_a_label_outside_a_heading_is_not_a_severity(self):
         # A finding quoting another one, or a heading inside a hidden marker,

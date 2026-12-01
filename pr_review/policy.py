@@ -11,14 +11,16 @@ from pathlib import Path
 STATE_MARKER = 'platform-pr-review-state-v1'
 NUDGE_MARKER = '<!-- pr-hygiene-nudge v1'
 BOTS = {'thepastaclaw', 'coderabbitai', 'coderabbitai[bot]', 'claudbot[bot]', 'manki-review', 'manki-review[bot]'}
+MANKI = frozenset({'manki-review', 'manki-review[bot]'})
 # Which bots a repository actually runs is a property of that repository, not of
 # the review rules: requiring a producer that never reports would never resolve.
 REVIEW_BOTS = ('thepastaclaw', 'coderabbitai', 'manki-review')
 # What a policy that names no `required_bots` waits for. Manki is not in it: a
 # repository asks for Manki by name, since most do not run it.
 DEFAULT_REQUIRED_BOTS = ('thepastaclaw', 'coderabbitai')
-# Manki ignores every comment a bot account posts, so asking it to review would
-# reach nobody. A missing Manki review is only ever waived.
+# Manki's webhook service drops every event a bot account sends, this engine's
+# comments included, so asking it to review would reach nobody. A missing Manki
+# review is only ever waived.
 NOT_NUDGED = frozenset({'manki-review'})
 # The accounts this engine writes as. Its records, statuses, nudges and diff
 # prints are its memory, recognised only by who wrote them. Another engine
@@ -310,6 +312,22 @@ def fingerprint(pr):
     return hashlib.sha256(json.dumps(relevant, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def manki_verdict(reviews, heads):
+    """Manki's latest verdict on any of `heads`, or None.
+
+    A verdict is an approval, a changes request, or a comment review that
+    closes a round and holds the approval for warnings. Its round stats mark
+    that one. A review it could not finish carries `manki-no-verdict`, and
+    the reviews that only post its threads carry no stats.
+    """
+    verdicts = [r for r in reviews if r['user'].lower() == 'manki-review[bot]'
+                and (r.get('commit_id') or '').lower() in heads
+                and (r['state'].upper() in {'APPROVED', 'CHANGES_REQUESTED'}
+                     or (r['state'].upper() == 'COMMENTED' and '<!-- manki-stats' in (r['body'] or '')
+                         and '<!-- manki-no-verdict' not in (r['body'] or '')))]
+    return max(verdicts, key=lambda r: (_time(r['submitted_at']), r['id'])) if verdicts else None
+
+
 def _latest_reviews(reviews):
     latest = {}
     for review in sorted(reviews, key=lambda x: (_time(x['submitted_at']), x['id'])):
@@ -414,11 +432,7 @@ RATE_LIMITED_END = '<!-- end of auto-generated comment: rate limited by coderabb
 # resolved, so a format either bot changes fails closed. CodeRabbit's
 # "🧹 Nitpick" is the kind of finding beside its severity, not a severity.
 FINDING_BLOCKS = {'thepastaclaw': {'🔴 Blocking': True, '🟡 Suggestion': False, '💬 Nitpick': False},
-                  'coderabbitai': {'🔴 Critical': True, '🟠 Major': True, '🟡 Minor': False, '🔵 Trivial': False},
-                  # Manki says in the label itself when a finding does not hold
-                  # the pull request. A plain warning holds its approval.
-                  'manki-review': {'**Blocker**': True, '**Warning**': True, '**Warning, needs a fix**': True,
-                                   '**Warning, not blocking**': False, '**Suggestion, not blocking**': False}}
+                  'coderabbitai': {'🔴 Critical': True, '🟠 Major': True, '🟡 Minor': False, '🔵 Trivial': False}}
 HIDDEN_MARKUP = re.compile(r'<!--.*?-->', re.S)
 # thepastaclaw: `**🟡 Suggestion: title**`. The label leads with an emoji, which
 # keeps a bold "Why:" in the text from reading as a heading.
@@ -426,10 +440,6 @@ PASTA_HEADING = re.compile(r'(?m)^\*\*(?P<label>[^\x00-\x7f][^*:\n]*):')
 # CodeRabbit: `_🎯 Functional Correctness_ | _🟠 Major_ | _⚡ Quick win_`, a line
 # of two or more italic segments and nothing else.
 RABBIT_HEADING = re.compile(r'(?m)^_[^_\n]+_(?:[ \t]*\|[ \t]*_[^_\n]+_)+[ \t\r]*$')
-# Manki: `⚠️ **Warning, not blocking** · Testing · Quick fix`. The label is kept
-# with its asterisks, so "**Warning**" found anywhere in the text is never
-# matched inside "**Warning, not blocking**".
-MANKI_HEADING = re.compile(r'(?m)^[^\x00-\x7f]\S* (?P<label>\*\*[^*\n]+\*\*)')
 
 
 def _producer(author):
@@ -453,8 +463,6 @@ def finding_severities(author, body):
     text = HIDDEN_MARKUP.sub('', body or '')
     if _producer(author) == 'thepastaclaw':
         labels = [m['label'].strip() for m in PASTA_HEADING.finditer(text)]
-    elif _producer(author) == 'manki-review':
-        labels = [m['label'] for m in MANKI_HEADING.finditer(text)]
     else:
         labels = []
         for line in RABBIT_HEADING.findall(text):
@@ -465,7 +473,14 @@ def finding_severities(author, body):
 
 
 def finding_blocks(thread):
-    """Whether a bot's thread holds the pull request until it is resolved."""
+    """Whether a bot's thread holds the pull request until it is resolved.
+
+    Manki's never does. Its verdict on the head already counts every thread it
+    still holds, and it clears a thread by an accepted reply or a downgrade
+    that leaves the opening comment as it was.
+    """
+    if _producer(thread.get('author')) == 'manki-review':
+        return False
     table = FINDING_BLOCKS.get(_producer(thread.get('author')), {})
     labels = thread.get('severities')
     return not labels or any(table.get(label, True) for label in labels)
@@ -872,7 +887,9 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         result['reviewed_heads'] = reviewed
         result['reviewed_since'] = seen_first
         latest = _latest_reviews(pr['reviews'])
-        bot_blocks = [r for u,r in latest.items() if u in BOTS and r['state'].upper() == 'CHANGES_REQUESTED']
+        # Manki is answered by its own latest verdict, below, not by whichever
+        # changes request of its is newest.
+        bot_blocks = [r for u,r in latest.items() if u in BOTS - MANKI and r['state'].upper() == 'CHANGES_REQUESTED']
         # Only a thread holding a blocker is something the bot is owed an
         # answer on. Threads outlive the commit they were written on: a blocker
         # left from an earlier commit still holds the pull request, so it
@@ -880,7 +897,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # is no evidence the bot has reviewed this head.
         bot_threads = [t for t in pr['threads']
                        if not t['is_resolved'] and t['author'].lower() in BOTS and finding_blocks(t)]
-        pasta, rabbit, manki = [], [], []
+        pasta, rabbit = [], []
         for review in pr['reviews']:
             user, state = review['user'].lower(), review['state'].upper()
             if (review['commit_id'] or '').lower() not in heads:
@@ -891,11 +908,6 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 pasta.append(review['submitted_at'])
             if user in {'coderabbitai','coderabbitai[bot]'} and state == 'APPROVED':
                 rabbit.append(review['submitted_at'])
-            # Manki ends every finished review of a ready pull request with a
-            # verdict. A comment-only review is a notice, such as an approval
-            # held on a draft or a review it could not finish.
-            if user == 'manki-review[bot]' and state in {'APPROVED', 'CHANGES_REQUESTED'}:
-                manki.append(review['submitted_at'])
         seen_said = {}
         for comment in pr['comments']:
             if comment['user'].lower() in {'coderabbitai','coderabbitai[bot]'} and any(
@@ -910,17 +922,23 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # this one: that is the shape a nudge and a waiver exist for. An
         # objection raised against the current head is a report, and blocks.
         bot_blocks = [r for r in bot_blocks if (r.get('commit_id') or '').lower() in heads]
-        receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit, 'manki-review': manki}
+        verdict = manki_verdict(pr['reviews'], heads)
+        receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit,
+                    'manki-review': [verdict['submitted_at']] if verdict else []}
+        # Anything but an approval is Manki holding the pull request for the author.
+        manki_holds = None if verdict is None or verdict['state'].upper() == 'APPROVED' else (
+            'requested changes — fix its blockers' if verdict['state'].upper() == 'CHANGES_REQUESTED'
+            else 'holds its approval — fix its warnings or answer them in their threads')
         # A bot that objected to this head, or left a thread open, has
         # reported. It is not missing, so nothing waives it: the objection is
         # answered by dismissing the review or resolving the thread, in the
         # open, not by telling this controller to stop waiting.
-        heard = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS
+        heard = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS - MANKI
                  and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
         heard |= {t['author'].lower().removesuffix('[bot]') for t in bot_threads}
         missing = [bot for bot in sorted(required) if not receipts[bot] and bot not in heard]
         waived, why, reasons = {}, {}, []
-        outstanding = bool(bot_blocks or bot_threads)
+        outstanding = bool(bot_blocks or bot_threads or manki_holds)
         skip = skipped_by(pr['comments'], permissions, seen_first)
         for bot in missing:
             plan = bot_schedule(policy, dict(pr, head_seen_at=seen_first, reviewed_heads=reviewed),
@@ -956,7 +974,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # Everything about each bot, not the first thing: a bot can have
         # reported and still hold the box open with an objection or a thread,
         # and a line that said only "✓" left the open box unexplained.
-        objecting = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS
+        objecting = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS - MANKI
                      and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
         threads_by = {}
         for thread in bot_threads:
@@ -968,7 +986,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         earlier = {r['user'].lower().removesuffix('[bot]') for r in pr['reviews']
                    if r['user'].lower() in BOTS and (r['commit_id'] or '').lower() not in heads}
         bot_lines = []
-        for bot in sorted(set(required) | set(objecting) | set(threads_by)):
+        for bot in sorted(set(required) | set(objecting) | set(threads_by) | ({'manki-review'} if manki_holds else set())):
             parts = []
             if bot in waived:
                 parts.append(f"skipped by {skip['user']}" if skip
@@ -980,6 +998,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 parts.append('reviewed an earlier commit, not yet this one' if bot in earlier else 'not yet')
             if bot in objecting:
                 parts.append('requested changes — dismiss the review or push a fix')
+            if bot == 'manki-review' and manki_holds:
+                parts.append(manki_holds)
             if bot in threads_by:
                 n = threads_by[bot]
                 parts.append(f"{n} thread{'s' if n > 1 else ''} unresolved — resolve {'them' if n > 1 else 'it'}")
@@ -994,6 +1014,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             findings.append(f'{who} requested changes on this head; dismiss the review or push a fix')
         for bot in sorted({th['author'].lower().removesuffix('[bot]') for th in bot_threads}):
             findings.append(f'{bot} left review threads unresolved; resolve them')
+        if manki_holds:
+            findings.append('manki-review ' + manki_holds.replace(' — ', ' on this head; '))
         if reasons:
             gate('waiting-bots', *(reasons + findings))
         elif findings:
