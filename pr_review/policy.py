@@ -1055,7 +1055,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             # has already answered.
             attestations = [seen or completed]
         if not attestations:
-            gate('waiting-self-review', 'Author must post /self-reviewed ' + pr['head'])
+            gate('waiting-self-review', 'Author must tick the Self-review box or post /self-reviewed ' + pr['head'])
         self_time = max(attestations, key=_time) if attestations else None
         if first is None:
             result['self_reviewed_at'] = self_time
