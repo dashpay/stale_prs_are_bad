@@ -666,18 +666,29 @@ class PublishTests(unittest.TestCase):
                                                 submitted_at=NOW, body=''))
                 self.assertEqual(evaluate(self.policy, approved, None, NOW)['state'], 'waiting-build')
 
-    def test_platform_5014_bot_wait_replaces_obsolete_author_instructions(self):
+    def test_a_wait_for_the_bots_is_not_announced_even_after_a_push(self):
+        # The wait is in the status and the checklist, and a comment for it
+        # was posted again after every push. The record moves silently under
+        # the words of the comment holding it.
         old = evaluate(self.policy, self.pr, NOW, LATER)
-        record = main.state_record(self.pr, old, 'c' * 64)
-        pr = dict(self.pr, comments=[dict(id=50, user='github-actions[bot]', created_at=NOW,
-                  updated_at=NOW, body=GitHub.state_comment_body(record, main.move_text(old)))],
-                  controller_state=record, controller_comment_id=50)
-        result = evaluate(self.policy, pr, NOW, LATER)
-        self.assertEqual(result['state'], 'waiting-bots')
-        api = self.run_publish(pr, result)
-        api.upsert_state.assert_called_once()
-        self.assertIn('Waiting for bot review', api.upsert_state.call_args.args[2])
-        self.assertIsNone(api.upsert_state.call_args.args[3])
+        for head in (HEAD, 'b' * 40):
+            with self.subTest(head=head):
+                record = main.state_record(self.pr, dict(old, head=head), 'c' * 64)
+                told = GitHub.state_comment_body(record, main.move_text(dict(old, head=head)))
+                pr = dict(self.pr, comments=[dict(id=50, user='github-actions[bot]', created_at=NOW,
+                          updated_at=NOW, body=told)], controller_state=record, controller_comment_id=50)
+                result = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(result['state'], 'waiting-bots')
+                api = self.run_publish(pr, result)
+                api.upsert_state.assert_called_once()
+                written, text, comment_id = api.upsert_state.call_args.args[1:4]
+                self.assertEqual((written['state'], written['head'], comment_id), ('waiting-bots', HEAD, 50))
+                self.assertNotIn('Waiting for bot review', text)
+                self.assertTrue(api.post_status.call_args.args[2].startswith('waiting-bots: Waiting for bot review'))
+        # A pull request just opened has no comment to hold its record: only a pointer is posted.
+        opened = dict(self.pr, comments=[])
+        api = self.run_publish(opened, evaluate(self.policy, opened, NOW, LATER))
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, None))
 
     def test_admission_wait_explains_how_to_free_a_slot(self):
         policy, pr = fixture()
@@ -985,13 +996,13 @@ class PublishTests(unittest.TestCase):
         old_record = main.state_record(self.pr, dict(result, state='waiting-bots'), 'c' * 64)
         standing = dict(id=7, user='github-actions[bot]', created_at='2026-09-10T00:00:00Z', updated_at='2026-09-10T00:00:00Z',
                         body=GitHub.state_comment_body(old_record, '### PR Hygiene\nState: **waiting-bots**'))
-        # A legacy record for this same wait becomes the announcement in place.
+        # A legacy record for a wait nobody is told about points at the description.
         quiet = dict(self.pr, comments=[standing], controller_state=old_record, controller_comment_id=7)
         quiet_result = evaluate(self.policy, quiet, NOW, LATER)
         self.assertEqual(quiet_result['state'], 'waiting-bots')
         api = self.run_publish(quiet, quiet_result)
         api.upsert_state.assert_called_once()
-        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.move_text(quiet_result), 7))
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, 7))
         api.delete_comment.assert_not_called()
         # A move: the announcement carries the record, the old comment is removed.
         moving = dict(self.pr); moving['comments'] = self.pr['comments'] + [standing]
