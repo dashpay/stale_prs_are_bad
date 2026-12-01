@@ -503,10 +503,10 @@ digest.
 The same data laid out for Slack, which `.github/workflows/slack-digest.yml`
 posts. A person's DM greets them and lists the reviews they owe (with
 their part and how long it has waited) and their PRs on the author's move
-(with the engine's next action), oldest first, at most ten each and fewer
-when that would pass 2,900 characters, then a link to their page on the
-board. The channel's summary gives the date, the "Whose move" counts and
-how many are late, the five PRs late longest with stage, time in it and
+(with the engine's next action), oldest first, three of each with how
+many more there are (the headings give the full counts), then a link to
+their page on the board. The channel's summary gives the date, the "Whose move" counts and
+how many are late, the three PRs late longest with stage, time in it and
 who must act (the author, or up to three reviewers), and a link to the
 board. A stale repository adds a warning line to both. Titles lose their
 commit type and are cut to about 70 characters. Links are Slack's

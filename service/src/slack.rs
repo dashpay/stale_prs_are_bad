@@ -15,13 +15,10 @@ use crate::view::View;
 use chrono::{DateTime, Utc};
 use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, SinceBasis};
 
-/// Room for a whole message, under Slack's advised 4,000 characters with
-/// space to spare.
-const BUDGET: usize = 2900;
-/// The most items a DM section lists.
-const SECTION_ITEMS: usize = 10;
-/// The most late PRs the channel summary lists.
-const CHANNEL_ITEMS: usize = 5;
+/// The most items a DM section lists; the rest are on the board.
+const SECTION_ITEMS: usize = 3;
+/// The most late PRs the channel summary lists; the rest are on the board.
+const CHANNEL_ITEMS: usize = 3;
 const TITLE_CHARS: usize = 70;
 const NEXT_CHARS: usize = 90;
 
@@ -110,29 +107,23 @@ fn stale_line(view: &View) -> Option<String> {
         .then(|| format!(":warning: data for {} is stale\n", clean(&stale.join(", "))))
 }
 
-/// A section: its heading, as many of `items` as fit in `room` characters
-/// up to `cap`, then how many more there are.
-fn section(heading: &str, items: &[String], cap: usize, room: usize) -> String {
+/// A section: its heading, the first `SECTION_ITEMS` of `items`, then how
+/// many more there are.
+fn section(heading: &str, items: &[String]) -> String {
     let mut out = format!("{heading}\n");
-    let more_room = "+999 more\n".len();
-    let mut shown = 0;
-    for item in items.iter().take(cap) {
-        let used = out.chars().count() + item.chars().count() + 1;
-        if shown > 0 && used + more_room > room {
-            break;
-        }
+    for item in items.iter().take(SECTION_ITEMS) {
         out.push_str(item);
         out.push('\n');
-        shown += 1;
     }
-    if items.len() > shown {
-        out.push_str(&format!("+{} more\n", items.len() - shown));
+    if items.len() > SECTION_ITEMS {
+        out.push_str(&format!("+{} more\n", items.len() - SECTION_ITEMS));
     }
     out
 }
 
 /// One person's morning DM: the reviews they owe and their PRs that are
-/// theirs to move, each list oldest first and cut short to stay readable.
+/// theirs to move, each list oldest first and cut to three; the rest are
+/// on the board.
 pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
     let now = view.generated_at;
     let mut head = format!(
@@ -202,16 +193,9 @@ pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
     if sections.is_empty() {
         out.push_str("\nNothing waits on you today.\n");
     }
-    // Each section gets an equal share of what is left; what one leaves
-    // unused goes to the next.
-    let mut room = BUDGET.saturating_sub(out.chars().count() + foot.chars().count());
-    let count = sections.len();
-    for (i, (heading, items)) in sections.into_iter().enumerate() {
-        let share = room / (count - i);
-        let text = section(&heading, &items, SECTION_ITEMS, share.saturating_sub(1));
-        room = room.saturating_sub(text.chars().count() + 1);
+    for (heading, items) in sections {
         out.push('\n');
-        out.push_str(&text);
+        out.push_str(&section(&heading, &items));
     }
     out.push_str(&foot);
     out
@@ -262,7 +246,7 @@ fn group_label(owner: Owner) -> &'static str {
 }
 
 /// The channel's summary: the board's "Whose move" counts for the PRs
-/// waiting on people, how many are late, and the five late longest.
+/// waiting on people, how many are late, and the three late longest.
 pub fn team(view: &View, dashboard: &str) -> String {
     let now = view.generated_at;
     let mut out = format!("*PR Hygiene · {}*\n", now.format("%a %-d %b"));
@@ -495,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_dm_stays_short_at_ten_items_a_section() {
+    fn a_full_dm_lists_three_a_section_and_counts_the_rest() {
         let mut view = fixture_view();
         view.prs = (1..=15)
             .map(|n| pr_in(&view, n, "review", 100 + n as i64, "late"))
@@ -519,18 +503,15 @@ mod tests {
         assert!(text.chars().count() < 3000, "{} chars:\n{text}", text.len());
         let owed = bullets_under(&text, "*Reviews you owe (15)*");
         let mine = bullets_under(&text, "*Your move on your PRs (15)*");
-        assert!(!owed.is_empty() && owed.len() <= 10, "{text}");
-        assert!(!mine.is_empty() && mine.len() <= 10, "{text}");
-        assert!(
-            text.contains(&format!("+{} more\n", 15 - owed.len())),
-            "{text}"
-        );
-        assert!(
-            text.contains(&format!("+{} more\n", 15 - mine.len())),
-            "{text}"
-        );
-        // Oldest first: #15 has waited longest of the reviews.
+        assert_eq!(owed.len(), 3, "{text}");
+        assert_eq!(mine.len(), 3, "{text}");
+        // The headings keep the full counts; the rest is on the board.
+        assert_eq!(text.matches("\n+12 more\n").count(), 2, "{text}");
+        // Oldest first: #15 has waited longest of the reviews, #30 of the
+        // person's own PRs.
         assert!(owed[0].contains("|platform#15>"), "{text}");
+        assert!(owed[2].contains("|platform#13>"), "{text}");
+        assert!(mine[0].contains("|platform#30>"), "{text}");
         assert!(owed[0].contains(" · waiting 4d"), "{text}");
         only_our_links(&text);
     }
@@ -602,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_channel_summary_stays_short_at_five() {
+    fn a_busy_channel_summary_lists_the_three_late_longest() {
         let mut view = fixture_view();
         view.repos.retain(|r| !r.stale);
         view.prs = (1..=12)
@@ -627,7 +608,7 @@ mod tests {
         );
         assert!(!text.contains(":warning:"), "{text}");
         let late = bullets_under(&text, "*Oldest late*");
-        assert_eq!(late.len(), 5, "{text}");
+        assert_eq!(late.len(), 3, "{text}");
         assert!(
             late[0].contains("|platform#13>") && late[0].ends_with(" · self-review 20d · dave")
         );
@@ -637,7 +618,7 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(text.contains("+8 more late\n"), "{text}");
+        assert!(text.contains("+10 more late\n"), "{text}");
         only_our_links(&text);
     }
 
