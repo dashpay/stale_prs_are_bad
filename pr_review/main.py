@@ -618,6 +618,9 @@ def unannounced(result):
     # The wait for the bots is in the status and the checklist, and every push would post it again.
     if result['state'] == 'waiting-bots':
         return True
+    # The green status already says it can merge.
+    if result['state'] == 'ready-to-merge':
+        return True
     return False
 
 

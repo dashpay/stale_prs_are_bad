@@ -1494,16 +1494,27 @@ class SecondReviewTests(unittest.TestCase):
             main.publish(api, self.policy, pr, result, [pr], apply=True)
         return api
 
-    def test_a_bot_author_still_gets_the_merge_announcement_and_its_record(self):
-        # Only the author-directed move is withheld from a bot: "you can merge"
-        # is for the humans, and it carries the record.
-        pr = dict(self.pr, author_is_bot=True)
-        pr['reviews'].append(dict(id=6, user='shumkov', state='APPROVED', commit_id=HEAD, submitted_at=LATER, body=''))
-        result = evaluate(self.policy, pr, NOW, LATER)
-        self.assertEqual(result['state'], 'ready-to-merge')
-        api = self.publish(pr, result)
-        api.upsert_state.assert_called_once()
-        self.assertIn('state=ready-to-merge', api.upsert_state.call_args.args[2])
+    def test_a_merge_is_not_announced_and_its_record_is_kept(self):
+        # The green status already says it can merge. The record still goes
+        # where it lives, and a pull request with no comment of this
+        # controller's yet gets only a pointer to hold it.
+        told = evaluate(self.policy, self.pr, NOW, LATER)
+        record = main.state_record(self.pr, told, 'c' * 64)
+        holder = dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                      body=GitHub.state_comment_body(record, main.move_text(told)))
+        for held in (True, False):
+            with self.subTest(held=held):
+                pr = dict(copy.deepcopy(self.pr), author_is_bot=True)
+                pr['reviews'].append(dict(id=6, user='shumkov', state='APPROVED', commit_id=HEAD, submitted_at=LATER, body=''))
+                if held:
+                    pr.update(comments=pr['comments'] + [holder], controller_state=record, controller_comment_id=50)
+                result = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(result['state'], 'ready-to-merge')
+                api = self.publish(pr, result)
+                api.upsert_state.assert_called_once()
+                written, text, comment_id = api.upsert_state.call_args.args[1:4]
+                self.assertEqual(written['state'], 'ready-to-merge')
+                self.assertEqual((text, comment_id), (main._visible(holder['body']), 50) if held else (main.POINTER, None))
 
     def test_a_first_waiting_build_with_no_comment_is_found_by_the_scan_through_its_status(self):
         # An attestation naming the commit, posted before the bots finish,
