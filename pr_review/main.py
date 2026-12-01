@@ -616,6 +616,11 @@ def unannounced(result):
     # author's only for a bot's finding.
     if result['state'] == 'waiting-author' and items and not items['bots']['done']:
         return True
+    # With the bots done, what the author has to address is a person's
+    # objection, and that person's review told them. Only the plain prompt
+    # to attest is announced.
+    if MOVE_STATES.get(result['state']) == 'waiting-self-review' and items and items['self_review']['address']:
+        return True
     # The wait for the bots is in the status and the checklist, and every push would post it again.
     if result['state'] == 'waiting-bots':
         return True
@@ -899,16 +904,13 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     # Nothing is told its move: there is nobody there to take it.
     move_body = move_text(result) if move and not (machine_author(policy, pr) and move == 'waiting-self-review') else None
     # An announcement is made when the move passes to somebody and is kept
-    # current in place while it stays with them. Two things take it out of
-    # their hands: the move going to someone else and coming back, and a bot
-    # reporting after they were told while the pull request waits on them to
-    # answer a reviewer's objection.
-    # Editing through either leaves the person with nothing in their inbox,
-    # which is how three of four pull requests on one repository went quiet in
-    # a day. A state nobody is asked to act on — a build re-run, a permission
-    # read that failed — is not a change of hands and must not repost, and
-    # neither is a bot reporting again with nothing to answer: that takes no
-    # attestation back.
+    # current in place while it stays with them. The move going to someone
+    # else and coming back takes it out of their hands: editing through that
+    # leaves the person with nothing in their inbox, which is how three of
+    # four pull requests on one repository went quiet in a day. A state nobody
+    # is asked to act on, such as a build re-run or a permission read that
+    # failed, is not a change of hands and must not repost. Nor is a bot or a
+    # person reporting: their own review is what tells the author.
     # A move something else already told its taker about is not announced.
     # An announcement of it for this head is kept current in place. Otherwise
     # the record goes into the holder under the holder's own words, so no
@@ -918,15 +920,14 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     announced = [c for c in bot_comments(pr, MOVE_MARKER)
                  if f'{MOVE_MARKER} state={move} sha={pr["head"]} -->' in c['body']]
     same_hand = was == move or was is None
-    fresh = not announced or result['state'] != 'waiting-author' or not result.get('bot_completed_at') or \
-        announced[-1]['created_at'] >= result['bot_completed_at']
     quiet = unannounced(result)
-    target = announced[-1] if announced and (quiet or same_hand and fresh) else None
+    target = announced[-1] if announced and (quiet or same_hand) else None
     # A standing comment of the earlier engine that already recorded this move
     # for this head is that announcement: it becomes the move comment in place.
+    # A pointer announced nothing, so the move is posted beside it.
     standing = [c for c in holders if MOVE_MARKER not in c['body']]
     if target is None and move_body and not quiet and standing and recorded.get('state') == result['state'] \
-            and recorded.get('head') == pr['head']:
+            and recorded.get('head') == pr['head'] and not _same(_visible(standing[-1]['body']), POINTER):
         target = standing[-1]
     if quiet and target is None and move_body is not None:
         # The record lives only in a comment of this controller's own: the
