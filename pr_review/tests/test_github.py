@@ -682,6 +682,18 @@ class GitHubTests(unittest.TestCase):
         with patch.object(self.api, "request", return_value=self.edits(history, more=True, cursor="same")), \
                 self.assertRaises(GitHubError):
             self.api.self_review_ticks(1)
+        # An editor that no longer resolves is a null beside NOT_FOUND: that
+        # edit is skipped and the read stands. Any other error fails it.
+        unresolved = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, False)),
+                      (None, "2026-09-01T02:00:00Z", self.described("a" * 40, True))]
+        for kind, fails in (("NOT_FOUND", False), ("FORBIDDEN", True)):
+            answer = dict(self.edits(unresolved), errors=[{"type": kind, "path": ["repository"]}])
+            with patch.object(self.api, "request", return_value=answer):
+                if fails:
+                    with self.assertRaises(GitHubError):
+                        self.api.self_review_ticks(1)
+                else:
+                    self.assertEqual(self.api.self_review_ticks(1), [])
 
     def checks(self, nodes=None, head="a" * 40, total=None, more=False, cursor=None):
         return rollup(nodes, head, total, more, cursor)
