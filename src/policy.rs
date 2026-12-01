@@ -200,7 +200,7 @@ fn validate_policy(policy: &Value) -> Result<()> {
         "target_branches",
         "areas",
     ];
-    const ALLOWED: [&str; 9] = [
+    const ALLOWED: [&str; 10] = [
         "version",
         "repository",
         "fallback",
@@ -210,6 +210,7 @@ fn validate_policy(policy: &Value) -> Result<()> {
         "required_bots",
         "bot_timeouts",
         "bot_authors",
+        "owner_exemption",
     ];
     // `fields` has checked every key in KEYS is present, so indexing them
     // below cannot panic; the same holds for each roster and area.
@@ -217,6 +218,13 @@ fn validate_policy(policy: &Value) -> Result<()> {
     let no_handles = Value::Array(Vec::new());
     let bot_authors = policy.get("bot_authors").unwrap_or(&no_handles);
     handles(bot_authors, false)?;
+
+    if policy
+        .get("owner_exemption")
+        .is_some_and(|exempt| !exempt.is_boolean())
+    {
+        bail!("owner_exemption must be true or false");
+    }
 
     if let Some(timeouts) = policy.get("bot_timeouts").filter(|t| !t.is_null()) {
         let both = ["nudge_after_hours", "waive_after_hours"];
@@ -1198,7 +1206,7 @@ mod tests {
     fn a_policy_the_engine_refuses_is_refused_at_load() {
         load_one("valid", &engine_valid()).expect("the base case is valid");
         type Break = fn(&mut serde_json::Value);
-        let cases: [(&str, Break, &str); 29] = [
+        let cases: [(&str, Break, &str); 31] = [
             (
                 "reviewers-without-owners",
                 |p| {
@@ -1334,6 +1342,16 @@ mod tests {
                 "Expected handle list",
             ),
             (
+                "owner-exemption-text",
+                |p| p["owner_exemption"] = serde_json::json!("false"),
+                "owner_exemption must be true or false",
+            ),
+            (
+                "owner-exemption-null",
+                |p| p["owner_exemption"] = serde_json::json!(null),
+                "owner_exemption must be true or false",
+            ),
+            (
                 "unresolved-blank",
                 |p| p["areas"][0]["unresolved"] = serde_json::json!(["Owner: ?", " \u{1c}\t"]),
                 "Invalid unresolved identities",
@@ -1377,7 +1395,10 @@ mod tests {
     #[test]
     fn the_edges_of_each_rule_are_accepted() {
         type Vary = fn(&mut serde_json::Value);
-        let cases: [(&str, Vary); 7] = [
+        let cases: [(&str, Vary); 8] = [
+            ("owner-exemption-off", |p| {
+                p["owner_exemption"] = json!(false)
+            }),
             ("timeouts-at-bounds", |p| {
                 p["bot_timeouts"] = json!({"nudge_after_hours": 1, "waive_after_hours": 168})
             }),
