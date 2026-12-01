@@ -153,6 +153,14 @@ def validate_policy(policy, root: Path | None = None):
               for handle in area['owners'] + area['reviewers']}
     if machines & named:
         raise ValueError('A machine author cannot own or review: ' + ', '.join(sorted(machines & named)))
+    # Without the exemption an owner's pull request needs someone else, so an
+    # area naming one person would leave that person's pull requests stuck.
+    if policy.get('owner_exemption') is False:
+        rosters = [('fallback', policy['fallback'])] + [(area['id'], area) for area in policy['areas']]
+        alone = [name for name, roster in rosters
+                 if len({x.lower() for x in roster['owners'] + roster['reviewers']}) < 2]
+        if alone:
+            raise ValueError('Without the owner exemption each area needs two people: ' + ', '.join(alone))
 
 
 def codeowners(policy):
