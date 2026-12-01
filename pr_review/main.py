@@ -623,6 +623,9 @@ def unannounced(result):
     # The green status already says it can merge.
     if result['state'] == 'ready-to-merge':
         return True
+    # The review requests this controller makes are what tell each reviewer.
+    if result['state'] == 'ready-for-human':
+        return True
     return False
 
 
@@ -906,8 +909,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     # a day. A state nobody is asked to act on — a build re-run, a permission
     # read that failed — is not a change of hands and must not repost, and
     # neither is a bot reporting again with nothing to answer: that takes no
-    # attestation back, and on a ready pull request a repost would notify
-    # every reviewer it asks.
+    # attestation back.
     # A move something else already told its taker about is not announced.
     # An announcement of it for this head is kept current in place. Otherwise
     # the record goes into the holder under the holder's own words, so no

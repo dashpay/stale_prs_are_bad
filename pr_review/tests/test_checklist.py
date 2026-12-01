@@ -1236,7 +1236,8 @@ class PublishTests(unittest.TestCase):
         result = evaluate(self.policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'ready-for-human', 'a bot author skips the attestation')
         api = self.run_publish(pr, result)
-        self.assertTrue(api.upsert_state.called, 'the reviewer is told; that is not the bot')
+        api.request_reviewers.assert_called_once()
+        self.assertTrue(api.upsert_state.called, 'the record is kept for the reviewers')
 
     def test_a_named_machine_author_is_not_told_its_move(self):
         policy, pr = self.policy, copy.deepcopy(self.pr)
@@ -1417,37 +1418,41 @@ class RecordTests(unittest.TestCase):
 
     def test_the_first_pass_converts_a_standing_record_of_this_move_rather_than_announcing_it(self):
         pr = dict(self.pr)
-        pr['comments'] = pr['comments'] + [dict(id=2, user='llbartekll', body='/self-reviewed', created_at=LATER, updated_at=LATER)]
         result = evaluate(self.policy, pr, NOW, '2026-09-11T15:00:00Z')
-        self.assertEqual(result['state'], 'ready-for-human')
+        self.assertEqual(result['state'], 'waiting-self-review')
         record = main.state_record(pr, result, 'c' * 64)
         standing = dict(id=7, user='github-actions[bot]', created_at='2026-09-10T00:00:00Z', updated_at='2026-09-10T00:00:00Z',
-                        body=GitHub.state_comment_body(record, '### PR Hygiene\nState: **ready-for-human**'))
+                        body=GitHub.state_comment_body(record, '### PR Hygiene\nState: **waiting-self-review**'))
         pr['comments'] = pr['comments'] + [standing]
         pr['controller_state'] = record
         api = self.publish(pr, evaluate(self.policy, pr, NOW, '2026-09-11T15:00:00Z'), now='2026-09-11T15:00:00Z')
         api.upsert_state.assert_called_once()
         self.assertEqual(api.upsert_state.call_args.args[3], 7, 'the standing comment becomes the announcement in place')
-        self.assertIn('Ready for review', api.upsert_state.call_args.args[2])
+        self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
         api.delete_comment.assert_not_called()
 
-    def test_ready_since_does_not_drift_between_announcements(self):
-        # Two announcements exist. The record is read from whichever was
-        # written last, so a refresh of the older one is still the truth.
+    def test_ready_is_not_announced_and_ready_since_does_not_drift(self):
+        # The review requests tell each reviewer, so nothing is posted. The
+        # record goes into the comment holding it, and the next run reads the
+        # same ready_since back.
         result = evaluate(self.policy, self.pr, NOW, LATER)
         pr = self.settled(self.pr, result)                                 # waiting-self-review, id 50
         pr['comments'].append(dict(id=2, user='llbartekll', body='/self-reviewed', created_at=LATER, updated_at=LATER))
         ready = evaluate(self.policy, pr, NOW, '2026-09-11T15:00:00Z')
         self.assertEqual(ready['state'], 'ready-for-human')
         api = self.publish(pr, ready, now='2026-09-11T15:00:00Z')
-        record = api.upsert_state.call_args.args[1]
-        self.assertEqual(record['ready_since'], '2026-09-11T15:00:00Z')
-        # That announcement exists now, written after the first.
-        pr['comments'].append(dict(id=51, user='github-actions[bot]', created_at='2026-09-11T15:00:00Z', updated_at='2026-09-11T15:00:00Z',
-                                   body=GitHub.state_comment_body(record, main.move_text(ready))))
+        api.upsert_state.assert_called_once()
+        _, record, text, comment_id, diff = api.upsert_state.call_args.args
+        self.assertEqual((record['state'], record['ready_since'], comment_id), ('ready-for-human', '2026-09-11T15:00:00Z', 50))
+        self.assertIn('Bots are done', text, 'its words unchanged')
+        api.request_reviewers.assert_called_once_with(pr['number'], ready['reviewers'])
+        self.assertTrue(api.post_status.call_args.args[2].startswith('ready-for-human: Ready for review'))
+        pr['comments'][-2] = dict(pr['comments'][-2], updated_at='2026-09-11T15:00:00Z',
+                                  body=GitHub.state_comment_body(record, text, diff))
         parsed, holder = main.parse_controller_state(pr['comments'])
-        self.assertEqual((parsed['ready_since'], holder), ('2026-09-11T15:00:00Z', 51))
+        self.assertEqual((parsed['ready_since'], holder), ('2026-09-11T15:00:00Z', 50))
         pr['controller_state'] = parsed
+        pr['controller_diff'] = main.parse_controller_diff(pr['comments'], pr['number'])
         pr['body'] = 'text\n\n' + main.checklist_block(ready); pr['labels'] = ['ready-for-human', 'bot-review-skipped']
         pr['requested_reviewers'] = ready['reviewers']
         api = self.publish(pr, evaluate(self.policy, pr, NOW, '2026-09-11T16:00:00Z'), now='2026-09-11T16:00:00Z')
