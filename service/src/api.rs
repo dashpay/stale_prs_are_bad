@@ -318,6 +318,23 @@ pub async fn person(
     ))
 }
 
+/// `GET /api/v1/digest`: the team's digest as text, for the Slack channel.
+/// It links to the board at the service's own URL, the token audience.
+pub async fn team_digest(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    q: Result<Query<NoParams>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    query(q)?;
+    let view = state.view().await?;
+    let body = digest::team(&view, &state.ingest.audience);
+    Ok(cacheable(
+        &headers,
+        "text/plain; charset=utf-8",
+        body.into_bytes(),
+    ))
+}
+
 /// `GET /api/v1/repos`: each repository's freshness and mode.
 pub async fn repos(
     State(state): State<Arc<AppState>>,

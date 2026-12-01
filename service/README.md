@@ -471,6 +471,7 @@ Before the first snapshot, every endpoint answers 503.
 | `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `?format=text`: the digest below. |
 | `GET /repos` | Each repository: `mode` (`shadow`), `stale`, `data_as_of`, `checked_at`, the latest run's errors, `slot_limit`. |
 | `GET /stages` | Every stage in display order, whose move it is and when it is late. |
+| `GET /digest` | The team digest below, as text. |
 
 ### The digest (`?format=text`)
 
@@ -485,6 +486,18 @@ stage, whose move it is, the engine's next action and URL; open PRs per
 repository against its slot limit. Text from GitHub has control characters
 replaced and `&`, `<`, `>` escaped, so it cannot start a line, mention a
 channel or forge a link in Slack.
+
+### The team digest (`/digest`)
+
+Plain text for the Slack channel, versioned on its first line (`PR Hygiene
+team digest v1`): generation time and commit; the stale repositories, if
+any; the board's "Whose move" counts under its default "waiting on people"
+filter, with how many in each are late; how many PRs are late in all; the
+ten that have been late longest, each with stage, time in it, who must act
+and the URL; and a link to the board at the service's own URL
+(`PR_HYGIENE_OIDC_AUDIENCE`). Text from GitHub is cleaned as in the person
+digest. `.github/workflows/slack-digest.yml` posts it, and each mapped
+person's digest as a DM.
 
 ## Trying it locally
 

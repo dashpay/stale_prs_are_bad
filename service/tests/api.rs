@@ -96,6 +96,7 @@ async fn an_unknown_or_malformed_parameter_is_a_400() {
         "/api/v1/people/not%20a%20login",
         "/api/v1/repos?x=1",
         "/api/v1/stages?x=1",
+        "/api/v1/digest?format=text",
         "/api/v1/prs/dashpay/platform/3000?expand=all",
         "/api/v1/prs/dashpay/platform/latest",
     ] {
@@ -164,6 +165,7 @@ async fn a_cross_origin_preflight_is_answered() {
         "/api/v1/people/alice",
         "/api/v1/repos",
         "/api/v1/stages",
+        "/api/v1/digest",
     ] {
         let req = Request::options(uri)
             .header(header::ORIGIN, "https://elsewhere.example")
@@ -464,4 +466,37 @@ async fn health_and_readiness() {
     ingest(&app, &snapshot(5)).await;
     let (status, ready) = get_json(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK, "{ready}");
+}
+
+#[tokio::test]
+async fn the_team_digest_is_the_boards_counts_as_text() {
+    let app = app();
+    let d = snapshot(5);
+    ingest(&app, &d).await;
+    let res = get(&app, "/api/v1/digest").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain"));
+    assert!(res.headers().get(header::ETAG).is_some());
+    let text = text_body(res).await;
+    let expected_lines = [
+        "PR Hygiene team digest v1",
+        &format!(
+            "Generated {} from commit {SHA}",
+            d.generated_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ),
+        "Whose move, of ",
+        "- Reviewers: ",
+        "Late: ",
+        &format!("Dashboard: {AUDIENCE}/"),
+    ];
+    for line in expected_lines {
+        assert!(
+            text.lines().any(|l| l.starts_with(line)),
+            "missing {line:?} in:\n{text}"
+        );
+    }
 }

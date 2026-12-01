@@ -156,6 +156,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/repos", get(api::repos).options(api::preflight))
         .route("/api/v1/stages", get(api::stages).options(api::preflight))
         .route(
+            "/api/v1/digest",
+            get(api::team_digest).options(api::preflight),
+        )
+        .route(
             "/dashboard.json",
             get(api::dashboard).options(api::preflight),
         )
