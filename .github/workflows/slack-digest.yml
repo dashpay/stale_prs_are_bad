@@ -1,0 +1,56 @@
+name: PR Hygiene Slack digest
+# Every hour: the team digest goes to the channel at 08:00 UTC on weekdays,
+# and each mapped person's digest goes to them at 09:00 on their own
+# weekday morning. A late run still sends what is due in the hour it runs
+# in; a run GitHub skips sends nothing later.
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      send:
+        description: Send to Slack; otherwise only preview in the run summary
+        type: boolean
+        default: false
+      force:
+        description: Ignore the clock and take the channel summary and every DM now
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: slack-digest
+  cancel-in-progress: false
+jobs:
+  post:
+    if: github.repository == 'dashpay/stale_prs_are_bad'
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # The script needs only the standard library; any recent python3 will
+      # do, and a runner without one gets it installed.
+      - name: Check the runner's Python
+        id: python
+        run: |
+          if python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            python3 --version
+          fi
+      - name: Set up Python 3.12
+        if: steps.python.outputs.present != 'true'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Post what is due
+        env:
+          PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
+          SEND: ${{ github.event_name == 'schedule' || inputs.send }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+        run: |
+          args=()
+          if [[ "$SEND" == true ]]; then args+=(--send); fi
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          python3 .github/scripts/slack_digest.py "${args[@]}"

@@ -1,0 +1,326 @@
+"""The Slack poster: what is due when, who is skipped, and how it fails."""
+
+from datetime import datetime, timezone
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+import urllib.parse
+
+SCRIPT = Path(__file__).resolve().parents[2] / '.github/scripts/slack_digest.py'
+spec = importlib.util.spec_from_file_location('slack_digest', SCRIPT)
+digest = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(digest)
+
+SERVICE = 'https://service.example'
+TOKEN = 'xoxb-secret-token'
+# 2026-12-07 is a Monday.
+MONDAY_08 = datetime(2026, 12, 7, 8, 0, tzinfo=timezone.utc)
+STAGES = {'stages': [
+    {'stage': 'draft', 'owner': 'author', 'in_flow': False},
+    {'stage': 'self-review', 'owner': 'author', 'in_flow': True},
+    {'stage': 'review', 'owner': 'reviewers', 'in_flow': True},
+]}
+
+
+def utc(day, hour, minute=0):
+    return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
+
+
+class Fake:
+    """The service and Slack, answering from tables and recording each call."""
+
+    def __init__(self, people, tz=None, slack_errors=None):
+        self.people = people
+        self.tz = tz or {}
+        self.slack_errors = slack_errors or {}
+        self.calls = []
+
+    def __call__(self, method, url, headers, body=None):
+        self.calls.append((method, url, headers, body))
+        parsed = urllib.parse.urlsplit(url)
+        if url.startswith(SERVICE):
+            path = parsed.path
+            if path == '/api/v1/digest':
+                return 200, b'PR Hygiene team digest v1\nFix &lt;!channel&gt;\n'
+            if path == '/api/v1/stages':
+                return 200, json.dumps(STAGES).encode()
+            login = urllib.parse.unquote(path.rsplit('/', 1)[1])
+            if login not in self.people:
+                return 404, b'{"error": "not here"}'
+            if parsed.query == 'format=slack':
+                return 200, f'PR Hygiene digest v1 for {login}\n'.encode()
+            return 200, json.dumps(self.people[login]).encode()
+        self.assert_slack(headers)
+        if parsed.path == '/api/users.info':
+            user = urllib.parse.parse_qs(parsed.query)['user'][0]
+            if self.tz.get(user) == 'error':
+                return 200, b'{"ok": false, "error": "ratelimited"}'
+            if self.tz.get(user) == 'crash':
+                return 200, b'["not", "an", "object"]'
+            if user not in self.tz:
+                return 200, json.dumps({'ok': True, 'user': {'id': user}}).encode()
+            return 200, json.dumps({'ok': True, 'user': {'id': user, 'tz_offset': self.tz[user]}}).encode()
+        assert parsed.path == '/api/chat.postMessage', url
+        channel = json.loads(body)['channel']
+        if channel in self.slack_errors:
+            return 200, json.dumps({'ok': False, 'error': self.slack_errors[channel]}).encode()
+        return 200, b'{"ok": true, "ts": "1.2"}'
+
+    @staticmethod
+    def assert_slack(headers):
+        assert headers['Authorization'] == 'Bearer ' + TOKEN
+
+    def posts(self):
+        return [json.loads(body) for method, url, _, body in self.calls if url.endswith('chat.postMessage')]
+
+
+def person(owes=(), authored=()):
+    return {'owes': [{'pr': {'key': k}} for k in owes], 'authored': [{'key': k, 'stage': s} for k, s in authored]}
+
+
+class Clock(unittest.TestCase):
+    """DMs go out at nine on the person's own weekday, the channel at 08 UTC."""
+
+    def test_nine_in_the_morning_where_the_person_is(self):
+        cases = [
+            # (now UTC, offset seconds, due)
+            (utc(7, 2), 7 * 3600, True),     # UTC+7: Monday 09:00
+            (utc(7, 3), 7 * 3600, False),    # UTC+7: 10:00
+            (utc(7, 8), 3600, True),         # UTC+1: Monday 09:00
+            (utc(7, 9), 3600, False),
+            (utc(7, 17), -8 * 3600, True),   # UTC-8: Monday 09:00
+            (utc(7, 9), -8 * 3600, False),   # UTC-8: 01:00
+            (utc(7, 8, 41), 3600, True),     # a run 41 minutes late is still the same hour
+            (utc(7, 4), 19800, True),        # UTC+5:30: 09:30
+            (utc(7, 3), 19800, False),       # UTC+5:30: 08:30
+        ]
+        for now, offset, due in cases:
+            with self.subTest(now=now, offset=offset):
+                self.assertEqual(digest.dm_due(now, offset), due)
+
+    def test_the_weekend_is_the_persons_own_across_the_date_line(self):
+        # Friday 20:00 UTC is Saturday 09:00 at UTC+13: no DM.
+        self.assertFalse(digest.dm_due(utc(4, 20), 13 * 3600))
+        # Sunday 20:00 UTC is Monday 09:00 at UTC+13: a DM, though UTC is on Sunday.
+        self.assertTrue(digest.dm_due(utc(6, 20), 13 * 3600))
+        # Friday 21:00 UTC is still Friday 09:00 at UTC-12: a DM.
+        self.assertTrue(digest.dm_due(utc(4, 21), -12 * 3600))
+        # Saturday 21:00 UTC is Saturday 09:00 at UTC-12: no DM.
+        self.assertFalse(digest.dm_due(utc(5, 21), -12 * 3600))
+
+    def test_an_unknown_offset_is_nine_utc_on_a_utc_weekday(self):
+        self.assertTrue(digest.dm_due(utc(7, 9), None))
+        self.assertFalse(digest.dm_due(utc(7, 8), None))
+        self.assertFalse(digest.dm_due(utc(5, 9), None))  # Saturday
+
+    def test_the_channel_hears_at_eight_utc_on_weekdays(self):
+        self.assertTrue(digest.channel_due(utc(7, 8, 30)))
+        self.assertFalse(digest.channel_due(utc(7, 9)))
+        self.assertFalse(digest.channel_due(utc(5, 8)))  # Saturday
+        self.assertTrue(digest.channel_due(utc(4, 8)))   # Friday
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.summary = Path(self.dir.name) / 'summary.md'
+
+    def config(self, channel='C0123', users=None):
+        path = Path(self.dir.name) / 'slack.json'
+        path.write_text(json.dumps({'version': 1, 'channel_id': channel, 'users': users or {}}))
+        return path
+
+    def main(self, fake, argv, token=TOKEN, channel='C0123', users=None, now=MONDAY_08):
+        env = {'GITHUB_STEP_SUMMARY': str(self.summary)}
+        if token:
+            env['PR_REVIEW_SLACK_BOT_TOKEN'] = token
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            code = digest.main(['--service', SERVICE, *argv], env=env, http=fake, now=now,
+                               config=self.config(channel, users))
+        self.assertNotIn(TOKEN, out.getvalue())
+        self.assertNotIn(TOKEN, self.summary.read_text() if self.summary.exists() else '')
+        return code, out.getvalue()
+
+    def test_without_a_token_nothing_reaches_slack_and_everything_is_previewed(self):
+        fake = Fake({'alice': person(owes=['dashpay/platform#1'])})
+        code, _ = self.main(fake, ['--send', '--force'], token='', users={'alice': 'U0ALICE'})
+        self.assertEqual(code, 0)
+        self.assertFalse([c for c in fake.calls if 'slack.com' in c[1]])
+        summary = self.summary.read_text()
+        self.assertIn('dry run: nothing sent', summary)
+        self.assertIn('Fix &lt;!channel&gt;', summary)
+        self.assertIn('PR Hygiene digest v1 for alice', summary)
+
+    def test_a_null_channel_or_no_send_is_a_dry_run_too(self):
+        for argv, channel in ((['--send', '--force'], None), (['--force'], 'C0123')):
+            with self.subTest(argv=argv, channel=channel):
+                fake = Fake({'alice': person(owes=['dashpay/platform#1'])})
+                code, _ = self.main(fake, argv, channel=channel, users={'alice': 'U0ALICE'})
+                self.assertEqual(code, 0)
+                self.assertEqual(fake.posts(), [])
+
+    def test_a_scheduled_dry_run_previews_only_what_is_due(self):
+        people = {'alice': person(owes=['dashpay/platform#1'])}
+        # Monday 08:00 UTC, no token: the channel is previewed; alice's DM
+        # is due at 09:00 UTC, since her offset cannot be asked for.
+        fake = Fake(people)
+        code, _ = self.main(fake, ['--send'], token='', users={'alice': 'U0ALICE'})
+        self.assertEqual(code, 0)
+        self.assertFalse([c for c in fake.calls if 'slack.com' in c[1]])
+        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest?format=slack'])
+        self.assertIn('| alice | not due |', self.summary.read_text())
+        # At 10:00 nothing is due and nothing is fetched.
+        fake = Fake(people)
+        self.main(fake, ['--send'], token='', users={'alice': 'U0ALICE'}, now=utc(7, 10))
+        self.assertEqual(fake.calls, [])
+
+    def test_a_preview_with_a_token_times_dms_as_a_send_would(self):
+        # A null channel_id makes it a dry run, but the token still reads
+        # alice's offset: at UTC+1, 08:00 UTC is her 09:00.
+        fake = Fake({'alice': person(owes=['dashpay/platform#1'])}, tz={'U0ALICE': 3600})
+        self.main(fake, ['--send'], channel=None, users={'alice': 'U0ALICE'})
+        self.assertEqual(fake.posts(), [])
+        self.assertIn('| alice | previewed |', self.summary.read_text())
+
+    def test_nobody_is_sent_an_empty_digest(self):
+        people = {
+            'owes': person(owes=['dashpay/platform#1']),
+            'ownmove': person(authored=[('dashpay/platform#2', 'self-review')]),
+            'waiting': person(authored=[('dashpay/platform#3', 'review'), ('dashpay/platform#4', 'draft')]),
+            'empty': person(),
+        }
+        users = {login: 'U0' + login.upper() for login in [*people, 'absent']}
+        fake = Fake(people)
+        code, _ = self.main(fake, ['--send', '--force'], users=users)
+        self.assertEqual(code, 0)
+        sent = [p['channel'] for p in fake.posts()]
+        self.assertEqual(sent, ['C0123', 'U0OWES', 'U0OWNMOVE'])
+        summary = self.summary.read_text()
+        for login in ('waiting', 'empty', 'absent'):
+            self.assertIn(f'| {login} | skipped: nothing owed or waiting |', summary)
+
+    def test_one_slack_failure_is_reported_and_the_others_still_go(self):
+        people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
+        users = {'alice': 'U0ALICE', 'bob': 'U0BOB', 'carol': 'U0CAROL'}
+        fake = Fake(people, slack_errors={'U0BOB': 'cannot_dm_bot'})
+        code, out = self.main(fake, ['--send', '--force'], users=users)
+        self.assertEqual(code, 1)
+        self.assertEqual([p['channel'] for p in fake.posts()], ['C0123', 'U0ALICE', 'U0BOB', 'U0CAROL'])
+        self.assertIn('| bob | FAILED: Slack chat.postMessage: cannot_dm_bot |', self.summary.read_text())
+        self.assertIn('| carol | sent |', self.summary.read_text())
+        self.assertIn('::error::Slack digest failed for: bob', out)
+
+    def test_a_service_outage_fails_the_run_loudly(self):
+        def down(method, url, headers, body=None):
+            if url.startswith(SERVICE):
+                return 503, b'{"error": "no snapshot yet"}'
+            return 200, b'{"ok": true}'
+        code, out = self.main(down, ['--send', '--force'], users={'alice': 'U0ALICE'})
+        self.assertEqual(code, 1)
+        self.assertIn('| channel | FAILED: the service answered /api/v1/digest?format=slack with HTTP 503 |',
+                      self.summary.read_text())
+        self.assertIn('channel, alice', out)
+
+    def test_each_message_is_sent_inert(self):
+        fake = Fake({'alice': person(owes=['dashpay/platform#1'])})
+        self.main(fake, ['--send', '--force'], users={'alice': 'U0ALICE'})
+        for post in fake.posts():
+            self.assertEqual(post['parse'], 'none')
+            self.assertIs(post['link_names'], False)
+            self.assertIs(post['unfurl_links'], False)
+            self.assertIs(post['unfurl_media'], False)
+        self.assertEqual(fake.posts()[0]['text'], 'PR Hygiene team digest v1\nFix &lt;!channel&gt;\n')
+
+    def test_on_the_hour_only_what_is_due_goes(self):
+        people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
+        users = {'alice': 'U0ALICE', 'bob': 'U0BOB', 'carol': 'U0CAROL'}
+        # Monday 08:00 UTC: the channel; alice at UTC+1 is at 09:00, bob at
+        # UTC-8 is at midnight, and carol's offset cannot be read (09:00 UTC).
+        fake = Fake(people, tz={'U0ALICE': 3600, 'U0BOB': -8 * 3600})
+        code, _ = self.main(fake, ['--send'], users=users)
+        self.assertEqual(code, 0)
+        self.assertEqual([p['channel'] for p in fake.posts()], ['C0123', 'U0ALICE'])
+        # An hour later carol's fallback hour comes; the channel is done.
+        fake = Fake(people, tz={'U0ALICE': 3600, 'U0BOB': -8 * 3600})
+        self.main(fake, ['--send'], users=users, now=utc(7, 9))
+        self.assertEqual([p['channel'] for p in fake.posts()], ['U0CAROL'])
+
+    def test_a_long_digest_is_cut_at_a_line_within_slacks_limit(self):
+        text = ''.join(f'{i}. dashpay/platform#{i} a title\n' for i in range(400))
+        link = SERVICE + '/#/people/alice'
+        cut = digest.fit(text, link)
+        self.assertLessEqual(len(cut), digest.MAX_TEXT)
+        self.assertTrue(cut.endswith(f'...cut short; the rest is on the dashboard: {link}\n'))
+        body = cut.rsplit('...cut short', 1)[0]
+        self.assertTrue(text.startswith(body) and body.endswith('a title\n'))
+        self.assertEqual(digest.fit('short\n', link), 'short\n')
+        # One line longer than the limit is cut inside it, not dropped whole.
+        cut = digest.fit('x' * 5000, link)
+        self.assertLessEqual(len(cut), digest.MAX_TEXT)
+        self.assertTrue(cut.startswith('x' * 3000))
+
+    def test_a_long_dm_points_at_the_persons_page(self):
+        class Long(Fake):
+            def __call__(self, method, url, headers, body=None):
+                if url.endswith('?format=slack'):
+                    self.calls.append((method, url, headers, body))
+                    return 200, ('line\n' * 2000).encode()
+                return super().__call__(method, url, headers, body)
+        fake = Long({'alice': person(owes=['dashpay/platform#1'])})
+        self.main(fake, ['--send', '--force'], users={'alice': 'U0ALICE'})
+        self.assertTrue(fake.posts()[1]['text'].endswith(f'dashboard: {SERVICE}/#/people/alice\n'))
+
+    def test_an_unreadable_offset_fails_that_dm_instead_of_guessing_the_hour(self):
+        # 09:00 UTC on a Monday: the fallback hour. A call that fails must
+        # not send then, or someone east of UTC could get a second DM today.
+        people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
+        users = {'alice': 'U0ALICE', 'bob': 'U0BOB', 'carol': 'U0CAROL'}
+        fake = Fake(people, tz={'U0ALICE': 'error', 'U0BOB': 'crash'})
+        code, _ = self.main(fake, ['--send'], users=users, now=utc(7, 9))
+        self.assertEqual(code, 1)
+        self.assertEqual([p['channel'] for p in fake.posts()], ['U0CAROL'])
+        summary = self.summary.read_text()
+        self.assertIn('| alice | FAILED: Slack users.info: ratelimited |', summary)
+        self.assertIn('| bob | FAILED: Slack users.info: HTTP 200 |', summary)
+
+    def test_an_unexpected_error_is_one_failed_row_not_a_lost_run(self):
+        class Broken(Fake):
+            def __call__(self, method, url, headers, body=None):
+                if '/people/bob' in url:
+                    raise RuntimeError('https://service.example/secret-looking-body')
+                return super().__call__(method, url, headers, body)
+        people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
+        fake = Broken(people)
+        code, _ = self.main(fake, ['--send', '--force'],
+                            users={'alice': 'U0ALICE', 'bob': 'U0BOB', 'carol': 'U0CAROL'})
+        self.assertEqual(code, 1)
+        self.assertEqual([p['channel'] for p in fake.posts()], ['C0123', 'U0ALICE', 'U0CAROL'])
+        summary = self.summary.read_text()
+        self.assertIn('| bob | FAILED: RuntimeError |', summary)
+        self.assertNotIn('secret-looking-body', summary)
+
+    def test_a_preview_cannot_close_its_code_fence(self):
+        self.assertEqual(digest.fence('a ```` b'), '`````')
+        self.assertEqual(digest.fence('plain'), '```')
+
+    def test_a_malformed_slack_mapping_stops_the_run_before_sending(self):
+        for channel, users in (('#general', {}), ('C0123', {'alice': '<!channel>'}),
+                               ('C0123', {'../x': 'U0X'})):
+            with self.subTest(channel=channel, users=users):
+                with self.assertRaises(ValueError):
+                    digest.load_config(self.config(channel, users))
+
+    def test_the_real_mapping_loads(self):
+        channel, users = digest.load_config()
+        self.assertTrue(channel is None or digest.CHANNEL_ID.fullmatch(channel))
+        self.assertTrue(users)
+
+
+if __name__ == '__main__':
+    unittest.main()

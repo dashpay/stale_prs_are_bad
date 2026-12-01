@@ -1,0 +1,298 @@
+"""Post the PR Hygiene digests to Slack.
+
+The team digest goes to the channel on weekdays at 08:00 UTC; each mapped
+person's digest goes to them as a DM at 09:00 on their own weekday morning,
+by the UTC offset Slack reports for them now (09:00 UTC on a UTC weekday
+when their profile has none). Run it every hour: each run
+sends what is due in that hour. A run GitHub skips sends nothing later.
+
+Every message is the PR Hygiene service's own Slack text (`?format=slack`),
+which arrives with Slack's control characters already escaped and its only
+links built by the service. It is sent with `parse: none`
+and no unfurls, so a PR title can neither mention anyone nor forge a link.
+
+Without `--send`, a bot token or a channel ID this is a dry run: every
+message due is written to the run summary and nothing goes to Slack.
+
+Standard library only.
+"""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SERVICE = 'https://pr-hygiene.services.dash.org'
+SLACK = 'https://slack.com/api'
+CONFIG = Path(__file__).resolve().parents[2] / 'policies/slack.json'
+CHANNEL_HOUR_UTC = 8
+DM_LOCAL_HOUR = 9
+# Slack advises keeping a message's text under 4,000 characters.
+MAX_TEXT = 3900
+TIMEOUT = 20
+
+CHANNEL_ID = re.compile(r'[CG][A-Z0-9]{2,}')
+USER_ID = re.compile(r'[UW][A-Z0-9]{2,}')
+LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})')
+
+
+class Failed(Exception):
+    """A message that could not be built or sent; the reason is safe to print."""
+
+
+def load_config(path=CONFIG):
+    """`channel_id` and the GitHub login to Slack user ID map; a malformed
+    entry stops the run before anything is sent."""
+    config = json.loads(Path(path).read_text())
+    channel = config.get('channel_id')
+    if channel is not None and not (isinstance(channel, str) and CHANNEL_ID.fullmatch(channel)):
+        raise ValueError(f'slack.json: channel_id {channel!r} is not a Slack channel ID')
+    users = {}
+    for login, user in config.get('users', {}).items():
+        if not LOGIN.fullmatch(login):
+            raise ValueError(f'slack.json: {login!r} is not a GitHub login')
+        if user is not None and not (isinstance(user, str) and USER_ID.fullmatch(user)):
+            raise ValueError(f'slack.json: {login}: {user!r} is not a Slack user ID')
+        users[login] = user
+    return channel, users
+
+
+def weekday_hour(t, hour):
+    return t.weekday() < 5 and t.hour == hour
+
+
+def channel_due(now):
+    return weekday_hour(now, CHANNEL_HOUR_UTC)
+
+
+def dm_due(now, offset_seconds):
+    """Nine on a weekday where the person is; at 09:00 UTC on a UTC weekday
+    when their offset is unknown."""
+    return weekday_hour(now + timedelta(seconds=offset_seconds or 0), DM_LOCAL_HOUR)
+
+
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'redirect not followed', headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_RejectRedirects)
+
+
+def http(method, url, headers, body=None):
+    """(status, body bytes). Redirects are refused, so the bot token is only
+    ever sent to the host it was meant for."""
+    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with _OPENER.open(request, timeout=TIMEOUT) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read() or b''
+
+
+class Poster:
+    def __init__(self, http, service, token, send):
+        self.http = http
+        self.service = service.rstrip('/')
+        self.token = token
+        self.send = send
+        self.author_moves = None
+
+    def get(self, path):
+        try:
+            return self.http('GET', self.service + path, {'Accept': '*/*'})
+        except OSError as e:
+            raise Failed(f'the service could not be reached: {type(e).__name__}') from None
+
+    def text(self, path):
+        status, body = self.get(path)
+        if status != 200:
+            raise Failed(f'the service answered {path} with HTTP {status}')
+        try:
+            return body.decode()
+        except UnicodeDecodeError:
+            raise Failed(f'the service answered {path} with text that is not UTF-8') from None
+
+    def json(self, path):
+        status, body = self.get(path)
+        if status == 404:
+            return None
+        if status != 200:
+            raise Failed(f'the service answered {path} with HTTP {status}')
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise Failed(f'the service answered {path} with malformed JSON') from None
+
+    def slack(self, method, payload=None, query=None):
+        url = f'{SLACK}/{method}'
+        headers = {'Authorization': 'Bearer ' + self.token}
+        body = None
+        if query:
+            url += '?' + urllib.parse.urlencode(query)
+        if payload is not None:
+            headers['Content-Type'] = 'application/json; charset=utf-8'
+            body = json.dumps(payload).encode()
+        try:
+            status, raw = self.http('POST' if body else 'GET', url, headers, body)
+        except OSError as e:
+            raise Failed(f'Slack {method} could not be reached: {type(e).__name__}') from None
+        try:
+            answer = json.loads(raw)
+        except ValueError:
+            answer = {}
+        if not isinstance(answer, dict):
+            answer = {}
+        if status != 200 or answer.get('ok') is not True:
+            error = answer.get('error') if isinstance(answer.get('error'), str) else f'HTTP {status}'
+            raise Failed(f'Slack {method}: {error}')
+        return answer
+
+    def tz_offset(self, user):
+        """The offset Slack reports for `user` now, or None when their profile
+        has none. A failed call raises: guessing their time instead could
+        send a second DM on a day they already had one."""
+        found = self.slack('users.info', query={'user': user}).get('user')
+        offset = found.get('tz_offset') if isinstance(found, dict) else None
+        return offset if isinstance(offset, int) and not isinstance(offset, bool) else None
+
+    def waits_on(self, login):
+        """Whether `login` owes a review or holds a PR that is theirs to move,
+        by the service's own data."""
+        person = self.json('/api/v1/people/' + urllib.parse.quote(login))
+        if person is None:
+            return False
+        try:
+            if person['owes']:
+                return True
+            if self.author_moves is None:
+                stages = self.json('/api/v1/stages')['stages']
+                self.author_moves = {s['stage'] for s in stages if s['in_flow'] and s['owner'] == 'author'}
+            return any(pr['stage'] in self.author_moves for pr in person['authored'])
+        except (KeyError, TypeError):
+            raise Failed('the service answered in a shape this script does not know') from None
+
+    def post(self, channel, text):
+        if self.send:
+            self.slack('chat.postMessage', message(channel, text))
+
+
+def fit(text, link):
+    """`text` within Slack's advised length, cut at a line with a pointer
+    to `link` on the board when it is longer."""
+    if len(text) <= MAX_TEXT:
+        return text
+    note = f'...cut short; the rest is on the dashboard: {link}\n'
+    room = MAX_TEXT - len(note)
+    cut = text.rfind('\n', 0, room) + 1 or room
+    return text[:cut] + note
+
+
+def message(channel, text):
+    return {
+        'channel': channel,
+        'text': text,
+        'parse': 'none',
+        'link_names': False,
+        'unfurl_links': False,
+        'unfurl_media': False,
+    }
+
+
+def fence(text):
+    """A Markdown code fence longer than any run of backticks in `text`."""
+    longest = max((len(m) for m in re.findall(r'`+', text)), default=0)
+    return '`' * max(3, longest + 1)
+
+
+def failure(e):
+    """A failed row. Only this script's own messages are printed in full:
+    another exception's text could carry a URL or a response body."""
+    return f'FAILED: {e}' if isinstance(e, Failed) else f'FAILED: {type(e).__name__}'
+
+
+def run(now, channel, users, poster, force, summary):
+    """Send or preview what is due at `now`; returns (target, outcome) rows."""
+    rows = []
+    previews = []
+
+    def deliver(target, destination, path, link):
+        text = fit(poster.text(path), link)
+        poster.post(destination, text)
+        if not poster.send:
+            previews.append((target, text))
+        rows.append((target, 'sent' if poster.send else 'previewed'))
+
+    if force or channel_due(now):
+        try:
+            deliver('channel', channel, '/api/v1/digest?format=slack', poster.service + '/')
+        except Exception as e:
+            rows.append(('channel', failure(e)))
+    else:
+        rows.append(('channel', 'not due'))
+
+    for login, user in sorted(users.items(), key=lambda u: u[0].lower()):
+        if user is None:
+            rows.append((login, 'no Slack ID'))
+            continue
+        try:
+            offset = poster.tz_offset(user) if poster.token and not force else None
+            if not (force or dm_due(now, offset)):
+                rows.append((login, 'not due'))
+                continue
+            if not poster.waits_on(login):
+                rows.append((login, 'skipped: nothing owed or waiting'))
+                continue
+            quoted = urllib.parse.quote(login)
+            deliver(login, user, f'/api/v1/people/{quoted}?format=slack',
+                    f'{poster.service}/#/people/{quoted}')
+        except Exception as e:
+            rows.append((login, failure(e)))
+
+    report = [f'## Slack digest, {now:%a %Y-%m-%d %H:%M} UTC'
+              f'{" (dry run: nothing sent)" if not poster.send else ""}', '',
+              '| To | Outcome |', '|---|---|']
+    report += [f'| {target} | {outcome} |' for target, outcome in rows]
+    for target, text in previews:
+        f = fence(text)
+        report += ['', f'### {target}', '', f, text.rstrip('\n'), f]
+    summary('\n'.join(report) + '\n')
+    return rows
+
+
+def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--send', action='store_true', help='send to Slack; otherwise preview only')
+    parser.add_argument('--force', action='store_true', help='send everything now, whatever the clock')
+    parser.add_argument('--service', default=SERVICE)
+    args = parser.parse_args(argv)
+    channel, users = load_config(config)
+    token = env.get('PR_REVIEW_SLACK_BOT_TOKEN', '')
+    send = bool(args.send and token and channel)
+    if args.send and not send:
+        print('Dry run: ' + ('the bot token is not set' if not token else 'slack.json has no channel_id'))
+    poster = Poster(http, args.service, token, send)
+
+    def summary(text):
+        print(text)
+        path = env.get('GITHUB_STEP_SUMMARY')
+        if path:
+            with open(path, 'a') as f:
+                f.write(text)
+
+    rows = run(now or datetime.now(timezone.utc), channel, users, poster, args.force, summary)
+    failed = [target for target, outcome in rows if outcome.startswith('FAILED')]
+    if failed:
+        print(f'::error::Slack digest failed for: {", ".join(failed)}')
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -16,6 +16,7 @@ pub mod github;
 pub mod oidc;
 pub mod overlay;
 pub mod push;
+pub mod slack;
 pub mod snapshot;
 pub mod speed;
 pub mod store;

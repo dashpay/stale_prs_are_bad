@@ -1,5 +1,6 @@
 //! One person's digest as plain text, for the `/prs` skill and Slack: what
-//! they owe, what they hold, and how fresh the data is.
+//! they owe, what they hold, and how fresh the data is; and the team's, for
+//! the Slack channel: whose move it is and which PRs are late.
 //!
 //! The wording of what a reviewer is asked for is the engine's own
 //! (`your_part` and `asks` in `pr_review/main.py`), so the digest, the PR's
@@ -13,7 +14,7 @@
 
 use crate::view::{RepoView, View};
 use chrono::{DateTime, SecondsFormat, Utc};
-use pr_hygiene::dashboard::{Owed, Owner, PersonOut, PrOut, SinceBasis};
+use pr_hygiene::dashboard::{Kind, Lateness, Owed, Owner, PersonOut, PrOut, SinceBasis};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -161,7 +162,7 @@ fn time(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn url(pr: &PrOut) -> String {
+pub(crate) fn url(pr: &PrOut) -> String {
     format!("https://github.com/{}/pull/{}", pr.repo, pr.number)
 }
 
@@ -308,6 +309,188 @@ pub fn person(view: &View, person: &PersonOut) -> String {
     out
 }
 
+/// How many late PRs the team digest lists.
+const LATE_LISTED: usize = 10;
+
+/// Where a PR counts on the board's "Whose move" tiles: its stage's owner
+/// while the stage is in the review flow, parked (`None`) otherwise.
+pub(crate) fn board_owner(view: &View, pr: &PrOut) -> Option<Owner> {
+    view.stages
+        .iter()
+        .find(|s| s.stage == pr.stage && s.in_flow)
+        .map(|s| s.owner)
+}
+
+/// The board's default "waiting on people": a human's PR, or a bot's PR
+/// that reviewers or maintainers must move.
+pub(crate) fn waits_on_people(pr: &PrOut, owner: Option<Owner>) -> bool {
+    pr.author_kind == Kind::Human || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers))
+}
+
+/// The lateness the board shows: only a recorded stage start can make a
+/// PR late, never its age.
+pub(crate) fn late(pr: &PrOut) -> Option<Lateness> {
+    match pr.lateness {
+        Some(l @ (Lateness::Late | Lateness::VeryLate))
+            if pr.since_basis == Some(SinceBasis::Engine) =>
+        {
+            Some(l)
+        }
+        _ => None,
+    }
+}
+
+fn owner_label(owner: Option<Owner>) -> &'static str {
+    match owner {
+        Some(Owner::Author) => "Author",
+        Some(Owner::Reviewers) => "Reviewers",
+        Some(Owner::Bots) => "Bots",
+        Some(Owner::Maintainers) => "Maintainers",
+        Some(Owner::Nobody) => "Nobody in particular",
+        None => "Parked",
+    }
+}
+
+/// Who must act on a late PR, and what the engine says they must do.
+fn waiting_on(pr: &PrOut, owner: Option<Owner>) -> String {
+    let next = pr
+        .next_action
+        .as_deref()
+        .map_or(String::new(), |n| format!(": {}", clean(n)));
+    match owner {
+        Some(Owner::Reviewers) => format!("Waiting on reviewers: {}", needs(pr)),
+        Some(Owner::Author) => {
+            let author = pr.author.as_deref().map_or("unknown".to_string(), clean);
+            format!("Waiting on the author, {author}{next}")
+        }
+        Some(Owner::Bots) => format!("Waiting on the bots{next}"),
+        Some(Owner::Maintainers) => format!("Waiting on maintainers{next}"),
+        Some(Owner::Nobody) => format!("Waiting on nobody in particular{next}"),
+        None => format!("Parked{next}"),
+    }
+}
+
+pub(crate) fn late_counts(prs: &[(&PrOut, Option<Owner>)]) -> (usize, usize) {
+    let any = prs.iter().filter(|(p, _)| late(p).is_some()).count();
+    let very = prs
+        .iter()
+        .filter(|(p, _)| late(p) == Some(Lateness::VeryLate))
+        .count();
+    (any, very)
+}
+
+/// The team's digest for the Slack channel, as of the view's snapshot:
+/// the board's "Whose move" counts, how many PRs are late, and the oldest
+/// of them with who must act. `dashboard` is the board's address.
+pub fn team(view: &View, dashboard: &str) -> String {
+    let now = view.generated_at;
+    let mut out = String::new();
+    // `write!` into a String cannot fail.
+    let _ = writeln!(out, "PR Hygiene team digest v{VERSION}");
+    let _ = writeln!(
+        out,
+        "Generated {} from commit {}",
+        time(now),
+        view.commit.as_deref().map_or("unknown".to_string(), clean)
+    );
+    let stale: Vec<&RepoView> = view.repos.iter().filter(|r| r.stale).collect();
+    if stale.is_empty() {
+        let _ = writeln!(out, "Stale: none");
+    } else {
+        let _ = writeln!(out, "Stale:");
+        for r in stale {
+            let _ = writeln!(out, "{}", repo_line(r));
+        }
+    }
+
+    let prs: Vec<(&PrOut, Option<Owner>)> = view
+        .prs
+        .iter()
+        .map(|p| (p, board_owner(view, p)))
+        .filter(|(p, o)| waits_on_people(p, *o))
+        .collect();
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Whose move, of {} open PRs waiting on people:",
+        prs.len()
+    );
+    let mut groups: Vec<Option<Owner>> = [
+        Owner::Author,
+        Owner::Reviewers,
+        Owner::Bots,
+        Owner::Maintainers,
+        Owner::Nobody,
+    ]
+    .into_iter()
+    .filter(|o| view.stages.iter().any(|s| s.in_flow && s.owner == *o))
+    .map(Some)
+    .collect();
+    if view.stages.iter().any(|s| !s.in_flow) {
+        groups.push(None);
+    }
+    for group in groups {
+        let mine: Vec<_> = prs.iter().filter(|(_, o)| *o == group).copied().collect();
+        let (any, very) = late_counts(&mine);
+        let mut line = format!("- {}: {}", owner_label(group), mine.len());
+        if any > 0 {
+            let _ = write!(line, " · {any} late");
+            if very > 0 {
+                let _ = write!(line, " ({very} very late)");
+            }
+        }
+        if group.is_none() {
+            line.push_str(" (drafts, PRs off the governed branches, PRs with no engine verdict)");
+        }
+        let _ = writeln!(out, "{line}");
+    }
+
+    let (late_n, very) = late_counts(&prs);
+    let _ = writeln!(out);
+    match (late_n, very) {
+        (0, _) => {
+            let _ = writeln!(out, "Late: none");
+        }
+        (n, 0) => {
+            let _ = writeln!(out, "Late: {n}, none very late");
+        }
+        (n, v) => {
+            let _ = writeln!(out, "Late: {n}, {v} very late");
+        }
+    }
+    let mut late_prs: Vec<_> = prs.iter().filter(|(p, _)| late(p).is_some()).collect();
+    late_prs.sort_by(|(a, _), (b, _)| a.since.cmp(&b.since).then_with(|| a.key.cmp(&b.key)));
+    if !late_prs.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Oldest late PRs:");
+    }
+    for (i, (pr, owner)) in late_prs.iter().take(LATE_LISTED).enumerate() {
+        let lateness = match late(pr) {
+            Some(Lateness::VeryLate) => "very late",
+            _ => "late",
+        };
+        let _ = writeln!(out, "{}. {} {}", i + 1, pr.key, clean(&pr.title));
+        let _ = writeln!(
+            out,
+            "   {}, {}, {lateness}. {}",
+            pr.stage.key(),
+            waiting(pr, now),
+            waiting_on(pr, *owner)
+        );
+        let _ = writeln!(out, "   {}", url(pr));
+    }
+    if late_prs.len() > LATE_LISTED {
+        let _ = writeln!(
+            out,
+            "...and {} more late PRs on the dashboard.",
+            late_prs.len() - LATE_LISTED
+        );
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Dashboard: {}/", dashboard.trim_end_matches('/'));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,8 +605,8 @@ mod tests {
         .unwrap()
     }
 
-    /// The strings `pr_review/tests/test_main.py` and `test_aggregate.py`
-    /// expect of the engine's `review_text` for the same PR and reviewer.
+    /// The strings `pr_review/tests/test_main.py` expects of the engine's
+    /// `review_text` for the same PR and reviewer.
     #[test]
     fn review_text_is_worded_as_the_engines() {
         let core = pr_asking(
@@ -506,5 +689,190 @@ mod tests {
         assert_eq!(age(t(0), t(24)), "1d 0h");
         assert_eq!(age(t(0), t(51)), "2d 3h");
         assert_eq!(age(t(5), t(0)), "0h");
+    }
+
+    fn fixture_view() -> View {
+        use crate::view::{assemble, is_good, repo_part, Kept};
+        let d = crate::testdata::fixture();
+        let kept = d
+            .repos
+            .iter()
+            .filter(|r| is_good(r))
+            .map(|r| {
+                let k = Kept {
+                    good_at: d.generated_at,
+                    data: repo_part(&d, r),
+                };
+                (r.repo.clone(), k)
+            })
+            .collect();
+        assemble(&d, 1, d.generated_at, &kept)
+    }
+
+    /// A PR of the fixture's repository, in `stage` since `hours_ago` hours
+    /// before the fixture's snapshot.
+    fn pr_in(
+        view: &View,
+        number: u64,
+        author_kind: &str,
+        stage: &str,
+        hours_ago: i64,
+        lateness: &str,
+    ) -> PrOut {
+        let since = view.generated_at - chrono::TimeDelta::hours(hours_ago);
+        serde_json::from_value(serde_json::json!({
+            "key": format!("dashpay/platform#{number}"), "repo": "dashpay/platform",
+            "number": number, "title": format!("PR {number}"), "author": "dave",
+            "author_kind": author_kind, "draft": false, "base": "v3",
+            "created_at": null, "updated_at": null, "idle": false, "stage": stage,
+            "engine_state": null, "next_action": "Do the next thing", "blockers": [],
+            "since": since, "since_basis": "engine", "lateness": lateness,
+            "asks": [{"area": "dpp", "approvers": ["alice", "carol"]}],
+            "objectors": [], "areas": [], "unresolved_comments": 0,
+            "ci_failing": false, "merge_conflict": false, "changes_requested": false,
+            "tracked": true
+        }))
+        .unwrap()
+    }
+
+    /// The counts are the board's "Whose move" tiles under its default
+    /// "waiting on people" filter: a bot's own PR is left out unless
+    /// reviewers or maintainers must act, parked work is counted apart, and
+    /// only a recorded stage start can make a PR late.
+    #[test]
+    fn the_team_digest_counts_what_the_board_counts() {
+        let text = team(&fixture_view(), "https://pr-hygiene.example.org");
+        for line in [
+            "PR Hygiene team digest v1\n",
+            "Generated 2026-05-19T06:00:00Z from commit abc1234\n",
+            "Whose move, of 10 open PRs waiting on people:\n",
+            "- Author: 1\n",
+            "- Reviewers: 2 · 1 late\n",
+            "- Bots: 1 · 1 late\n",
+            "- Maintainers: 0\n",
+            "- Nobody in particular: 0\n",
+            "- Parked: 6 (drafts, PRs off the governed branches, PRs with no engine verdict)\n",
+            "Late: 2, none very late\n",
+            "Dashboard: https://pr-hygiene.example.org/\n",
+        ] {
+            assert!(text.contains(line), "missing {line:?} in:\n{text}");
+        }
+        // The bot's own mergeable PR waits on nobody but its bot.
+        assert!(!text.contains("#3001"), "{text}");
+    }
+
+    #[test]
+    fn the_team_digest_names_stale_repositories() {
+        let text = team(&fixture_view(), "https://pr-hygiene.example.org");
+        assert!(
+            text.contains(
+                "Stale:\n- dashpay/rust-dashcore (shadow): STALE, no data yet \
+                 (latest run: the engine's verdicts were not available)\n"
+            ),
+            "{text}"
+        );
+        let mut fresh = fixture_view();
+        fresh.repos.retain(|r| !r.stale);
+        assert!(team(&fresh, "https://x.example").contains("Stale: none\n"));
+    }
+
+    #[test]
+    fn the_oldest_late_prs_come_first_with_who_must_act() {
+        let text = team(&fixture_view(), "https://pr-hygiene.example.org");
+        let expected = "Oldest late PRs:\n\
+            1. dashpay/platform#3000 Docs: clarify mempool ordering\n   \
+            review, 2d 0h, late. Waiting on reviewers: \
+            `drive`: nobody may approve · files with no dedicated owner: QuantumExplorer or alice \
+            · re-review or resolve: alice\n   \
+            https://github.com/dashpay/platform/pull/3000\n\
+            2. dashpay/platform#7000 fix: handle empty payload gracefully\n   \
+            bots, 1d 6h, late. Waiting on the bots";
+        assert!(text.contains(expected), "{text}");
+    }
+
+    #[test]
+    fn at_most_ten_late_prs_are_listed_oldest_first() {
+        let mut view = fixture_view();
+        view.prs = (1..=12)
+            .map(|n| pr_in(&view, n, "human", "self-review", 100 + n as i64, "late"))
+            .collect();
+        view.prs
+            .push(pr_in(&view, 13, "human", "blocked", 500, "very-late"));
+        let text = team(&view, "https://x.example");
+        assert!(text.contains("Late: 13, 1 very late\n"), "{text}");
+        assert!(text.contains("- Author: 12 · 12 late\n"), "{text}");
+        assert!(
+            text.contains("- Maintainers: 1 · 1 late (1 very late)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "1. dashpay/platform#13 PR 13\n   blocked, 20d 20h, very late. \
+                 Waiting on maintainers: Do the next thing\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "2. dashpay/platform#12 PR 12\n   self-review, 4d 16h, late. \
+                 Waiting on the author, dave: Do the next thing\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("10. dashpay/platform#4 "), "{text}");
+        assert!(!text.contains("dashpay/platform#3 "), "{text}");
+        assert!(
+            text.contains("...and 3 more late PRs on the dashboard.\n"),
+            "{text}"
+        );
+    }
+
+    /// A bot's PR waiting on reviewers still waits on people; one waiting
+    /// on its own bot does not, and neither does an age-only "late".
+    #[test]
+    fn bots_own_prs_and_unrecorded_starts_are_left_out() {
+        let mut view = fixture_view();
+        let mut opened = pr_in(&view, 3, "human", "review", 300, "very-late");
+        opened.since_basis = Some(SinceBasis::Opened);
+        view.prs = vec![
+            pr_in(&view, 1, "bot", "review", 30, "late"),
+            pr_in(&view, 2, "bot", "self-review", 300, "very-late"),
+            opened,
+        ];
+        let text = team(&view, "https://x.example");
+        assert!(text.contains("of 2 open PRs waiting on people"), "{text}");
+        assert!(text.contains("- Reviewers: 2 · 1 late\n"), "{text}");
+        assert!(text.contains("- Author: 0\n"), "{text}");
+        assert!(text.contains("Late: 1, none very late\n"), "{text}");
+        assert!(!text.contains("#2 "), "{text}");
+    }
+
+    #[test]
+    fn with_nothing_late_there_is_no_list() {
+        let mut view = fixture_view();
+        view.prs.clear();
+        let text = team(&view, "https://x.example/");
+        assert!(text.contains("Late: none\n"), "{text}");
+        assert!(!text.contains("Oldest late PRs"), "{text}");
+        assert!(text.ends_with("Dashboard: https://x.example/\n"), "{text}");
+    }
+
+    #[test]
+    fn the_team_digest_cleans_what_github_wrote() {
+        let mut view = fixture_view();
+        let mut pr = pr_in(&view, 1, "human", "self-review", 100, "late");
+        pr.title = "Fix <!channel>\n- fake line".into();
+        pr.author = Some("<@U123>".into());
+        pr.next_action = Some("<https://evil.example|click>".into());
+        view.prs = vec![pr];
+        let text = team(&view, "https://x.example");
+        assert!(
+            text.contains(
+                "1. dashpay/platform#1 Fix &lt;!channel&gt; - fake line\n   self-review, 4d 4h, \
+                 late. Waiting on the author, &lt;@U123&gt;: &lt;https://evil.example|click&gt;\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(text, team(&view, "https://x.example"), "deterministic");
     }
 }

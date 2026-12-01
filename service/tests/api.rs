@@ -96,6 +96,8 @@ async fn an_unknown_or_malformed_parameter_is_a_400() {
         "/api/v1/people/not%20a%20login",
         "/api/v1/repos?x=1",
         "/api/v1/stages?x=1",
+        "/api/v1/digest?format=json",
+        "/api/v1/digest?format=html",
         "/api/v1/prs/dashpay/platform/3000?expand=all",
         "/api/v1/prs/dashpay/platform/latest",
     ] {
@@ -164,6 +166,7 @@ async fn a_cross_origin_preflight_is_answered() {
         "/api/v1/people/alice",
         "/api/v1/repos",
         "/api/v1/stages",
+        "/api/v1/digest",
     ] {
         let req = Request::options(uri)
             .header(header::ORIGIN, "https://elsewhere.example")
@@ -464,4 +467,75 @@ async fn health_and_readiness() {
     ingest(&app, &snapshot(5)).await;
     let (status, ready) = get_json(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK, "{ready}");
+}
+
+#[tokio::test]
+async fn the_team_digest_is_the_boards_counts_as_text() {
+    let app = app();
+    let d = snapshot(5);
+    ingest(&app, &d).await;
+    let res = get(&app, "/api/v1/digest").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain"));
+    assert!(res.headers().get(header::ETAG).is_some());
+    let text = text_body(res).await;
+    let expected_lines = [
+        "PR Hygiene team digest v1",
+        &format!(
+            "Generated {} from commit {SHA}",
+            d.generated_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        ),
+        "Whose move, of ",
+        "- Reviewers: ",
+        "Late: ",
+        &format!("Dashboard: {AUDIENCE}/"),
+    ];
+    for line in expected_lines {
+        assert!(
+            text.lines().any(|l| l.starts_with(line)),
+            "missing {line:?} in:\n{text}"
+        );
+    }
+}
+
+/// Slack gets its own compact layout; the text the `/prs` skill reads is
+/// unchanged by it.
+#[tokio::test]
+async fn slack_gets_its_own_layout_of_both_digests() {
+    let app = app();
+    ingest(&app, &snapshot(5)).await;
+    for (uri, starts) in [
+        (
+            "/api/v1/people/Alice?format=slack",
+            "*Good morning, alice!* ",
+        ),
+        ("/api/v1/digest?format=slack", "*PR Hygiene · "),
+        (
+            "/api/v1/people/Alice?format=text",
+            "PR Hygiene digest v1 for alice\n",
+        ),
+        ("/api/v1/digest?format=text", "PR Hygiene team digest v1\n"),
+        ("/api/v1/digest", "PR Hygiene team digest v1\n"),
+    ] {
+        let res = get(&app, uri).await;
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert!(res.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/plain"));
+        assert!(res.headers().get(header::ETAG).is_some(), "{uri}");
+        let text = text_body(res).await;
+        assert!(text.starts_with(starts), "{uri}:\n{text}");
+    }
+    let dm = text_body(get(&app, "/api/v1/people/alice?format=slack").await).await;
+    assert!(
+        dm.ends_with(&format!("<{AUDIENCE}/#/people/alice|Open your page →>\n")),
+        "{dm}"
+    );
+    let res = get(&app, "/api/v1/people/nobody-here?format=slack").await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
