@@ -8,8 +8,8 @@ It has two halves, both living here.
    and the Python evaluator `pr_review/` decides when a pull request is ready
    for human review. Each repository calls it through
    `.github/workflows/pr-review-reusable.yml`, which publishes the `PR Hygiene`
-   commit status, requests the right reviewers and sends the daily Slack
-   digest. See [guides/PR_REVIEW_ARCHITECTURE.md](guides/PR_REVIEW_ARCHITECTURE.md)
+   commit status and requests the right reviewers; the Slack digest is
+   posted from the dashboard service's data. See [guides/PR_REVIEW_ARCHITECTURE.md](guides/PR_REVIEW_ARCHITECTURE.md)
    and [guides/PR_REVIEW_OPERATIONS.md](guides/PR_REVIEW_OPERATIONS.md).
 2. **The dashboard** described below, which reads the same policy.
 

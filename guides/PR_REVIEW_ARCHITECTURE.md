@@ -34,12 +34,10 @@ Before human review, both configured bots must finish on the current head, their
 
 The evaluator determines actionable reviewers, blockers and readiness from fresh GitHub evidence. The publisher revalidates evidence before writing its status, the checklist in the description, the label, the move comment and review requests. Errors block readiness. Existing checks and native protection requirements still apply; owner exemption in this policy does not override an independent GitHub approval requirement. Repository administrators and trusted writers retain their existing authority.
 
-## Combined reporting and Slack
+## Reporting and Slack
 
-`aggregate.py` collects one read-only snapshot across the registry using the registered policies; `mode` only labels how far each repository's rollout has progressed. Missing evidence is reported as unavailable with partial totals. Repository-qualified identities prevent identical PR numbers in different repositories from colliding. Combined author totals above five are warnings; there is no cross-repository hard cap.
+The dashboard's data, merged across the registry by the PR Hygiene service, is the one combined report: `mode` only labels how far each repository's rollout has progressed, and a repository the latest run could not read is shown from its last good data and named as stale. Repository-qualified identities prevent identical PR numbers in different repositories from colliding.
 
-`notifications.py` derives the shared channel summary and personal digests from that same snapshot. Personal destinations come from the owner/reviewer roster and explicit GitHub-to-Slack ID mappings. Multiple GitHub identities mapped to one Slack user produce one combined digest. People with no actionable review or author blocker receive no empty digest unless repository evidence is unavailable.
+The Slack digest reads that service and nothing else: the team digest for the channel and each mapped person's digest as a DM, both the service's plain text, escaped so that repository-controlled content cannot make a mention or a link, and sent with `parse: none`. People who owe no review and hold no PR that is their move get no DM. See [PR_REVIEW_OPERATIONS.md](PR_REVIEW_OPERATIONS.md#slack-digest).
 
-Messages remain previewable when Slack IDs are missing, with null destinations. Delivery rejects any configuration error and requires the explicit enable flag and bot token. Plain-text blocks prevent repository-controlled content from generating Slack mentions. Each destination is attempted once; an uncertain acknowledgement stops later sends. Manual reruns can duplicate acknowledged messages, so inspect delivery receipts before retrying.
-
-The central reporter uses a separate read-only GitHub App token for the selected repositories. Local enforcement uses each repository's own workflow token. Slack delivery starts disabled. See [PR_REVIEW_OPERATIONS.md](PR_REVIEW_OPERATIONS.md) for commands, configuration and activation checks.
+The dashboard's analyzer uses a separate read-only GitHub App token for the selected repositories. Local enforcement uses each repository's own workflow token. Slack delivery is a dry run until its token and channel are set. See [PR_REVIEW_OPERATIONS.md](PR_REVIEW_OPERATIONS.md) for commands, configuration and activation checks.
