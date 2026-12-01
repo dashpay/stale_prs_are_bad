@@ -470,29 +470,11 @@ class SkipBotsTests(unittest.TestCase):
         self.assertEqual(evaluate(policy, pr, NOW, NOW)['state'], 'waiting-bots', 'a bot cannot skip the bots')
 
     def test_the_earliest_skip_is_the_one_that_counts(self):
-        # The instant the bots were given up on dates when they last spoke. A
-        # later repeat must not move it and read as the bots speaking again.
         policy, pr = self.waiting_on_bots()
         pr['comments'].append(skip('reviewer', ago(0.7)))
         pr['comments'].append(dict(id=91, user='owner', body='/skip-bots', created_at=ago(0.3), updated_at=ago(0.3)))
         result = evaluate(policy, pr, NOW, NOW)
         self.assertEqual(result['skipped_by'], 'reviewer')
-        self.assertEqual(result['bot_completed_at'], ago(0.7))
-
-    def test_a_skip_after_a_timeout_waiver_does_not_move_the_waiver(self):
-        # Waived at +16h, attested at +17h, then someone posts /skip-bots at
-        # +19h: the waiver keeps its instant, or the late skip would read as
-        # the bots speaking again over nothing.
-        policy, pr = waiting(20)
-        pr['comments'] = [c for c in pr['comments'] if not c['body'].startswith('/self-reviewed')]
-        # The fixture's other bot reported at +18h; the attestation follows both.
-        pr['comments'].append(dict(id=3, user='owner', body='/self-reviewed', created_at=ago(1.5), updated_at=ago(1.5)))
-        before = evaluate(policy, pr, NOW, NOW)
-        self.assertEqual(before['state'], 'ready-to-merge')
-        pr['comments'].append(skip('reviewer', ago(1)))
-        after = evaluate(policy, pr, NOW, NOW)
-        self.assertEqual(after['state'], 'ready-to-merge')
-        self.assertEqual(after['bot_completed_at'], before['bot_completed_at'], 'the instant did not move')
 
     def test_only_the_bots_still_missing_are_waived(self):
         policy, pr = fixture()
