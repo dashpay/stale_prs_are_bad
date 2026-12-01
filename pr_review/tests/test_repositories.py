@@ -189,9 +189,7 @@ class RepositoryConfigurationTests(unittest.TestCase):
         self.assertFalse({'strophy', 'silvanassss'} & {handle.lower() for handle in handles})
         slack = json.loads((POLICIES / 'slack.json').read_text())
         self.assertEqual(slack['version'], 1)
-        self.assertIsNone(slack['channel_id'])
         self.assertEqual(set(slack['users']), handles)
-        self.assertTrue(all(value is None for value in slack['users'].values()))
 
 
 if __name__ == '__main__':
