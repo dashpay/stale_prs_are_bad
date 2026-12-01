@@ -309,6 +309,31 @@ class Run(unittest.TestCase):
         self.assertEqual(digest.fence('a ```` b'), '`````')
         self.assertEqual(digest.fence('plain'), '```')
 
+    def test_a_test_send_reaches_only_that_person_never_the_channel(self):
+        """Previewing in Slack must not post to the team channel or to anyone else."""
+        people = {'alice': person(owes=['dashpay/platform#1']), 'bob': person(owes=['dashpay/platform#2'])}
+        fake = Fake(people)
+        code, _ = self.main(fake, ['--send', '--only', 'alice'], users={'alice': 'U0ALICE', 'bob': 'U0BOB'},
+                            now=utc(5, 15))  # a Saturday afternoon: nothing is due by the clock
+        self.assertEqual(code, 0)
+        posts = fake.posts()
+        self.assertEqual([p['channel'] for p in posts], ['U0ALICE', 'U0ALICE'])
+        self.assertIn('team digest', posts[0]['text'])
+        self.assertIn('digest v1 for alice', posts[1]['text'])
+
+    def test_a_test_send_works_before_the_channel_is_configured(self):
+        fake = Fake({'alice': person()})
+        code, _ = self.main(fake, ['--send', '--only', 'alice'], channel=None, users={'alice': 'U0ALICE'})
+        self.assertEqual(code, 0)
+        # Even with nothing owed, a test send shows the person what they would get.
+        self.assertEqual([p['channel'] for p in fake.posts()], ['U0ALICE', 'U0ALICE'])
+
+    def test_a_test_send_to_someone_without_a_slack_id_is_refused(self):
+        fake = Fake({'alice': person(owes=['dashpay/platform#1'])})
+        with self.assertRaises(SystemExit):
+            self.main(fake, ['--send', '--only', 'carol'], users={'alice': 'U0ALICE'})
+        self.assertEqual(fake.posts(), [])
+
     def test_a_malformed_slack_mapping_stops_the_run_before_sending(self):
         for channel, users in (('#general', {}), ('C0123', {'alice': '<!channel>'}),
                                ('C0123', {'../x': 'U0X'})):

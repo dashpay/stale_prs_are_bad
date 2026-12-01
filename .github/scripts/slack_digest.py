@@ -14,6 +14,10 @@ and no unfurls, so a PR title can neither mention anyone nor forge a link.
 Without `--send`, a bot token or a channel ID this is a dry run: every
 message due is written to the run summary and nothing goes to Slack.
 
+`--only LOGIN` is a test send: that person gets their own digest and the
+team digest as DMs, now, whatever the clock and even with nothing owed; the
+channel and everyone else get nothing, and no channel ID is needed.
+
 Standard library only.
 """
 
@@ -217,10 +221,12 @@ def failure(e):
     return f'FAILED: {e}' if isinstance(e, Failed) else f'FAILED: {type(e).__name__}'
 
 
-def run(now, channel, users, poster, force, summary):
+def run(now, channel, users, poster, force, summary, only=None):
     """Send or preview what is due at `now`; returns (target, outcome) rows."""
     rows = []
     previews = []
+    if only:
+        channel, users, force = users[only], {only: users[only]}, True
 
     def deliver(target, destination, path, link):
         text = fit(poster.text(path), link)
@@ -246,7 +252,7 @@ def run(now, channel, users, poster, force, summary):
             if not (force or dm_due(now, offset)):
                 rows.append((login, 'not due'))
                 continue
-            if not poster.waits_on(login):
+            if not only and not poster.waits_on(login):
                 rows.append((login, 'skipped: nothing owed or waiting'))
                 continue
             quoted = urllib.parse.quote(login)
@@ -270,11 +276,15 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--send', action='store_true', help='send to Slack; otherwise preview only')
     parser.add_argument('--force', action='store_true', help='send everything now, whatever the clock')
+    parser.add_argument('--only', metavar='LOGIN',
+                        help='test send: this person gets their digest and the team digest as DMs, nobody else anything')
     parser.add_argument('--service', default=SERVICE)
     args = parser.parse_args(argv)
     channel, users = load_config(config)
+    if args.only is not None and not users.get(args.only):
+        parser.error(f'--only {args.only!r} has no Slack ID in slack.json')
     token = env.get('PR_REVIEW_SLACK_BOT_TOKEN', '')
-    send = bool(args.send and token and channel)
+    send = bool(args.send and token and (channel or args.only))
     if args.send and not send:
         print('Dry run: ' + ('the bot token is not set' if not token else 'slack.json has no channel_id'))
     poster = Poster(http, args.service, token, send)
@@ -286,7 +296,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
             with open(path, 'a') as f:
                 f.write(text)
 
-    rows = run(now or datetime.now(timezone.utc), channel, users, poster, args.force, summary)
+    rows = run(now or datetime.now(timezone.utc), channel, users, poster, args.force, summary, args.only)
     failed = [target for target, outcome in rows if outcome.startswith('FAILED')]
     if failed:
         print(f'::error::Slack digest failed for: {", ".join(failed)}')

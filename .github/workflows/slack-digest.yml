@@ -16,6 +16,10 @@ on:
         description: Ignore the clock and take the channel summary and every DM now
         type: boolean
         default: false
+      only:
+        description: Test send to one GitHub login (their DM and the team digest, as DMs); the channel gets nothing
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -49,8 +53,10 @@ jobs:
           PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
           SEND: ${{ github.event_name == 'schedule' || inputs.send }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+          ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}
         run: |
           args=()
           if [[ "$SEND" == true ]]; then args+=(--send); fi
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          if [[ -n "$ONLY" ]]; then args+=(--only "$ONLY"); fi
           python3 .github/scripts/slack_digest.py "${args[@]}"
