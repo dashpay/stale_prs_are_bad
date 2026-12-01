@@ -51,7 +51,7 @@ class Fake:
             login = urllib.parse.unquote(path.rsplit('/', 1)[1])
             if login not in self.people:
                 return 404, b'{"error": "not here"}'
-            if parsed.query == 'format=text':
+            if parsed.query == 'format=slack':
                 return 200, f'PR Hygiene digest v1 for {login}\n'.encode()
             return 200, json.dumps(self.people[login]).encode()
         self.assert_slack(headers)
@@ -173,7 +173,7 @@ class Run(unittest.TestCase):
         code, _ = self.main(fake, ['--send'], token='', users={'alice': 'U0ALICE'})
         self.assertEqual(code, 0)
         self.assertFalse([c for c in fake.calls if 'slack.com' in c[1]])
-        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest'])
+        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest?format=slack'])
         self.assertIn('| alice | not due |', self.summary.read_text())
         # At 10:00 nothing is due and nothing is fetched.
         fake = Fake(people)
@@ -223,7 +223,7 @@ class Run(unittest.TestCase):
             return 200, b'{"ok": true}'
         code, out = self.main(down, ['--send', '--force'], users={'alice': 'U0ALICE'})
         self.assertEqual(code, 1)
-        self.assertIn('| channel | FAILED: the service answered /api/v1/digest with HTTP 503 |',
+        self.assertIn('| channel | FAILED: the service answered /api/v1/digest?format=slack with HTTP 503 |',
                       self.summary.read_text())
         self.assertIn('channel, alice', out)
 
@@ -268,7 +268,7 @@ class Run(unittest.TestCase):
     def test_a_long_dm_points_at_the_persons_page(self):
         class Long(Fake):
             def __call__(self, method, url, headers, body=None):
-                if url.endswith('?format=text'):
+                if url.endswith('?format=slack'):
                     self.calls.append((method, url, headers, body))
                     return 200, ('line\n' * 2000).encode()
                 return super().__call__(method, url, headers, body)

@@ -6,8 +6,9 @@ by the UTC offset Slack reports for them now (09:00 UTC on a UTC weekday
 when their profile has none). Run it every hour: each run
 sends what is due in that hour. A run GitHub skips sends nothing later.
 
-Every message is the PR Hygiene service's own text, which arrives with
-Slack's control characters already escaped. It is sent with `parse: none`
+Every message is the PR Hygiene service's own Slack text (`?format=slack`),
+which arrives with Slack's control characters already escaped and its only
+links built by the service. It is sent with `parse: none`
 and no unfurls, so a PR title can neither mention anyone nor forge a link.
 
 Without `--send`, a bot token or a channel ID this is a dry run: every
@@ -230,7 +231,7 @@ def run(now, channel, users, poster, force, summary):
 
     if force or channel_due(now):
         try:
-            deliver('channel', channel, '/api/v1/digest', poster.service + '/')
+            deliver('channel', channel, '/api/v1/digest?format=slack', poster.service + '/')
         except Exception as e:
             rows.append(('channel', failure(e)))
     else:
@@ -249,7 +250,7 @@ def run(now, channel, users, poster, force, summary):
                 rows.append((login, 'skipped: nothing owed or waiting'))
                 continue
             quoted = urllib.parse.quote(login)
-            deliver(login, user, f'/api/v1/people/{quoted}?format=text',
+            deliver(login, user, f'/api/v1/people/{quoted}?format=slack',
                     f'{poster.service}/#/people/{quoted}')
         except Exception as e:
             rows.append((login, failure(e)))

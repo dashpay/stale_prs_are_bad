@@ -162,7 +162,7 @@ fn time(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn url(pr: &PrOut) -> String {
+pub(crate) fn url(pr: &PrOut) -> String {
     format!("https://github.com/{}/pull/{}", pr.repo, pr.number)
 }
 
@@ -314,7 +314,7 @@ const LATE_LISTED: usize = 10;
 
 /// Where a PR counts on the board's "Whose move" tiles: its stage's owner
 /// while the stage is in the review flow, parked (`None`) otherwise.
-fn board_owner(view: &View, pr: &PrOut) -> Option<Owner> {
+pub(crate) fn board_owner(view: &View, pr: &PrOut) -> Option<Owner> {
     view.stages
         .iter()
         .find(|s| s.stage == pr.stage && s.in_flow)
@@ -323,13 +323,13 @@ fn board_owner(view: &View, pr: &PrOut) -> Option<Owner> {
 
 /// The board's default "waiting on people": a human's PR, or a bot's PR
 /// that reviewers or maintainers must move.
-fn waits_on_people(pr: &PrOut, owner: Option<Owner>) -> bool {
+pub(crate) fn waits_on_people(pr: &PrOut, owner: Option<Owner>) -> bool {
     pr.author_kind == Kind::Human || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers))
 }
 
 /// The lateness the board shows: only a recorded stage start can make a
 /// PR late, never its age.
-fn late(pr: &PrOut) -> Option<Lateness> {
+pub(crate) fn late(pr: &PrOut) -> Option<Lateness> {
     match pr.lateness {
         Some(l @ (Lateness::Late | Lateness::VeryLate))
             if pr.since_basis == Some(SinceBasis::Engine) =>
@@ -370,7 +370,7 @@ fn waiting_on(pr: &PrOut, owner: Option<Owner>) -> String {
     }
 }
 
-fn late_counts(prs: &[(&PrOut, Option<Owner>)]) -> (usize, usize) {
+pub(crate) fn late_counts(prs: &[(&PrOut, Option<Owner>)]) -> (usize, usize) {
     let any = prs.iter().filter(|(p, _)| late(p).is_some()).count();
     let very = prs
         .iter()

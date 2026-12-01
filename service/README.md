@@ -468,10 +468,10 @@ Before the first snapshot, every endpoint answers 503.
 | `GET /prs` | Open PRs. Filters, all optional and combined: `repo` (`owner/name`), `area`, `stage` (`draft`, `bots`, `self-review`, `ci`, `queued`, `review`, `mergeable`, `blocked`, `not-governed`, `unknown`), `author`, `reviewer` (someone who owes a review on it), `late` (`true`/`false`). |
 | `GET /prs/{owner}/{repo}/{n}` | One PR, with the stage changes recorded for it. |
 | `GET /people` | Everyone, sorted by login: what each owes and holds, and their areas. Nothing per person that ranks: no lateness, no "oldest owed". |
-| `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `?format=text`: the digest below. |
+| `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `?format=text`: the digest below; `?format=slack`: its Slack message. |
 | `GET /repos` | Each repository: `mode` (`shadow`), `stale`, `data_as_of`, `checked_at`, the latest run's errors, `slot_limit`. |
 | `GET /stages` | Every stage in display order, whose move it is and when it is late. |
-| `GET /digest` | The team digest below, as text. |
+| `GET /digest` | The team digest below, as text; `?format=slack`: the Slack channel's summary. |
 
 ### The digest (`?format=text`)
 
@@ -496,8 +496,22 @@ filter, with how many in each are late; how many PRs are late in all; the
 ten that have been late longest, each with stage, time in it, who must act
 and the URL; and a link to the board at the service's own URL
 (`PR_HYGIENE_OIDC_AUDIENCE`). Text from GitHub is cleaned as in the person
-digest. `.github/workflows/slack-digest.yml` posts it, and each mapped
-person's digest as a DM.
+digest.
+
+### Slack messages (`?format=slack`)
+
+The same data laid out for Slack, which `.github/workflows/slack-digest.yml`
+posts. A person's DM greets them and lists the reviews they owe (with
+their part and how long it has waited) and their PRs on the author's move
+(with the engine's next action), oldest first, at most ten each and fewer
+when that would pass 2,900 characters, then a link to their page on the
+board. The channel's summary gives the date, the "Whose move" counts and
+how many are late, the five PRs late longest with stage, time in it and
+who must act (the author, or up to three reviewers), and a link to the
+board. A stale repository adds a warning line to both. Titles lose their
+commit type and are cut to about 70 characters. Links are Slack's
+`<url|label>`, built only from a PR's repository and number or the board's
+own address; everything from GitHub is cleaned as in the text digests.
 
 ## Trying it locally
 

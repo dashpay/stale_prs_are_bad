@@ -8,8 +8,8 @@
 //! new bytes.
 
 use crate::app::{ApiError, AppState};
-use crate::digest;
 use crate::snapshot::{is_login, is_repo};
+use crate::{digest, slack};
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -260,21 +260,24 @@ pub async fn people(
 enum Format {
     Json,
     Text,
+    /// Compact, linked and in Slack's markup, for the Slack poster.
+    Slack,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PersonQuery {
+pub struct FormatQuery {
     format: Option<Format>,
 }
 
 /// `GET /api/v1/people/{login}`: what one person owes, oldest first, and
-/// what they hold; `?format=text` is the digest.
+/// what they hold; `?format=text` is the digest, `?format=slack` its Slack
+/// message.
 pub async fn person(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(login): Path<String>,
-    q: Result<Query<PersonQuery>, QueryRejection>,
+    q: Result<Query<FormatQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let format = query(q)?.format.unwrap_or(Format::Json);
     if !is_login(&login) {
@@ -283,7 +286,7 @@ pub async fn person(
     let view = state.view().await?;
     let Some(person) = view.person(&login) else {
         return Ok(match format {
-            Format::Text => text_response(
+            Format::Text | Format::Slack => text_response(
                 StatusCode::NOT_FOUND,
                 format!(
                     "PR Hygiene digest v{}: {login} is not in the PR Hygiene data\n",
@@ -294,8 +297,12 @@ pub async fn person(
                 .into_response(),
         });
     };
-    if format == Format::Text {
-        let body = digest::person(&view, person);
+    let body = match format {
+        Format::Text => Some(digest::person(&view, person)),
+        Format::Slack => Some(slack::person(&view, person, &state.ingest.audience)),
+        Format::Json => None,
+    };
+    if let Some(body) = body {
         return Ok(cacheable(
             &headers,
             "text/plain; charset=utf-8",
@@ -318,16 +325,21 @@ pub async fn person(
     ))
 }
 
-/// `GET /api/v1/digest`: the team's digest as text, for the Slack channel.
-/// It links to the board at the service's own URL, the token audience.
+/// `GET /api/v1/digest`: the team's digest as text; `?format=slack` is the
+/// Slack channel's summary. Both link to the board at the service's own
+/// URL, the token audience.
 pub async fn team_digest(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    q: Result<Query<NoParams>, QueryRejection>,
+    q: Result<Query<FormatQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
-    query(q)?;
+    let format = query(q)?.format.unwrap_or(Format::Text);
     let view = state.view().await?;
-    let body = digest::team(&view, &state.ingest.audience);
+    let body = match format {
+        Format::Text => digest::team(&view, &state.ingest.audience),
+        Format::Slack => slack::team(&view, &state.ingest.audience),
+        Format::Json => return Err(ApiError::bad_request("format: text or slack")),
+    };
     Ok(cacheable(
         &headers,
         "text/plain; charset=utf-8",
