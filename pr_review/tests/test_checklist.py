@@ -1034,30 +1034,37 @@ class PublishTests(unittest.TestCase):
                 + f'<!-- final_review_risk_coverage:{covered} -->\n{finding}<!-- final_review_risk_end -->')
 
     def test_only_a_bot_saying_something_new_tells_the_author_again(self):
-        # The author was told to answer a blocker. CodeRabbit then rewrote its
-        # comment: a banner is not a report and must not notify anyone again,
-        # while a new finding about the code is, and must.
-        policy, pr = self.policy, copy.deepcopy(self.pr)
-        pr['threads'] = [dict(author='coderabbitai', is_resolved=False, created_at='2026-09-11T11:00:00Z',
-                              severities=['🟠 Major'])]
-        pr['comments'] = pr['comments'] + [dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
-                                                created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
-        first = evaluate(policy, pr, NOW, LATER)
-        self.assertEqual(first['state'], 'waiting-author')
-        told = GitHub.state_comment_body(main.state_record(pr, first, 'c' * 64), main.move_text(first))
-        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
-                                                created_at='2026-09-11T11:30:00Z', updated_at='2026-09-11T11:30:00Z')]
-        pr['controller_state'] = main.state_record(pr, dict(first, state='waiting-build'), 'c' * 64)
-        pr['controller_diff'] = {'number': pr['number'], 'receipts': first['receipts']}
-        for body, target in [(self.rabbit_receipt(banner='<a href="#">Review in Change Stack</a>\n'), 50),
-                             (self.rabbit_receipt(risk='High', finding='Add signer support before merging.\n'), None)]:
-            with self.subTest(target=target):
-                pr['comments'][-2] = dict(pr['comments'][-2], body=body, updated_at='2026-09-11T12:30:00Z')
-                again = evaluate(policy, pr, NOW, LATER)
-                self.assertEqual(again['state'], 'waiting-author')
-                api = self.run_publish(pr, again)
-                api.upsert_state.assert_called_once()
-                self.assertEqual(api.upsert_state.call_args.args[3], target)
+        # The author was told to answer a blocker and a reviewer's objection.
+        # CodeRabbit then rewrote its comment: a banner is not a report and must
+        # not notify anyone again, while a new finding about the code is, and
+        # must. With only the bot to answer, neither is announced: the bot's
+        # own review is what tells them.
+        for objected in (True, False):
+            policy, pr = self.policy, copy.deepcopy(self.pr)
+            pr['threads'] = [dict(author='coderabbitai', is_resolved=False, created_at='2026-09-11T11:00:00Z',
+                                  severities=['🟠 Major'])]
+            pr['comments'] = pr['comments'] + [dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
+                                                    created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
+            if objected:
+                pr['reviews'] = pr['reviews'] + [dict(id=7, user='romchornyi', state='CHANGES_REQUESTED', commit_id=HEAD,
+                                                      submitted_at='2026-09-11T11:00:00Z', body='')]
+            first = evaluate(policy, pr, NOW, LATER)
+            self.assertEqual(first['state'], 'waiting-author')
+            told = GitHub.state_comment_body(main.state_record(pr, first, 'c' * 64), main.move_text(first))
+            pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
+                                                    created_at='2026-09-11T11:30:00Z', updated_at='2026-09-11T11:30:00Z')]
+            pr['controller_state'] = main.state_record(pr, dict(first, state='waiting-build'), 'c' * 64)
+            pr['controller_diff'] = {'number': pr['number'], 'receipts': first['receipts']}
+            for body, target in [(self.rabbit_receipt(banner='<a href="#">Review in Change Stack</a>\n'), 50),
+                                 (self.rabbit_receipt(risk='High', finding='Add signer support before merging.\n'),
+                                  None if objected else 50)]:
+                with self.subTest(objected=objected, target=target):
+                    pr['comments'][-2] = dict(pr['comments'][-2], body=body, updated_at='2026-09-11T12:30:00Z')
+                    again = evaluate(policy, pr, NOW, LATER)
+                    self.assertEqual(again['state'], 'waiting-author')
+                    api = self.run_publish(pr, again)
+                    api.upsert_state.assert_called_once()
+                    self.assertEqual(api.upsert_state.call_args.args[3], target)
 
     def test_a_bot_reporting_while_an_objection_waits_tells_the_author_again(self):
         # The move is the author's — a reviewer objected after they attested —
@@ -1101,11 +1108,11 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn('Bots are done', text)
         self.assertIn('coderabbitai', text)
 
-    def test_a_second_bot_speaking_after_the_author_was_told_tells_them_again(self):
+    def test_a_second_bot_speaking_after_the_author_was_told_is_not_announced(self):
         # The author was told to answer one bot's finding; a second bot then
-        # opened a thread. This move is reached with a bot gating, where the
-        # completion time used to be left unset — so the announcement looked
-        # current and was edited, and the author heard nothing.
+        # opened a thread. Its own review notified them, so nothing is posted.
+        # When the bot spoke is still on the record: with a reviewer's
+        # objection waiting too, that is what tells them again.
         policy, pr = self.policy, copy.deepcopy(self.pr)
         pr['threads'] = [dict(author='coderabbitai[bot]', is_resolved=False, created_at='2026-09-11T10:00:00Z',
                               severities=['🟠 Major'])]
@@ -1119,8 +1126,7 @@ class PublishTests(unittest.TestCase):
                                                 created_at='2026-09-11T09:00:00Z', updated_at='2026-09-11T09:00:00Z')]
         pr['controller_state'] = main.state_record(pr, result, 'c' * 64)
         api = self.run_publish(pr, evaluate(policy, pr, NOW, LATER))
-        api.upsert_state.assert_called_once()
-        self.assertIsNone(api.upsert_state.call_args.args[3], 'a new comment: that is the notification')
+        self.assertNotIn(None, [c.args[3] for c in api.upsert_state.call_args_list], 'no new comment')
 
     def test_a_finding_is_the_move_it_names_not_post_slash_self_reviewed(self):
         # The bots are done and one of them asked for a change. "Bots are done
@@ -1137,6 +1143,57 @@ class PublishTests(unittest.TestCase):
         text = main.move_text(result)
         self.assertIn('coderabbitai', text)
         self.assertNotIn('/self-reviewed', text)
+
+    def test_a_bots_finding_is_not_announced_and_its_record_rides_along(self):
+        # The bot's own review notified the author and carries the findings;
+        # a comment repeating it, again after every push, is noise. The status
+        # still names the move, and the record still reaches the comment that
+        # holds it, under that comment's own words.
+        older = 'b' * 40
+        waiting = f'{MOVE_MARKER} state=waiting-bots sha={older} -->\nWaiting for bot review — coderabbitai not yet.'
+        findings = {
+            'changes requested on this head': dict(reviews=self.pr['reviews'] + [dict(
+                id=8, user='coderabbitai[bot]', state='CHANGES_REQUESTED', commit_id=HEAD,
+                submitted_at='2026-09-11T11:00:00Z', body='')]),
+            'threads left open across a push': dict(threads=[dict(
+                author='coderabbitai[bot]', is_resolved=False, created_at='2026-09-11T08:00:00Z',
+                severities=['🟠 Major'])]),
+        }
+        for name, finding in findings.items():
+            with self.subTest(name):
+                pr = dict(copy.deepcopy(self.pr), **copy.deepcopy(finding))
+                result = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(result['state'], 'waiting-author')
+                record = main.state_record(pr, dict(result, state='waiting-bots', head=older), 'c' * 64)
+                pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                                        body=GitHub.state_comment_body(record, waiting))]
+                pr['controller_state'], pr['controller_comment_id'] = record, 50
+                api = self.run_publish(pr, result)
+                api.upsert_state.assert_called_once()
+                _, written, text, comment_id, diff = api.upsert_state.call_args.args
+                self.assertEqual(comment_id, 50, 'edited in place: nobody is notified')
+                self.assertEqual(text, waiting, "the holder's own words")
+                self.assertEqual((written['state'], written['head']), ('waiting-author', HEAD))
+                said = api.post_status.call_args.args[1:]
+                self.assertEqual(said, ('pending', main.status_description(result)))
+                self.assertTrue(said[1].startswith('waiting-self-review: Your move: coderabbitai'), said)
+                # Answered on this head: the self-review prompt is still news.
+                pr['comments'][-1] = dict(pr['comments'][-1], updated_at=LATER,
+                                          body=GitHub.state_comment_body(written, text, diff))
+                pr['controller_state'] = written
+                pr.update(reviews=self.pr['reviews'], threads=[])
+                done = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(done['state'], 'waiting-self-review')
+                api = self.run_publish(pr, done)
+                self.assertIsNone(api.upsert_state.call_args.args[3], 'a new comment: that is the notification')
+                self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+        # With no comment of this controller's yet, the record needs a home,
+        # and only a pointer is posted for it.
+        pr = dict(copy.deepcopy(self.pr), **copy.deepcopy(findings['changes requested on this head']))
+        api = self.run_publish(pr, evaluate(self.policy, pr, NOW, LATER))
+        api.upsert_state.assert_called_once()
+        _, written, text, comment_id, _ = api.upsert_state.call_args.args
+        self.assertEqual((text, comment_id, written['state']), (main.POINTER, None, 'waiting-author'))
 
     def test_a_bot_author_is_not_told_its_move(self):
         pr = dict(self.pr, author_is_bot=True, comments=[])

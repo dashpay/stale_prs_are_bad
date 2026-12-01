@@ -606,6 +606,18 @@ def _items(result):
     return {item['item']: item for item in result.get('checklist') or []}
 
 
+def unannounced(result):
+    """Whether this move goes without a new comment, because something else already tells whoever takes it."""
+    items = _items(result)
+    # The bot's own review told the author, and carries the findings. Before
+    # the bots are done the move is the author's only for a bot's finding,
+    # and a person's objection for them is in the self-review item.
+    if (result['state'] == 'waiting-author' and items and not items['bots']['done']
+            and not items['self_review']['address']):
+        return True
+    return False
+
+
 def move_text(result):
     """The move comment's words, under the marker that says which move and which head."""
     line = move_line(result)
@@ -880,7 +892,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     # current in place while it stays with them. Two things take it out of
     # their hands: the move going to someone else and coming back, and a bot
     # reporting after they were told while the pull request waits on them to
-    # answer something — a bot's finding or a reviewer's objection.
+    # answer a reviewer's objection.
     # Editing through either leaves the person with nothing in their inbox,
     # which is how three of four pull requests on one repository went quiet in
     # a day. A state nobody is asked to act on — a build re-run, a permission
@@ -888,18 +900,31 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     # neither is a bot reporting again with nothing to answer: that takes no
     # attestation back, and on a ready pull request a repost would notify
     # every reviewer it asks.
+    # A move something else already told its taker about is not announced.
+    # An announcement of it for this head is kept current in place. Otherwise
+    # the record goes into the holder under the holder's own words, so no
+    # comment reads as this move announced and a later one on this head is
+    # still posted.
     was = MOVE_STATES.get(recorded.get('state'))
     announced = [c for c in bot_comments(pr, MOVE_MARKER)
                  if f'{MOVE_MARKER} state={move} sha={pr["head"]} -->' in c['body']]
     same_hand = was == move or was is None
     fresh = not announced or result['state'] != 'waiting-author' or not result.get('bot_completed_at') or \
         announced[-1]['created_at'] >= result['bot_completed_at']
-    target = announced[-1] if announced and same_hand and fresh else None
+    quiet = unannounced(result)
+    target = announced[-1] if announced and (quiet or same_hand and fresh) else None
     # A standing comment of the earlier engine that already recorded this move
     # for this head is that announcement: it becomes the move comment in place.
     standing = [c for c in holders if MOVE_MARKER not in c['body']]
-    if target is None and move_body and standing and recorded.get('state') == result['state'] and recorded.get('head') == pr['head']:
+    if target is None and move_body and not quiet and standing and recorded.get('state') == result['state'] \
+            and recorded.get('head') == pr['head']:
         target = standing[-1]
+    if quiet and target is None and move_body is not None:
+        # The record lives only in a comment of this controller's own: the
+        # description is the author's to edit, and a forged record carries an
+        # approval to code nobody read. With no such comment yet, a pointer is
+        # posted once, since GitHub has no way to create a comment silently.
+        move_body = None if holder is not None else POINTER
     move_correct = move_body is None or (target is not None and _same(_visible(target['body']), move_body))
     standing_correct = not standing or (len(standing) == 1 and not bot_comments(pr, MOVE_MARKER)
                                         and _same(_visible(standing[0]['body']), POINTER))
