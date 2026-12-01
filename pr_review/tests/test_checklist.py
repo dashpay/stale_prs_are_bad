@@ -52,7 +52,7 @@ class ChecklistTests(unittest.TestCase):
         self.assertIn(f'\n# PR Hygiene · `{HEAD[:7]}`\n', block)
         self.assertIn('- [x] Bots — coderabbitai skipped by llbartekll · thepastaclaw skipped by llbartekll', block)
         self.assertIn('- [x] Build green', block)
-        self.assertIn('- [ ] Self-review — post `/self-reviewed`', block)
+        self.assertIn('- [ ] Self-review — tick this box or post `/self-reviewed`', block)
         self.assertIn('  - [x] `swift-sdk` — you own it', block)
         self.assertIn('  - [ ] files with no dedicated owner (`.editorconfig`, `AGENTS.md`) — QuantumExplorer or shumkov', block)
         self.assertIn('  - [ ] `github` (`.github/workflows/swift-sdk-build.yml`, `.github/workflows/tests.yml`) '
@@ -69,7 +69,7 @@ class ChecklistTests(unittest.TestCase):
         result = evaluate(policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'ready-for-human')
         block = main.checklist_block(result)
-        self.assertIn('- [x] Self-review — posted; again after any push', block)
+        self.assertIn('- [x] Self-review — done; again after any push', block)
         self.assertTrue(first_unchecked(block).startswith('- [ ] files with no dedicated owner'))
         # Area by area, and only what is still missing: the author co-owns
         # swift-sdk, so nobody is asked for it.
@@ -250,7 +250,7 @@ class ChecklistTests(unittest.TestCase):
         result = evaluate(policy, pr, NOW, '2026-09-11T13:00:00Z')
         self.assertEqual(result['state'], 'waiting-author')
         block = main.checklist_block(result)
-        self.assertIn('- [ ] Self-review — address owner left a review thread unresolved, then post `/self-reviewed`', block)
+        self.assertIn('- [ ] Self-review — address owner left a review thread unresolved, then tick this box or post `/self-reviewed`', block)
         self.assertIn('your move: address owner left a review thread unresolved, then post `/self-reviewed`', main.move_text(result))
 
     def test_an_answered_objection_waits_on_the_objector_under_approvals(self):
@@ -262,7 +262,7 @@ class ChecklistTests(unittest.TestCase):
         self.assertEqual(result['state'], 'ready-for-human')
         block = main.checklist_block(result)
         self.assertIn('  - [ ] owner left a review thread unresolved — resolve every thread they left open', block)
-        self.assertIn('- [x] Self-review — posted', block)
+        self.assertIn('- [x] Self-review — done', block)
 
     def test_review_slot_is_information_while_missing_approval_blocks_merging(self):
         policy, pr = fixture()
@@ -284,7 +284,7 @@ class ChecklistTests(unittest.TestCase):
         block = main.checklist_block(result)
         self.assertIn('coderabbitai not yet · thepastaclaw not yet — `/skip-bots` proceeds without the ones not yet reported', block)
         # It covers the code whenever it is written; nothing about it waits on the bots.
-        self.assertIn('- [ ] Self-review — post `/self-reviewed`\n', block)
+        self.assertIn('- [ ] Self-review — tick this box or post `/self-reviewed`\n', block)
         self.assertNotIn('once the bots are done', block)
         self.assertIn('Waiting for bot review', main.move_text(result))
         self.assertIn('coderabbitai not yet', main.move_text(result))
@@ -328,10 +328,27 @@ class ChecklistTests(unittest.TestCase):
         result = evaluate(policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'waiting-self-review')
         line = first_unchecked(main.checklist_block(result))
-        self.assertIn('@ktechmidas posted it', line)
+        self.assertIn('@ktechmidas attested to it', line)
         # And what to do about it: they have read the diff, they are just not
         # holding the pull request yet.
-        self.assertIn('assign it to yourself and what you posted counts', line)
+        self.assertIn('assign it to yourself and that counts', line)
+        # Ticking the box instead is named the same way.
+        policy, pr = bartek()
+        pr['self_review_ticks'] = [dict(user='ktechmidas', at='2026-09-11T12:00:00Z', head=HEAD)]
+        result = evaluate(policy, pr, NOW, LATER)
+        self.assertEqual(result['state'], 'waiting-self-review')
+        self.assertIn('@ktechmidas attested to it', first_unchecked(main.checklist_block(result)))
+
+    def test_ticking_the_box_counts_as_posting_it_for_the_head_the_box_names(self):
+        policy, pr = bartek()
+        pr['self_review_ticks'] = [dict(user='llbartekll', at='2026-09-11T11:00:00Z', head=HEAD)]
+        result = evaluate(policy, pr, NOW, LATER)
+        self.assertEqual(result['state'], 'ready-for-human')
+        self.assertEqual(result['self_reviewed_at'], '2026-09-11T11:00:00Z')
+        self.assertIn('- [x] Self-review — done; again after any push', main.checklist_block(result))
+        # A box ticked on an earlier head attests to that head, not this one.
+        pr['self_review_ticks'] = [dict(user='llbartekll', at='2026-09-11T11:00:00Z', head='b' * 40)]
+        self.assertEqual(evaluate(policy, pr, NOW, LATER)['state'], 'waiting-self-review')
 
     def test_a_bot_author_is_not_told_to_post_it_itself(self):
         # The line already says the attestation is not asked of it. Appending
