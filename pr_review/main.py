@@ -615,6 +615,9 @@ def unannounced(result):
     if (result['state'] == 'waiting-author' and items and not items['bots']['done']
             and not items['self_review']['address']):
         return True
+    # The wait for the bots is in the status and the checklist, and every push would post it again.
+    if result['state'] == 'waiting-bots':
+        return True
     return False
 
 
