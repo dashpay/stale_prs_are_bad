@@ -642,7 +642,8 @@ def move_line(result):
         # reasons are the whole of the move.
         address = items['self_review']['address'] if items else []
         if items and items['bots']['done']:
-            what = f"address {'; '.join(address)}, then post `/self-reviewed`" if address else 'post `/self-reviewed`'
+            attest = 'tick the Self-review box in the description or post `/self-reviewed`'
+            what = f"address {'; '.join(address)}, then {attest}" if address else attest
             line = f'Bots are done — your move: {what}.'
         else:
             what = '; '.join(reasons) or 'answer the review'
