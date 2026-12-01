@@ -751,25 +751,6 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(body.startswith(f'{MOVE_MARKER} state=waiting-self-review sha={HEAD} -->'))
         self.assertIsNone(comment_id, 'a new comment: that is what notifies')
 
-    def test_what_the_bot_said_is_written_down_so_an_edit_can_be_told_from_a_report(self):
-        # Without it there is nothing to compare the next read against, and
-        # every rewrite of the bot's comment reads as a new report — which is
-        # what made two people post `/self-reviewed` twice.
-        import json as _json
-        covered = _json.dumps({'sourceCommitId': HEAD, 'coveredCommitId': HEAD, 'kind': 'reviewed'},
-                              separators=(',', ':'))
-        pr = copy.deepcopy(self.pr)
-        pr['comments'] = pr['comments'] + [dict(
-            id=21, user='coderabbitai[bot]', created_at=NOW, updated_at=NOW,
-            body='<!-- final_review_risk_start -->\n**Merge Risk:** Minimal\n'
-                 f'<!-- final_review_risk_coverage:{covered} -->\n<!-- final_review_risk_end -->')]
-        result = evaluate(self.policy, pr, NOW, LATER)
-        self.assertTrue(result['receipts'], 'the bot reported; what it said is known')
-        api = self.run_publish(pr, result)
-        api.upsert_state.assert_called_once()
-        written = api.upsert_state.call_args.args[4]
-        self.assertEqual(written['receipts'], result['receipts'])
-
     def test_the_diff_is_written_beside_the_record_not_inside_it(self):
         # The next run reads it to tell a push that only moved the base from
         # one that changed the work. It rides in its own marker because the
@@ -792,6 +773,13 @@ class PublishTests(unittest.TestCase):
         comments = [dict(id=1, user='github-actions[bot]', body=body, created_at=NOW, updated_at=NOW)]
         self.assertEqual(parse_controller_state(comments)[0], record, 'an older engine still reads the record')
         self.assertEqual(parse_controller_diff(comments, pr['number']), diff)
+        self.assertNotIn('receipts', diff)
+        # An earlier engine wrote what each bot said beside it. That record
+        # still parses, and the receipts in it are not read.
+        old = dict(diff, receipts={'e' * 64: '2026-09-11T09:00:00Z'})
+        comments[0]['body'] = GitHub.state_comment_body(record, 'text', old)
+        self.assertEqual(parse_controller_diff(comments, pr['number']), old)
+        self.assertEqual(evaluate(self.policy, dict(pr, controller_diff=old), NOW, LATER)['reviewed_heads'], [pr['head']])
 
     def test_a_comment_carrying_both_records_is_left_alone_when_it_agrees(self):
         # The words are read back with the records stripped off. Stripping
@@ -1035,9 +1023,8 @@ class PublishTests(unittest.TestCase):
     def test_a_bot_reporting_with_nothing_to_answer_is_not_announced_again(self):
         # tenderdash#1489: a bot finished after the author was told their
         # move, and the state passed through the build on the way back. A
-        # report with nothing to answer takes nothing back: the move is the
-        # same one, kept current in place, and a repost would notify the author
-        # for nothing — and on a ready pull request, every reviewer it asks.
+        # report takes nothing back: the move is the same one, kept current in
+        # place, and a repost would notify the author for nothing.
         for attested in (False, True):
             with self.subTest(attested=attested):
                 policy, pr = self.policy, copy.deepcopy(self.pr)
@@ -1053,18 +1040,9 @@ class PublishTests(unittest.TestCase):
                                                         updated_at='2026-09-11T09:30:00Z')]
                 pr['controller_state'] = main.state_record(pr, dict(result, state='waiting-build'), 'c' * 64)
                 again = evaluate(policy, pr, NOW, LATER)
-                self.assertGreater(again['bot_completed_at'], '2026-09-11T09:30:00Z', 'a bot reported after they were told')
                 api = self.run_publish(pr, again)
                 api.upsert_state.assert_called_once()
                 self.assertEqual(api.upsert_state.call_args.args[3], 50, 'edited in place')
-
-    def rabbit_receipt(self, risk='Minimal', finding='', banner=''):
-        import json as _json
-        covered = _json.dumps({'sourceCommitId': HEAD, 'coveredCommitId': HEAD, 'kind': 'reviewed'},
-                              separators=(',', ':'))
-        return ((f'<!-- review_stack_entry_start -->\n{banner}<!-- review_stack_entry_end -->\n' if banner else '')
-                + f'<!-- final_review_risk_start -->\n**Merge Risk:** {risk}\n'
-                + f'<!-- final_review_risk_coverage:{covered} -->\n{finding}<!-- final_review_risk_end -->')
 
     def test_an_objection_to_address_is_not_announced_and_its_answer_is(self):
         # With the bots done, what the author has to address is a person's
@@ -1101,7 +1079,8 @@ class PublishTests(unittest.TestCase):
                 self.assertEqual(api.upsert_state.call_args.args[2:4],
                                  (main._visible(pr['comments'][-1]['body']), 50) if held else (main.POINTER, None))
                 self.assertIn('address romchornyi requested changes', api.post_status.call_args.args[2])
-                pr['comments'].append(dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
+                receipt = '<!-- final_review_risk_coverage:{"kind":"reviewed","coveredCommitId":"' + HEAD + '"} -->\n'
+                pr['comments'].append(dict(id=21, user='coderabbitai[bot]', body=receipt,
                                            created_at='2026-09-11T12:00:00Z', updated_at='2026-09-11T12:00:00Z'))
                 api = run('2026-09-11T12:30:00Z')
                 self.assertNotIn(None, [c.args[3] for c in api.upsert_state.call_args_list], 'a report posts nothing')
@@ -1137,8 +1116,6 @@ class PublishTests(unittest.TestCase):
     def test_a_second_bot_speaking_after_the_author_was_told_is_not_announced(self):
         # The author was told to answer one bot's finding; a second bot then
         # opened a thread. Its own review notified them, so nothing is posted.
-        # When the bot spoke is still on the record: with a reviewer's
-        # objection waiting too, that is what tells them again.
         policy, pr = self.policy, copy.deepcopy(self.pr)
         pr['threads'] = [dict(author='coderabbitai[bot]', is_resolved=False, created_at='2026-09-11T10:00:00Z',
                               severities=['🟠 Major'])]
@@ -1146,7 +1123,6 @@ class PublishTests(unittest.TestCase):
                                                 created_at='2026-09-11T12:00:00Z', updated_at='2026-09-11T12:00:00Z')]
         result = evaluate(policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'waiting-author')
-        self.assertIsNotNone(result['bot_completed_at'], 'a bot spoke; when is on the record')
         told = GitHub.state_comment_body(main.state_record(pr, result, 'c' * 64), main.move_text(result))
         pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
                                                 created_at='2026-09-11T09:00:00Z', updated_at='2026-09-11T09:00:00Z')]

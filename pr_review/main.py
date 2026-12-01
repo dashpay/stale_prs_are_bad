@@ -368,16 +368,15 @@ def diff_record(pr, result):
     if not result.get('number'):
         return None
     print_now = diff_print(pr)
-    said = {k: v for k, v in list((result.get('receipts') or {}).items())[-8:]}
     # A verdict that stopped before any area was read keeps what the record
     # held. Past the cap the areas are not written at all, and every area is
     # carried by the whole diff alone, as before they were kept.
     areas = (result['reviewed_areas'] if 'reviewed_areas' in result
              else (pr.get('controller_diff') or {}).get('areas')) or {}
     areas = areas if len(areas) <= AREAS_KEPT else {}
-    if not print_now and not said and not areas:
+    if not print_now and not areas:
         return None
-    record = {'number': result['number'], 'receipts': said}
+    record = {'number': result['number']}
     if print_now:
         record.update(diff=print_now,
                       diff_heads=(result.get('reviewed_heads') or [pr['head']])[-20:],

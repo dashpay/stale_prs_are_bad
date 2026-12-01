@@ -177,6 +177,7 @@ class BuildVerdictTests(unittest.TestCase):
         # A key that is not there is simply not read, so a marker written by a
         # newer engine does not make an older one refuse everything it knows.
         _validate_diff({'number': 1})
+        # What an earlier engine wrote and this one no longer reads is accepted.
         _validate_diff({'number': 1, 'receipts': {'c' * 64: '2026-09-11T10:00:00Z'}})
 
 
