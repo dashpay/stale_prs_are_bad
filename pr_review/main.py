@@ -605,29 +605,21 @@ def _items(result):
     return {item['item']: item for item in result.get('checklist') or []}
 
 
-def unannounced(result):
-    """Whether this move goes without a new comment, because something else already tells whoever takes it."""
+def announced_move(result):
+    """Whether this move is announced with a new comment: only where no review or request tells whoever takes it.
+
+    That leaves the plain prompt to attest, a pull request with nothing to
+    review, and the wait for a review slot. A bot's or a person's review
+    tells the author what to answer, the status and the checklist show a
+    wait for the bots and a green check, and a review request tells a
+    reviewer.
+    """
+    move = MOVE_STATES.get(result['state'])
     items = _items(result)
-    # The reviews that made it the author's move told them: the bot's own,
-    # and any person's beside it. Before the bots are done the move is the
-    # author's only for a bot's finding.
-    if result['state'] == 'waiting-author' and items and not items['bots']['done']:
+    if move == 'too-many-open-prs':
         return True
-    # With the bots done, what the author has to address is a person's
-    # objection, and that person's review told them. Only the plain prompt
-    # to attest is announced.
-    if MOVE_STATES.get(result['state']) == 'waiting-self-review' and items and items['self_review']['address']:
-        return True
-    # The wait for the bots is in the status and the checklist, and every push would post it again.
-    if result['state'] == 'waiting-bots':
-        return True
-    # The green status already says it can merge.
-    if result['state'] == 'ready-to-merge':
-        return True
-    # The review requests this controller makes are what tell each reviewer.
-    if result['state'] == 'ready-for-human':
-        return True
-    return False
+    return move == 'waiting-self-review' and (
+        not items or items['bots']['done'] and not items['self_review']['address'])
 
 
 def move_text(result):
@@ -917,7 +909,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     announced = [c for c in bot_comments(pr, MOVE_MARKER)
                  if f'{MOVE_MARKER} state={move} sha={pr["head"]} -->' in c['body']]
     same_hand = was == move or was is None
-    quiet = unannounced(result)
+    quiet = not announced_move(result)
     target = announced[-1] if announced and (quiet or same_hand) else None
     # A standing comment of the earlier engine that already recorded this move
     # for this head is that announcement: it becomes the move comment in place.
