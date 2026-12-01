@@ -74,6 +74,12 @@ class BotTimeoutTests(unittest.TestCase):
     def test_an_unheard_of_head_is_nudged_once_the_window_passes(self):
         self.assertTrue(self.plan(7)['nudge'])
 
+    def test_manki_is_never_asked_and_only_waived(self):
+        # It ignores every comment a bot account posts, so the ask would reach nobody.
+        self.assertFalse(self.plan(7, bot='manki-review')['nudge'])
+        self.assertFalse(self.plan(0, 'failed', bot='manki-review')['nudge'])
+        self.assertEqual(self.plan(17, bot='manki-review')['waived_reason'], 'window')
+
     def test_a_failed_review_is_nudged_at_once(self):
         self.assertTrue(self.plan(0, 'failed')['nudge'])
 

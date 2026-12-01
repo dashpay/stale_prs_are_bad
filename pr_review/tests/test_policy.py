@@ -64,6 +64,31 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((evaluate(p, pr, NOW, NOW)['state'], evaluate(p, pr, NOW, NOW)['status']),
                          ('configuration-error', 'error'))
 
+    def test_manki_reports_with_a_verdict_and_never_with_a_notice(self):
+        def manki(state, commit=HEAD):
+            return dict(id=9, user='manki-review[bot]', state=state, commit_id=commit,
+                        submitted_at='2026-09-11T10:30:00Z', body='')
+        for reviews, expected in [([], 'waiting-bots'),
+                                  # An approval held on a draft, or a review it could not finish.
+                                  ([manki('COMMENTED')], 'waiting-bots'),
+                                  ([manki('APPROVED', 'b' * 40)], 'waiting-bots'),
+                                  ([manki('APPROVED')], 'ready-to-merge'),
+                                  ([manki('CHANGES_REQUESTED')], 'waiting-author')]:
+            with self.subTest(reviews=reviews):
+                p, pr = fixture()
+                p['required_bots'] = ['manki-review']
+                pr['reviews'] = reviews
+                self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], expected)
+        # Its approval is a bot's, never the approval a human owner owes.
+        p, pr = fixture()
+        p['required_bots'] = ['manki-review']
+        pr.update(author='reviewer', reviews=[manki('APPROVED')])
+        pr['comments'][0]['user'] = 'reviewer'
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-for-human')
+        # A repository that names no required bots does not wait for Manki.
+        p, pr = fixture()
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
+
     def test_claudbot_findings_are_bot_blockers_regardless_of_permission(self):
         for login in ('claudbot[bot]', 'CLAUDBOT[BOT]'):
             for permission in (None, 'read'):
@@ -1832,6 +1857,22 @@ class BotFindingTests(unittest.TestCase):
                 ('coderabbitai', RABBIT_REFACTOR_MAJOR, ['🟠 Major'])]:
             with self.subTest(author=author, body=body[:40]):
                 self.assertEqual(finding_severities(author, body), expected)
+
+    def test_manki_says_in_its_label_whether_a_finding_holds(self):
+        from pr_review.policy import finding_blocks, finding_severities
+        for heading, blocks in [('🚫 **Blocker** · Correctness', True),
+                                ('⚠️ **Warning** · Testing · Quick fix', True),
+                                ('⚠️ **Warning, needs a fix**', True),
+                                ('⚠️ **Warning, not blocking** · Testing', False),
+                                ('✨ **Suggestion, not blocking** · Testing · Moderate', False),
+                                ('🟣 **Something new**', True)]:
+            with self.subTest(heading=heading):
+                body = heading + '\n\n**Rename it.**\n\n**Why:** it reads better.\n<!-- manki -->'
+                labels = finding_severities('manki-review[bot]', body)
+                self.assertEqual(finding_blocks(bot_thread('manki-review', labels)), blocks, labels)
+        # A plain warning named in a suggestion's text still holds it, as any blocking label does.
+        quoted = '✨ **Suggestion, not blocking**\n\nThe old **Warning** here is gone.'
+        self.assertTrue(finding_blocks(bot_thread('manki-review', finding_severities('manki-review', quoted))))
 
     def test_a_label_outside_a_heading_is_not_a_severity(self):
         # A finding quoting another one, or a heading inside a hidden marker,

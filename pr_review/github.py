@@ -28,7 +28,7 @@ DIFF_MARKER = "<!-- pr-hygiene-diff-v1"
 DIFF_PATTERN = re.compile(r"<!-- pr-hygiene-diff-v1 (\{[^\r\n]*\}) -->")
 # The most areas a diff record keeps.
 AREAS_KEPT = 32
-BOT_LOGINS = {"coderabbitai[bot]", "coderabbitai", "thepastaclaw"} | ENGINE_LOGINS
+BOT_LOGINS = {"coderabbitai[bot]", "coderabbitai", "thepastaclaw", "manki-review"} | ENGINE_LOGINS
 # The editor of a comment read from the REST listing, which names none. Not
 # None, which says nobody edited it, and nothing a login can spell, so no
 # account is ever taken for it.

@@ -272,6 +272,9 @@ fn classify_thread(
                 Severity::Medium
             }
         }
+        ThreadSource::Bot if is_manki(first_relevant.author.as_deref()) => {
+            manki_severity(&first_relevant.body)
+        }
         ThreadSource::Bot if is_review_bot(first_relevant.author.as_deref()) => {
             coderabbit_severity(&first_relevant.body)
         }
@@ -297,6 +300,23 @@ fn classify_thread(
 
 fn is_review_bot(login: Option<&str>) -> bool {
     login.is_some_and(|l| REVIEW_BOTS.iter().any(|b| b.eq_ignore_ascii_case(l)))
+}
+
+fn is_manki(login: Option<&str>) -> bool {
+    login.is_some_and(|l| l.eq_ignore_ascii_case("manki-review[bot]"))
+}
+
+/// Grades a Manki finding from the label on its first line. Manki writes "not
+/// blocking" into the label of every finding that does not hold the PR.
+pub fn manki_severity(body: &str) -> Severity {
+    let head = body.lines().next().unwrap_or("");
+    if head.contains("not blocking") {
+        Severity::Low
+    } else if head.contains("**Blocker**") {
+        Severity::High
+    } else {
+        Severity::Medium
+    }
 }
 
 fn classify_source(login: Option<&str>) -> ThreadSource {
@@ -554,6 +574,27 @@ mod tests {
         assert_eq!(coderabbit_severity("🧹 Nitpick: rename foo"), Severity::Low);
         assert_eq!(coderabbit_severity("🔵 Trivial: typo"), Severity::Low);
         assert_eq!(coderabbit_severity("hello world"), Severity::Medium);
+    }
+
+    #[test]
+    fn manki_severity_from_its_label() {
+        assert_eq!(
+            manki_severity("🚫 **Blocker** · Correctness\n\n**Title**"),
+            Severity::High
+        );
+        assert_eq!(manki_severity("⚠️ **Warning** · Testing"), Severity::Medium);
+        assert_eq!(
+            manki_severity("⚠️ **Warning, needs a fix**"),
+            Severity::Medium
+        );
+        assert_eq!(
+            manki_severity("⚠️ **Warning, not blocking** · Testing"),
+            Severity::Low
+        );
+        assert_eq!(
+            manki_severity("✨ **Suggestion, not blocking** · Testing · Moderate"),
+            Severity::Low
+        );
     }
 
     #[test]

@@ -10,10 +10,16 @@ from pathlib import Path
 
 STATE_MARKER = 'platform-pr-review-state-v1'
 NUDGE_MARKER = '<!-- pr-hygiene-nudge v1'
-BOTS = {'thepastaclaw', 'coderabbitai', 'coderabbitai[bot]', 'claudbot[bot]'}
+BOTS = {'thepastaclaw', 'coderabbitai', 'coderabbitai[bot]', 'claudbot[bot]', 'manki-review', 'manki-review[bot]'}
 # Which bots a repository actually runs is a property of that repository, not of
 # the review rules: requiring a producer that never reports would never resolve.
-REVIEW_BOTS = ('thepastaclaw', 'coderabbitai')
+REVIEW_BOTS = ('thepastaclaw', 'coderabbitai', 'manki-review')
+# What a policy that names no `required_bots` waits for. Manki is not in it: a
+# repository asks for Manki by name, since most do not run it.
+DEFAULT_REQUIRED_BOTS = ('thepastaclaw', 'coderabbitai')
+# Manki ignores every comment a bot account posts, so asking it to review would
+# reach nobody. A missing Manki review is only ever waived.
+NOT_NUDGED = frozenset({'manki-review'})
 # The accounts this engine writes as. Its records, statuses, nudges and diff
 # prints are its memory, recognised only by who wrote them. Another engine
 # continuing the same pull requests under its own identity — the PR Hygiene
@@ -93,7 +99,7 @@ def validate_policy(policy, root: Path | None = None):
         _fields(timeouts, {'nudge_after_hours', 'waive_after_hours'}, {'nudge_after_hours', 'waive_after_hours'})
         if any(type(timeouts[key]) is not int or not 1 <= timeouts[key] <= 168 for key in timeouts):
             raise ValueError('bot_timeouts must be whole hours between 1 and 168')
-    bots = policy.get('required_bots', list(REVIEW_BOTS))
+    bots = policy.get('required_bots', list(DEFAULT_REQUIRED_BOTS))
     if (not isinstance(bots, list) or len(set(bots)) != len(bots)
             or any(bot not in REVIEW_BOTS for bot in bots)):
         raise ValueError('required_bots must be a subset of ' + ', '.join(REVIEW_BOTS))
@@ -408,7 +414,11 @@ RATE_LIMITED_END = '<!-- end of auto-generated comment: rate limited by coderabb
 # resolved, so a format either bot changes fails closed. CodeRabbit's
 # "🧹 Nitpick" is the kind of finding beside its severity, not a severity.
 FINDING_BLOCKS = {'thepastaclaw': {'🔴 Blocking': True, '🟡 Suggestion': False, '💬 Nitpick': False},
-                  'coderabbitai': {'🔴 Critical': True, '🟠 Major': True, '🟡 Minor': False, '🔵 Trivial': False}}
+                  'coderabbitai': {'🔴 Critical': True, '🟠 Major': True, '🟡 Minor': False, '🔵 Trivial': False},
+                  # Manki says in the label itself when a finding does not hold
+                  # the pull request. A plain warning holds its approval.
+                  'manki-review': {'**Blocker**': True, '**Warning**': True, '**Warning, needs a fix**': True,
+                                   '**Warning, not blocking**': False, '**Suggestion, not blocking**': False}}
 HIDDEN_MARKUP = re.compile(r'<!--.*?-->', re.S)
 # thepastaclaw: `**🟡 Suggestion: title**`. The label leads with an emoji, which
 # keeps a bold "Why:" in the text from reading as a heading.
@@ -416,6 +426,10 @@ PASTA_HEADING = re.compile(r'(?m)^\*\*(?P<label>[^\x00-\x7f][^*:\n]*):')
 # CodeRabbit: `_🎯 Functional Correctness_ | _🟠 Major_ | _⚡ Quick win_`, a line
 # of two or more italic segments and nothing else.
 RABBIT_HEADING = re.compile(r'(?m)^_[^_\n]+_(?:[ \t]*\|[ \t]*_[^_\n]+_)+[ \t\r]*$')
+# Manki: `⚠️ **Warning, not blocking** · Testing · Quick fix`. The label is kept
+# with its asterisks, so "**Warning**" found anywhere in the text is never
+# matched inside "**Warning, not blocking**".
+MANKI_HEADING = re.compile(r'(?m)^[^\x00-\x7f]\S* (?P<label>\*\*[^*\n]+\*\*)')
 
 
 def _producer(author):
@@ -439,6 +453,8 @@ def finding_severities(author, body):
     text = HIDDEN_MARKUP.sub('', body or '')
     if _producer(author) == 'thepastaclaw':
         labels = [m['label'].strip() for m in PASTA_HEADING.finditer(text)]
+    elif _producer(author) == 'manki-review':
+        labels = [m['label'] for m in MANKI_HEADING.finditer(text)]
     else:
         labels = []
         for line in RABBIT_HEADING.findall(text):
@@ -741,7 +757,7 @@ def bot_schedule(policy, pr, bot, nowISO, telemetry_state=None):
         limit_at = (_time(limited) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
         if not waived or _time(limit_at) < _time(due_at):
             due_at, waived, reason = limit_at, True, 'rate-limit'
-    return {'nudge': due and already is None and not waived,
+    return {'nudge': due and already is None and not waived and bot not in NOT_NUDGED,
             'waived_at': due_at if waived else None, 'waived_reason': reason}
 
 
@@ -845,7 +861,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             if first is None:
                 first = (state, list(reasons))
 
-        required = set(policy.get('required_bots', REVIEW_BOTS))
+        required = set(policy.get('required_bots', DEFAULT_REQUIRED_BOTS))
         # A push that leaves this pull request's own diff untouched carries
         # the review of the commit before it: what the bots said still
         # describes the code, and so does the author's attestation. Anything
@@ -864,7 +880,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # is no evidence the bot has reviewed this head.
         bot_threads = [t for t in pr['threads']
                        if not t['is_resolved'] and t['author'].lower() in BOTS and finding_blocks(t)]
-        pasta, rabbit = [], []
+        pasta, rabbit, manki = [], [], []
         for review in pr['reviews']:
             user, state = review['user'].lower(), review['state'].upper()
             if (review['commit_id'] or '').lower() not in heads:
@@ -875,6 +891,11 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 pasta.append(review['submitted_at'])
             if user in {'coderabbitai','coderabbitai[bot]'} and state == 'APPROVED':
                 rabbit.append(review['submitted_at'])
+            # Manki ends every finished review of a ready pull request with a
+            # verdict. A comment-only review is a notice, such as an approval
+            # held on a draft or a review it could not finish.
+            if user == 'manki-review[bot]' and state in {'APPROVED', 'CHANGES_REQUESTED'}:
+                manki.append(review['submitted_at'])
         seen_said = {}
         for comment in pr['comments']:
             if comment['user'].lower() in {'coderabbitai','coderabbitai[bot]'} and any(
@@ -889,7 +910,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # this one: that is the shape a nudge and a waiver exist for. An
         # objection raised against the current head is a report, and blocks.
         bot_blocks = [r for r in bot_blocks if (r.get('commit_id') or '').lower() in heads]
-        receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit}
+        receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit, 'manki-review': manki}
         # A bot that objected to this head, or left a thread open, has
         # reported. It is not missing, so nothing waives it: the objection is
         # answered by dismissing the review or resolving the thread, in the
