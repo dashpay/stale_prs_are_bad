@@ -739,7 +739,13 @@ class GitHub:
         while True:
             response = self.request("POST", "graphql", {"query": query, "variables": {
                 "owner": owner, "repo": repo, "number": number, "after": after}})
-            if not isinstance(response, dict) or response.get("errors"):
+            if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
+                raise GitHubError("GraphQL description history query failed")
+            # An editor GitHub can no longer resolve comes back null beside a
+            # NOT_FOUND error. That edit is nobody's tick, so only other errors fail the read.
+            errors = response.get("errors") or []
+            if not isinstance(errors, list) or any(not isinstance(error, dict)
+                                                   or error.get("type") != "NOT_FOUND" for error in errors):
                 raise GitHubError("GraphQL description history query failed")
             try:
                 connection = response["data"]["repository"]["pullRequest"]["userContentEdits"]
