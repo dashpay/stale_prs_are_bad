@@ -1044,55 +1044,53 @@ class PublishTests(unittest.TestCase):
                 + f'<!-- final_review_risk_start -->\n**Merge Risk:** {risk}\n'
                 + f'<!-- final_review_risk_coverage:{covered} -->\n{finding}<!-- final_review_risk_end -->')
 
-    def test_only_a_bot_saying_something_new_tells_the_author_again(self):
-        # The author was told to answer a reviewer's objection. CodeRabbit then
-        # rewrote its comment: a banner is not a report and must not notify
-        # anyone again, while a new finding about the code is, and must.
-        policy, pr = self.policy, copy.deepcopy(self.pr)
-        pr['comments'] = pr['comments'] + [
-            dict(id=9, user='llbartekll', body=f'/self-reviewed {HEAD}',
-                 created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z'),
-            dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
-                 created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
-        pr['reviews'] = [dict(pr['reviews'][0], state='CHANGES_REQUESTED', submitted_at='2026-09-11T12:00:00Z')]
-        first = evaluate(policy, pr, NOW, LATER)
-        self.assertEqual(first['state'], 'waiting-author')
-        told = GitHub.state_comment_body(main.state_record(pr, first, 'c' * 64), main.move_text(first))
-        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
-                                                created_at='2026-09-11T12:30:00Z', updated_at='2026-09-11T12:30:00Z')]
-        pr['controller_state'] = main.state_record(pr, dict(first, state='waiting-build'), 'c' * 64)
-        pr['controller_diff'] = {'number': pr['number'], 'receipts': first['receipts']}
-        for body, target in [(self.rabbit_receipt(banner='<a href="#">Review in Change Stack</a>\n'), 50),
-                             (self.rabbit_receipt(risk='High', finding='Add signer support before merging.\n'), None)]:
-            with self.subTest(target=target):
-                pr['comments'][-2] = dict(pr['comments'][-2], body=body, updated_at='2026-09-11T13:00:00Z')
-                again = evaluate(policy, pr, NOW, LATER)
-                self.assertEqual(again['state'], 'waiting-author')
-                api = self.run_publish(pr, again)
-                api.upsert_state.assert_called_once()
-                self.assertEqual(api.upsert_state.call_args.args[3], target)
+    def test_an_objection_to_address_is_not_announced_and_its_answer_is(self):
+        # With the bots done, what the author has to address is a person's
+        # objection, and that person's review told them. A bot reporting
+        # meanwhile tells nobody anything either. Once the objection is
+        # answered on the same head, the plain prompt to attest is news.
+        older = 'b' * 40
+        prompt = evaluate(self.policy, self.pr, NOW, LATER)
+        for held in (True, False):
+            with self.subTest(held=held):
+                pr = copy.deepcopy(self.pr)
+                if held:
+                    record = main.state_record(pr, dict(prompt, head=older), 'c' * 64)
+                    pr['comments'].append(dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                               body=GitHub.state_comment_body(record, main.move_text(dict(prompt, head=older)))))
+                    pr.update(controller_state=record, controller_comment_id=50)
 
-    def test_a_bot_reporting_while_an_objection_waits_tells_the_author_again(self):
-        # The move is the author's — a reviewer objected after they attested —
-        # and a bot then says something new about the code. That is something
-        # more for them to read, so it is announced, not edited in.
-        policy, pr = self.policy, copy.deepcopy(self.pr)
-        pr['comments'] = pr['comments'] + [dict(id=9, user='llbartekll', body=f'/self-reviewed {HEAD}',
-                                                created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
-        pr['reviews'] = [dict(pr['reviews'][0], state='CHANGES_REQUESTED', submitted_at='2026-09-11T12:00:00Z')]
-        result = evaluate(policy, pr, NOW, LATER)
-        self.assertEqual(result['blockers'][0], 'Author response is required after the latest human objection')
-        told = GitHub.state_comment_body(main.state_record(pr, result, 'c' * 64), main.move_text(result))
-        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
-                                                created_at='2026-09-11T12:30:00Z', updated_at='2026-09-11T12:30:00Z')]
-        pr['controller_state'] = main.state_record(pr, dict(result, state='waiting-build'), 'c' * 64)
-        pr['comments'] = pr['comments'] + [dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
-                                                created_at='2026-09-11T13:00:00Z', updated_at='2026-09-11T13:00:00Z')]
-        again = evaluate(policy, pr, NOW, LATER)
-        self.assertEqual(again['state'], 'waiting-author')
-        api = self.run_publish(pr, again)
-        api.upsert_state.assert_called_once()
-        self.assertIsNone(api.upsert_state.call_args.args[3], 'a new comment: that is the notification')
+                def run(at):
+                    api = self.run_publish(pr, evaluate(self.policy, pr, NOW, LATER))
+                    if api.upsert_state.called:
+                        _, record, text, comment_id, diff = api.upsert_state.call_args.args
+                        comment_id = comment_id or 60
+                        body = GitHub.state_comment_body(record, text, diff)
+                        pr['comments'] = [c for c in pr['comments'] if c['id'] != comment_id] + [dict(
+                            id=comment_id, user='github-actions[bot]', created_at=at, updated_at=at, body=body)]
+                        pr.update(controller_state=record, controller_comment_id=comment_id, controller_diff=diff)
+                    return api
+                pr['reviews'] = pr['reviews'] + [dict(id=9, user='romchornyi', state='CHANGES_REQUESTED', commit_id=HEAD,
+                                                      submitted_at='2026-09-11T11:00:00Z', body='')]
+                objected = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(objected['state'], 'waiting-self-review')
+                api = run('2026-09-11T11:30:00Z')
+                api.upsert_state.assert_called_once()
+                self.assertEqual(api.upsert_state.call_args.args[2:4],
+                                 (main._visible(pr['comments'][-1]['body']), 50) if held else (main.POINTER, None))
+                self.assertIn('address romchornyi requested changes', api.post_status.call_args.args[2])
+                pr['comments'].append(dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
+                                           created_at='2026-09-11T12:00:00Z', updated_at='2026-09-11T12:00:00Z'))
+                api = run('2026-09-11T12:30:00Z')
+                self.assertNotIn(None, [c.args[3] for c in api.upsert_state.call_args_list], 'a report posts nothing')
+                pr['reviews'] = pr['reviews'][:-1]
+                api = run(LATER)
+                api.upsert_state.assert_called_once()
+                text, comment_id = api.upsert_state.call_args.args[2:4]
+                self.assertIsNone(comment_id, 'a new comment: that is the notification')
+                self.assertIn('Bots are done', text)
+                self.assertNotIn('address', text)
+                self.assertEqual([c.args[0] for c in api.delete_comment.call_args_list], [] if held else [60])
 
     def test_a_human_objection_does_not_make_the_bots_done(self):
         # An objection to answer and a bot finding open at once. The objection
