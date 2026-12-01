@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from pr_review.github import GitHub, GitHubError, build_verdict, parse_controller_state
+from pr_review.policy import CHECKLIST_END, CHECKLIST_HEAD, CHECKLIST_START
 
 
 def check(name, conclusion, started, workflow="/dashpay/x/actions/workflows/ci.yml", job=True):
@@ -321,6 +322,7 @@ class BuildVerdictTests(unittest.TestCase):
         with patch.object(api, "request", return_value=raw), \
              patch.object(api, "pages", side_effect=lambda path: next(v for k, v in pages.items() if path.endswith(k))), \
              patch.object(api, "threads", return_value=[]), \
+             patch.object(api, "self_review_ticks", return_value=[]), \
              patch.object(api, "build_state", return_value="green"), \
              patch.object(api, "head_seen_at", return_value=None), \
              patch.object(api, "ready_published", return_value=False), \
@@ -627,6 +629,60 @@ class GitHubTests(unittest.TestCase):
             "totalCount": len(nodes or []) if total is None else total,
             "nodes": nodes or [], "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}}}
 
+    def edits(self, revisions, more=False, cursor=None, total=None):
+        """The description's history as GitHub lists it: the newest revision first."""
+        nodes = [{"editedAt": at, "diff": body,
+                  "editor": {"login": who.removesuffix("[bot]"), "__typename": "Bot" if who.endswith("[bot]") else "User"}
+                  if who else None} for who, at, body in reversed(revisions)]
+        return {"data": {"repository": {"pullRequest": {"userContentEdits": {
+            "totalCount": len(nodes) if total is None else total,
+            "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}}}
+
+    @staticmethod
+    def described(head, ticked):
+        return (f"Why.\n\n{CHECKLIST_START}\n{CHECKLIST_HEAD.format(head)}\n# PR Hygiene · `{head[:7]}`\n"
+                f"- {'[x]' if ticked else '[ ]'} Self-review — tick this box or post `/self-reviewed`\n{CHECKLIST_END}")
+
+    def test_a_tick_is_read_from_the_description_history_with_whoever_made_it(self):
+        old, new = "b" * 40, "a" * 40
+        history = [("author", "2026-09-01T00:00:00Z", "Why."),
+                   ("github-actions[bot]", "2026-09-01T01:00:00Z", self.described(old, False)),
+                   # A tick by the holder, and one by a bot, which is nobody's.
+                   ("author", "2026-09-01T02:00:00Z", self.described(old, True)),
+                   ("github-actions[bot]", "2026-09-01T03:00:00Z", self.described(new, False)),
+                   ("coderabbitai[bot]", "2026-09-01T04:00:00Z", self.described(new, True)),
+                   ("github-actions[bot]", "2026-09-01T05:00:00Z", self.described(new, False)),
+                   # A colleague ticks it, then the holder rewords the
+                   # description under the box already ticked: not a new tick.
+                   ("colleague", "2026-09-01T06:00:00Z", self.described(new, True)),
+                   ("author", "2026-09-01T07:00:00Z", "Reworded." + self.described(new, True)[4:]),
+                   # After a revision deleted from the history, nobody can say what was ticked before.
+                   ("github-actions[bot]", "2026-09-01T08:00:00Z", None),
+                   ("author", "2026-09-01T09:00:00Z", self.described(new, True)),
+                   # An editor GitHub cannot name is nobody.
+                   ("github-actions[bot]", "2026-09-01T10:00:00Z", self.described(new, False)),
+                   (None, "2026-09-01T11:00:00Z", self.described(new, True))]
+        with patch.object(self.api, "request", return_value=self.edits(history)):
+            self.assertEqual(self.api.self_review_ticks(1), [
+                {"user": "author", "at": "2026-09-01T02:00:00Z", "head": old},
+                {"user": "colleague", "at": "2026-09-01T06:00:00Z", "head": new}])
+
+    def test_a_tick_on_a_box_that_names_no_full_head_says_nothing(self):
+        unnamed = self.described("a" * 40, True).replace(CHECKLIST_HEAD.format("a" * 40) + "\n", "")
+        history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, False)),
+                   ("author", "2026-09-01T02:00:00Z", unnamed)]
+        with patch.object(self.api, "request", return_value=self.edits(history)):
+            self.assertEqual(self.api.self_review_ticks(1), [])
+
+    def test_a_description_history_read_short_or_stuck_is_refused(self):
+        history = [("author", "2026-09-01T00:00:00Z", "Why.")]
+        with patch.object(self.api, "request", return_value=self.edits(history, total=2)), \
+                self.assertRaises(GitHubError):
+            self.api.self_review_ticks(1)
+        with patch.object(self.api, "request", return_value=self.edits(history, more=True, cursor="same")), \
+                self.assertRaises(GitHubError):
+            self.api.self_review_ticks(1)
+
     def checks(self, nodes=None, head="a" * 40, total=None, more=False, cursor=None):
         return rollup(nodes, head, total, more, cursor)
 
@@ -638,6 +694,8 @@ class GitHubTests(unittest.TestCase):
                 query = (payload or {}).get("query", "")
                 if "statusCheckRollup" in query:
                     return checks or self.checks()
+                if "userContentEdits" in query:
+                    return self.edits([])
                 if "timelineItems" in query:
                     return {"data": {"repository": {"pr1": {
                         "number": 1,

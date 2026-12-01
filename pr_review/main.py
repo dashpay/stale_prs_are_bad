@@ -14,7 +14,7 @@ import sys
 from . import push, telemetry
 from .github import (AREAS_KEPT, DIFF_MARKER, STATE_MARKER, STATE_PATTERN, GitHub, GitHubError, current_checklist,
                      parse_controller_diff, parse_controller_state)
-from .policy import (CHECKLIST_END, CHECKLIST_START, LABEL_FOR_STATE, MOVE_MARKER, NUDGE_MARKER, RETIRED_LABELS,
+from .policy import (CHECKLIST_END, CHECKLIST_HEAD, CHECKLIST_START, LABEL_FOR_STATE, MOVE_MARKER, NUDGE_MARKER, RETIRED_LABELS,
                      STATE_LABELS, THREAD_LEFT_OPEN, admit, codeowners, diff_print, effective_admission, evaluate,
                      fingerprint, governs, is_engine, machine_author, missing_paths, trunk, validate_policy,
                      _latest_reviews)
@@ -454,7 +454,7 @@ def checklist_block(result):
     if not items:
         return None
     box = lambda done: '[x]' if done else '[ ]'
-    lines = [CHECKLIST_START, f"# PR Hygiene · `{result['head'][:7]}`"]
+    lines = [CHECKLIST_START, CHECKLIST_HEAD.format(result['head']), f"# PR Hygiene · `{result['head'][:7]}`"]
     bots = items['bots']
     line = f"- {box(bots['done'])} Bots — {' · '.join(bots['lines'])}"
     if bots['skippable']:
@@ -464,11 +464,12 @@ def checklist_block(result):
     if attest['bot_author']:
         lines.append(f"- {box(attest['done'])} Self-review — not asked of a bot author")
     elif attest['address']:
-        lines.append(f"- {box(attest['done'])} Self-review — address {'; '.join(attest['address'])}, then post `/self-reviewed`")
+        lines.append(f"- {box(attest['done'])} Self-review — address {'; '.join(attest['address'])}, "
+                     "then tick this box or post `/self-reviewed`")
     elif attest['done']:
-        lines.append('- [x] Self-review — posted; again after any push')
+        lines.append('- [x] Self-review — done; again after any push')
     else:
-        lines.append('- [ ] Self-review — post `/self-reviewed`')
+        lines.append('- [ ] Self-review — tick this box or post `/self-reviewed`')
     # Somebody posted it who is not the author. It cannot count, and saying so
     # is the difference between a pull request that moves and one whose author
     # believes it already has.
@@ -477,8 +478,8 @@ def checklist_block(result):
         # are simply not holding the pull request yet. Assigning themselves
         # makes what they already wrote count.
         who = ', '.join('@' + name for name in attest['on_their_behalf'])
-        lines[-1] += (f' — {who} posted it. If you have taken this pull request over, '
-                      'assign it to yourself and what you posted counts')
+        lines[-1] += (f' — {who} attested to it. If you have taken this pull request over, '
+                      'assign it to yourself and that counts')
     slot = items['slot']
     if not slot['done']:
         lines.append(f"- Reviewer requests paused — your {slot['limit']} review slots are occupied; "

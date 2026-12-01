@@ -46,6 +46,11 @@ RETIRED_LABELS = ('waiting-slot', 'waiting-build', 'waiting-author', 'ready-to-m
 MOVE_MARKER = '<!-- pr-hygiene:move'
 CHECKLIST_START = '<!-- pr-hygiene:start -->'
 CHECKLIST_END = '<!-- pr-hygiene:end -->'
+# The full head the checklist was written for. Its heading shows only seven
+# characters, and a ticked box attests to exactly the commit it names.
+CHECKLIST_HEAD = '<!-- pr-hygiene:head={} -->'
+CHECKLIST_HEAD_PATTERN = re.compile(r'<!-- pr-hygiene:head=([0-9a-f]{40}) -->')
+SELF_REVIEW_TICKED = re.compile(r'(?m)^- \[[xX]\] Self-review\b')
 # An objection held only by a review thread nobody has resolved, after the
 # objector's login. Its words ask for the thread to be resolved, where
 # changes requested ask for a re-review, and they tell the two apart by this.
@@ -998,24 +1003,32 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # up and finishes it — and the person finishing it is the one who can
         # say they read what is in it.
         holding = holders(policy, pr)
-        attestations, attested_by, on_their_behalf = [], set(), []
+        claims = []
         for comment in written:
             said = ATTESTATION.fullmatch(comment['body'].strip())
-            if not said or comment['user'].lower() in BOTS:
+            if said:
+                claims.append(dict(user=comment['user'], at=comment['at'], head=said['head']))
+        # Ticking the self-review box is the same attestation, by whoever the
+        # description's edit history names as having ticked it, for the head
+        # the checklist names.
+        claims += pr.get('self_review_ticks') or []
+        attestations, attested_by, on_their_behalf = [], set(), []
+        for claim in claims:
+            if claim['user'].lower() in BOTS:
                 continue
-            if said['head'] and said['head'].lower() not in heads:
+            if claim['head'] and claim['head'].lower() not in heads:
                 continue
-            if not said['head'] and (not seen or _time(comment['at']) <= _time(seen)):
+            if not claim['head'] and (not seen or _time(claim['at']) <= _time(seen)):
                 continue
-            if comment['user'].lower() in holding:
-                attestations.append(comment['at'])
-                attested_by.add(comment['user'].lower())
+            if claim['user'].lower() in holding:
+                attestations.append(claim['at'])
+                attested_by.add(claim['user'].lower())
             else:
                 # Everything but whose it is: telling them to take the pull
                 # request over is only true advice when taking it over would
                 # make what they wrote count, so it is given only for an
                 # attestation that would count for this diff.
-                on_their_behalf.append(comment['user'])
+                on_their_behalf.append(claim['user'])
         if not attestations and machine_author(policy, pr):
             # An account that opens pull requests without a person behind it
             # cannot post an attestation. It never owns an area — the policy
