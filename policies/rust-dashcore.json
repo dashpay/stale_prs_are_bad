@@ -6,7 +6,7 @@
     "dev"
   ],
   "required_bots": [
-    "coderabbitai"
+    "manki-review"
   ],
   "bot_timeouts": {
     "nudge_after_hours": 6,
