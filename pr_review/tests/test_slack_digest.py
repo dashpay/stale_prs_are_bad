@@ -57,8 +57,12 @@ class Fake:
         self.assert_slack(headers)
         if parsed.path == '/api/users.info':
             user = urllib.parse.parse_qs(parsed.query)['user'][0]
+            if self.tz.get(user) == 'error':
+                return 200, b'{"ok": false, "error": "ratelimited"}'
+            if self.tz.get(user) == 'crash':
+                return 200, b'["not", "an", "object"]'
             if user not in self.tz:
-                return 200, b'{"ok": false, "error": "user_not_found"}'
+                return 200, json.dumps({'ok': True, 'user': {'id': user}}).encode()
             return 200, json.dumps({'ok': True, 'user': {'id': user, 'tz_offset': self.tz[user]}}).encode()
         assert parsed.path == '/api/chat.postMessage', url
         channel = json.loads(body)['channel']
@@ -161,6 +165,29 @@ class Run(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(fake.posts(), [])
 
+    def test_a_scheduled_dry_run_previews_only_what_is_due(self):
+        people = {'alice': person(owes=['dashpay/platform#1'])}
+        # Monday 08:00 UTC, no token: the channel is previewed; alice's DM
+        # is due at 09:00 UTC, since her offset cannot be asked for.
+        fake = Fake(people)
+        code, _ = self.main(fake, ['--send'], token='', users={'alice': 'U0ALICE'})
+        self.assertEqual(code, 0)
+        self.assertFalse([c for c in fake.calls if 'slack.com' in c[1]])
+        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest'])
+        self.assertIn('| alice | not due |', self.summary.read_text())
+        # At 10:00 nothing is due and nothing is fetched.
+        fake = Fake(people)
+        self.main(fake, ['--send'], token='', users={'alice': 'U0ALICE'}, now=utc(7, 10))
+        self.assertEqual(fake.calls, [])
+
+    def test_a_preview_with_a_token_times_dms_as_a_send_would(self):
+        # A null channel_id makes it a dry run, but the token still reads
+        # alice's offset: at UTC+1, 08:00 UTC is her 09:00.
+        fake = Fake({'alice': person(owes=['dashpay/platform#1'])}, tz={'U0ALICE': 3600})
+        self.main(fake, ['--send'], channel=None, users={'alice': 'U0ALICE'})
+        self.assertEqual(fake.posts(), [])
+        self.assertIn('| alice | previewed |', self.summary.read_text())
+
     def test_nobody_is_sent_an_empty_digest(self):
         people = {
             'owes': person(owes=['dashpay/platform#1']),
@@ -226,12 +253,57 @@ class Run(unittest.TestCase):
 
     def test_a_long_digest_is_cut_at_a_line_within_slacks_limit(self):
         text = ''.join(f'{i}. dashpay/platform#{i} a title\n' for i in range(400))
-        cut = digest.fit(text, SERVICE)
+        link = SERVICE + '/#/people/alice'
+        cut = digest.fit(text, link)
         self.assertLessEqual(len(cut), digest.MAX_TEXT)
-        self.assertTrue(cut.endswith(f'...cut short; the rest is on the dashboard: {SERVICE}/\n'))
+        self.assertTrue(cut.endswith(f'...cut short; the rest is on the dashboard: {link}\n'))
         body = cut.rsplit('...cut short', 1)[0]
         self.assertTrue(text.startswith(body) and body.endswith('a title\n'))
-        self.assertEqual(digest.fit('short\n', SERVICE), 'short\n')
+        self.assertEqual(digest.fit('short\n', link), 'short\n')
+        # One line longer than the limit is cut inside it, not dropped whole.
+        cut = digest.fit('x' * 5000, link)
+        self.assertLessEqual(len(cut), digest.MAX_TEXT)
+        self.assertTrue(cut.startswith('x' * 3000))
+
+    def test_a_long_dm_points_at_the_persons_page(self):
+        class Long(Fake):
+            def __call__(self, method, url, headers, body=None):
+                if url.endswith('?format=text'):
+                    self.calls.append((method, url, headers, body))
+                    return 200, ('line\n' * 2000).encode()
+                return super().__call__(method, url, headers, body)
+        fake = Long({'alice': person(owes=['dashpay/platform#1'])})
+        self.main(fake, ['--send', '--force'], users={'alice': 'U0ALICE'})
+        self.assertTrue(fake.posts()[1]['text'].endswith(f'dashboard: {SERVICE}/#/people/alice\n'))
+
+    def test_an_unreadable_offset_fails_that_dm_instead_of_guessing_the_hour(self):
+        # 09:00 UTC on a Monday: the fallback hour. A call that fails must
+        # not send then, or someone east of UTC could get a second DM today.
+        people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
+        users = {'alice': 'U0ALICE', 'bob': 'U0BOB', 'carol': 'U0CAROL'}
+        fake = Fake(people, tz={'U0ALICE': 'error', 'U0BOB': 'crash'})
+        code, _ = self.main(fake, ['--send'], users=users, now=utc(7, 9))
+        self.assertEqual(code, 1)
+        self.assertEqual([p['channel'] for p in fake.posts()], ['U0CAROL'])
+        summary = self.summary.read_text()
+        self.assertIn('| alice | FAILED: Slack users.info: ratelimited |', summary)
+        self.assertIn('| bob | FAILED: Slack users.info: HTTP 200 |', summary)
+
+    def test_an_unexpected_error_is_one_failed_row_not_a_lost_run(self):
+        class Broken(Fake):
+            def __call__(self, method, url, headers, body=None):
+                if '/people/bob' in url:
+                    raise RuntimeError('https://service.example/secret-looking-body')
+                return super().__call__(method, url, headers, body)
+        people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
+        fake = Broken(people)
+        code, _ = self.main(fake, ['--send', '--force'],
+                            users={'alice': 'U0ALICE', 'bob': 'U0BOB', 'carol': 'U0CAROL'})
+        self.assertEqual(code, 1)
+        self.assertEqual([p['channel'] for p in fake.posts()], ['C0123', 'U0ALICE', 'U0CAROL'])
+        summary = self.summary.read_text()
+        self.assertIn('| bob | FAILED: RuntimeError |', summary)
+        self.assertNotIn('secret-looking-body', summary)
 
     def test_a_preview_cannot_close_its_code_fence(self):
         self.assertEqual(digest.fence('a ```` b'), '`````')

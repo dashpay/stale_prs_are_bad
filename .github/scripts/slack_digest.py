@@ -2,7 +2,8 @@
 
 The team digest goes to the channel on weekdays at 08:00 UTC; each mapped
 person's digest goes to them as a DM at 09:00 on their own weekday morning,
-by the UTC offset Slack reports for them now. Run it every hour: each run
+by the UTC offset Slack reports for them now (09:00 UTC on a UTC weekday
+when their profile has none). Run it every hour: each run
 sends what is due in that hour. A run GitHub skips sends nothing later.
 
 Every message is the PR Hygiene service's own text, which arrives with
@@ -145,18 +146,20 @@ class Poster:
             answer = json.loads(raw)
         except ValueError:
             answer = {}
+        if not isinstance(answer, dict):
+            answer = {}
         if status != 200 or answer.get('ok') is not True:
             error = answer.get('error') if isinstance(answer.get('error'), str) else f'HTTP {status}'
             raise Failed(f'Slack {method}: {error}')
         return answer
 
     def tz_offset(self, user):
-        """The offset Slack reports for `user` now, or None when it cannot be read."""
-        try:
-            offset = self.slack('users.info', query={'user': user}).get('user', {}).get('tz_offset')
-        except Failed:
-            return None
-        return offset if isinstance(offset, int) else None
+        """The offset Slack reports for `user` now, or None when their profile
+        has none. A failed call raises: guessing their time instead could
+        send a second DM on a day they already had one."""
+        found = self.slack('users.info', query={'user': user}).get('user')
+        offset = found.get('tz_offset') if isinstance(found, dict) else None
+        return offset if isinstance(offset, int) and not isinstance(offset, bool) else None
 
     def waits_on(self, login):
         """Whether `login` owes a review or holds a PR that is theirs to move,
@@ -179,13 +182,14 @@ class Poster:
             self.slack('chat.postMessage', message(channel, text))
 
 
-def fit(text, service):
+def fit(text, link):
     """`text` within Slack's advised length, cut at a line with a pointer
-    to the board when it is longer."""
+    to `link` on the board when it is longer."""
     if len(text) <= MAX_TEXT:
         return text
-    note = f'...cut short; the rest is on the dashboard: {service}/\n'
-    cut = text.rfind('\n', 0, MAX_TEXT - len(note)) + 1
+    note = f'...cut short; the rest is on the dashboard: {link}\n'
+    room = MAX_TEXT - len(note)
+    cut = text.rfind('\n', 0, room) + 1 or room
     return text[:cut] + note
 
 
@@ -206,13 +210,19 @@ def fence(text):
     return '`' * max(3, longest + 1)
 
 
+def failure(e):
+    """A failed row. Only this script's own messages are printed in full:
+    another exception's text could carry a URL or a response body."""
+    return f'FAILED: {e}' if isinstance(e, Failed) else f'FAILED: {type(e).__name__}'
+
+
 def run(now, channel, users, poster, force, summary):
     """Send or preview what is due at `now`; returns (target, outcome) rows."""
     rows = []
     previews = []
 
-    def deliver(target, destination, path):
-        text = fit(poster.text(path), poster.service)
+    def deliver(target, destination, path, link):
+        text = fit(poster.text(path), link)
         poster.post(destination, text)
         if not poster.send:
             previews.append((target, text))
@@ -220,9 +230,9 @@ def run(now, channel, users, poster, force, summary):
 
     if force or channel_due(now):
         try:
-            deliver('channel', channel, '/api/v1/digest')
-        except Failed as e:
-            rows.append(('channel', f'FAILED: {e}'))
+            deliver('channel', channel, '/api/v1/digest', poster.service + '/')
+        except Exception as e:
+            rows.append(('channel', failure(e)))
     else:
         rows.append(('channel', 'not due'))
 
@@ -231,17 +241,18 @@ def run(now, channel, users, poster, force, summary):
             rows.append((login, 'no Slack ID'))
             continue
         try:
-            offset = poster.tz_offset(user) if poster.send and not force else None
+            offset = poster.tz_offset(user) if poster.token and not force else None
             if not (force or dm_due(now, offset)):
                 rows.append((login, 'not due'))
                 continue
             if not poster.waits_on(login):
                 rows.append((login, 'skipped: nothing owed or waiting'))
                 continue
-            path = '/api/v1/people/' + urllib.parse.quote(login) + '?format=text'
-            deliver(login, user, path)
-        except Failed as e:
-            rows.append((login, f'FAILED: {e}'))
+            quoted = urllib.parse.quote(login)
+            deliver(login, user, f'/api/v1/people/{quoted}?format=text',
+                    f'{poster.service}/#/people/{quoted}')
+        except Exception as e:
+            rows.append((login, failure(e)))
 
     report = [f'## Slack digest, {now:%a %Y-%m-%d %H:%M} UTC'
               f'{" (dry run: nothing sent)" if not poster.send else ""}', '',
