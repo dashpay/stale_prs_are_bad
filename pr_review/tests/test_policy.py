@@ -68,7 +68,7 @@ class PolicyTests(unittest.TestCase):
         at = '2026-09-11T10:30:00Z'
         def manki(conclusion, title=''):
             return dict(conclusion=conclusion, title=title, at=at if conclusion else None)
-        waiting = 'manki-review has not reported for the current head'
+        waiting = 'manki-review has not reported for the current head; post `/manki review` to start it'
         held = 'manki-review did not approve this head ({}); see its Manki check'
         for check, expected, blocker in [
                 (None, 'waiting-bots', waiting),
@@ -107,11 +107,11 @@ class PolicyTests(unittest.TestCase):
         p, pr = fixture()
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
 
-    def test_a_manki_hold_is_neither_waived_nor_skipped(self):
+    def test_a_manki_hold_is_never_waived_and_a_silent_manki_only_by_skip_bots(self):
         # Manki withdraws an approval by dismissing it, after dismissing its own
         # changes request when it approved, so its reviews show no verdict at
         # all. A pause posts no review on the new head either. Its check says
-        # both, and the window and `/skip-bots` only drop a bot that is silent.
+        # both, and only a silent Manki is dropped, by `/skip-bots` alone.
         dismissed = [dict(id=id, user='manki-review[bot]', state='DISMISSED', commit_id=HEAD,
                           submitted_at='2026-09-11T10:30:00Z', body='') for id in (8, 9)]
         for title, conclusion in [('Changes requested', 'FAILURE'), ('Automatic review paused', 'ACTION_REQUIRED')]:
@@ -125,6 +125,14 @@ class PolicyTests(unittest.TestCase):
                 pr['comments'].append(dict(id=4, user='owner', body='/skip-bots', created_at=NOW, updated_at=NOW))
                 result = evaluate(p, pr, NOW, NOW)
                 self.assertEqual((result['state'], result['waived']), ('waiting-author', []))
+        p, pr = fixture()
+        p['required_bots'] = ['manki-review']
+        p['bot_timeouts'] = {'nudge_after_hours': 1, 'waive_after_hours': 2}
+        pr['head_seen_at'] = '2026-09-10T00:00:00Z'
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertEqual((result['state'], result['waived'], result['nudge']), ('waiting-bots', [], []))
+        pr['comments'].append(dict(id=4, user='owner', body='/skip-bots', created_at=NOW, updated_at=NOW))
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['waived'], ['manki-review'])
 
     def test_claudbot_findings_are_bot_blockers_regardless_of_permission(self):
         for login in ('claudbot[bot]', 'CLAUDBOT[BOT]'):

@@ -18,10 +18,10 @@ REVIEW_BOTS = ('thepastaclaw', 'coderabbitai', 'manki-review')
 # What a policy that names no `required_bots` waits for. Manki is not in it: a
 # repository asks for Manki by name, since most do not run it.
 DEFAULT_REQUIRED_BOTS = ('thepastaclaw', 'coderabbitai')
-# Manki's webhook service drops every event a bot account sends, this engine's
-# comments included, so asking it to review would reach nobody. A missing Manki
-# review is only ever waived.
-NOT_NUDGED = frozenset({'manki-review'})
+# Bots the window never asks or drops. Manki's webhook service ignores this
+# engine's comments, and the author can start it with `/manki review`, so
+# only `/skip-bots` proceeds without it.
+NO_WINDOW = frozenset({'manki-review'})
 # The accounts this engine writes as. Its records, statuses, nudges and diff
 # prints are its memory, recognised only by who wrote them. Another engine
 # continuing the same pull requests under its own identity — the PR Hygiene
@@ -732,7 +732,7 @@ def bot_schedule(policy, pr, bot, nowISO, telemetry_state=None):
     """
     timeouts = policy.get('bot_timeouts')
     seen = pr.get('head_seen_at')
-    if not timeouts or not seen:
+    if not timeouts or not seen or bot in NO_WINDOW:
         return {'nudge': False, 'waived_at': None, 'waived_reason': None}
     waited = _hours(seen, nowISO)
     nudge_after, waive_after = timeouts['nudge_after_hours'], timeouts['waive_after_hours']
@@ -770,7 +770,7 @@ def bot_schedule(policy, pr, bot, nowISO, telemetry_state=None):
         limit_at = (_time(limited) + timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
         if not waived or _time(limit_at) < _time(due_at):
             due_at, waived, reason = limit_at, True, 'rate-limit'
-    return {'nudge': due and already is None and not waived and bot not in NOT_NUDGED,
+    return {'nudge': due and already is None and not waived,
             'waived_at': due_at if waived else None, 'waived_reason': reason}
 
 
@@ -960,7 +960,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 waived[bot] = plan['waived_at']
                 why[bot] = plan['waived_reason']
             else:
-                reasons.append(f'{bot} has not reported for the current head')
+                reasons.append(f'{bot} has not reported for the current head'
+                               + ('; post `/manki review` to start it' if bot in NO_WINDOW else ''))
         result['waived'] = sorted(waived)
         notes.extend((f"Proceeded without {bot}: skipped by @{skip['user']}" if skip
                       else f'Proceeded without {bot}: it reported a rate limit and did not return'
