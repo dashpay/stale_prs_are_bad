@@ -950,6 +950,12 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result['state'], 'waiting-self-review')
         items = {i['item']: i for i in result['checklist']}
         self.assertEqual(items['self_review']['on_their_behalf'], ['fallback'], 'and it says who')
+        # An account the policy names a machine is never told to take it over:
+        # it can never hold it, so what it posted is nobody's.
+        p['bot_authors'] = ['deploybot']
+        pr['comments'][0]['user'] = 'deploybot'
+        items = {i['item']: i for i in evaluate(p, pr, NOW, NOW)['checklist']}
+        self.assertEqual(items['self_review']['on_their_behalf'], [])
 
     def test_nobody_approves_what_they_are_holding(self):
         # Taking only the benefit of a hand-over — that a holder may attest —

@@ -1038,7 +1038,9 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         claims += [click for click in clicks.values() if click['ticked']]
         attestations, attested_by, on_their_behalf = [], set(), []
         for claim in claims:
-            if claim['user'].lower() in BOTS:
+            # Nobody is there to read it, and naming the account would tell it
+            # to take over a pull request it can never hold.
+            if is_machine(policy, claim['user']):
                 continue
             if claim['head'] and claim['head'].lower() not in heads:
                 continue
