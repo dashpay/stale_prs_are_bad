@@ -53,8 +53,7 @@ class ChecklistTests(unittest.TestCase):
         self.assertIn('- [x] Bots — coderabbitai skipped by llbartekll · thepastaclaw skipped by llbartekll', block)
         self.assertIn('- [x] Build green', block)
         self.assertIn('- [ ] Self-review — tick this box or post `/self-reviewed`', block)
-        self.assertIn('Bots are done — your move: tick the Self-review box in the description or post `/self-reviewed`.',
-                      main.move_text(result))
+        self.assertIn('Bots are done — your move: tick Self-review or post `/self-reviewed`.', main.move_text(result))
         self.assertIn('  - [x] `swift-sdk` — you own it', block)
         self.assertIn('  - [ ] files with no dedicated owner (`.editorconfig`, `AGENTS.md`) — QuantumExplorer or shumkov', block)
         self.assertIn('  - [ ] `github` (`.github/workflows/swift-sdk-build.yml`, `.github/workflows/tests.yml`) '
@@ -253,8 +252,10 @@ class ChecklistTests(unittest.TestCase):
         self.assertEqual(result['state'], 'waiting-author')
         block = main.checklist_block(result)
         self.assertIn('- [ ] Self-review — address owner left a review thread unresolved, then tick this box or post `/self-reviewed`', block)
-        self.assertIn('your move: address owner left a review thread unresolved, then tick the Self-review box in the '
-                      'description or post `/self-reviewed`', main.move_text(result))
+        self.assertIn('your move: address owner left a review thread unresolved, then tick Self-review or post '
+                      '`/self-reviewed`', main.move_text(result))
+        # The status carries the whole instruction, not one cut off mid-way.
+        self.assertTrue(main.status_description(result).endswith('then tick Self-review or post /self-reviewed.'))
 
     def test_an_answered_objection_waits_on_the_objector_under_approvals(self):
         policy, pr = fixture()
