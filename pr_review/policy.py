@@ -569,8 +569,13 @@ def holders(policy, pr):
     `bot_authors`, and any `[bot]` login: nobody is there to read anything.
     """
     named = {pr['author'].lower()} | {who.lower() for who in pr.get('assignees') or []}
-    machines = {handle.lower() for handle in policy.get('bot_authors', [])} | BOTS
-    return {who for who in named if who not in machines and not who.endswith('[bot]')}
+    return {who for who in named if not is_machine(policy, who)}
+
+
+def is_machine(policy, login):
+    """Whether `login` is an account with no person behind it, as far as one can be told apart."""
+    login = login.lower()
+    return login in BOTS or login.endswith('[bot]') or login in {h.lower() for h in policy.get('bot_authors', [])}
 
 
 def governs(policy, branch):
