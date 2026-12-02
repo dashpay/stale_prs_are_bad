@@ -312,20 +312,49 @@ def fingerprint(pr):
     return hashlib.sha256(json.dumps(relevant, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def manki_verdict(reviews, heads):
-    """Manki's latest verdict on any of `heads`, or None.
+# Manki's check titles that hold the pull request for the author, as what Manki
+# said and what answers it.
+MANKI_HOLDS = {
+    'Changes requested': ('requested changes', 'fix its blockers'),
+    'Approval held: warnings wait for a fix or an accepted answer':
+        ('holds its approval', 'fix its warnings or answer them in their threads'),
+    'Approval held: the PR conflicts with its base': ('holds its approval', 'resolve the conflict with the base'),
+    'Needs a human': ('stopped reviewing because its rounds did not converge',
+                      'rethink the change, then post `/manki review`'),
+    'Review incomplete': ('did not finish its review', 'post `/manki review` for another round'),
+}
+# Holds only a person's approval answers. This engine asks for one anyway, so
+# Manki is done with the pull request.
+MANKI_DONE = {
+    'Approval held: the PR is a draft',
+    'Approval held: a config file did not load',
+    'Approval held: some changed files were not read',
+    'Approval held: GitHub refused the approval',
+}
+# Runs that ended before Manki read the code. It has not reported, so the window
+# still applies.
+MANKI_UNREPORTED = {'Review failed', 'Review could not start', 'Review stopped', 'Review did not run'}
 
-    A verdict is an approval, a changes request, or a comment review that
-    closes a round and holds the approval for warnings. Its round stats mark
-    that one. A review it could not finish carries `manki-no-verdict`, and
-    the reviews that only post its threads carry no stats.
+
+def manki_report(check):
+    """What Manki's check on the head says: when it reported, and what holds the pull request.
+
+    Returns `(None, None)` while it has not reported, and `(at, None)` once it is
+    done. A title this engine does not know holds the pull request, so a renamed
+    hold fails closed.
     """
-    verdicts = [r for r in reviews if r['user'].lower() == 'manki-review[bot]'
-                and (r.get('commit_id') or '').lower() in heads
-                and (r['state'].upper() in {'APPROVED', 'CHANGES_REQUESTED'}
-                     or (r['state'].upper() == 'COMMENTED' and '<!-- manki-stats' in (r['body'] or '')
-                         and '<!-- manki-no-verdict' not in (r['body'] or '')))]
-    return max(verdicts, key=lambda r: (_time(r['submitted_at']), r['id'])) if verdicts else None
+    if not check or not check.get('conclusion') or not check.get('at'):
+        return None, None
+    conclusion, title, at = check['conclusion'].upper(), check.get('title') or '', check['at']
+    if conclusion in {'SUCCESS', 'SKIPPED'} or (conclusion == 'NEUTRAL' and title in MANKI_DONE):
+        return at, None
+    if conclusion in {'TIMED_OUT', 'STARTUP_FAILURE'} or (conclusion == 'FAILURE' and title in MANKI_UNREPORTED):
+        return None, None
+    if title in MANKI_HOLDS:
+        return at, MANKI_HOLDS[title]
+    if conclusion == 'ACTION_REQUIRED':
+        return at, (f'did not review ("{title}")', 'post `/manki review` for a round')
+    return at, (f'reports "{title}" on its check', 'answer it, then post `/manki review`')
 
 
 def _latest_reviews(reviews):
@@ -475,7 +504,7 @@ def finding_severities(author, body):
 def finding_blocks(thread):
     """Whether a bot's thread holds the pull request until it is resolved.
 
-    Manki's never does. Its verdict on the head already counts every thread it
+    Manki's never does. Its check on the head already counts every thread it
     still holds, and it clears a thread by an accepted reply or a downgrade
     that leaves the opening comment as it was.
     """
@@ -887,8 +916,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         result['reviewed_heads'] = reviewed
         result['reviewed_since'] = seen_first
         latest = _latest_reviews(pr['reviews'])
-        # Manki is answered by its own latest verdict, below, not by whichever
-        # changes request of its is newest.
+        # Manki is answered by its check on the head, below.
         bot_blocks = [r for u,r in latest.items() if u in BOTS - MANKI and r['state'].upper() == 'CHANGES_REQUESTED']
         # Only a thread holding a blocker is something the bot is owed an
         # answer on. Threads outlive the commit they were written on: a blocker
@@ -922,20 +950,19 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # this one: that is the shape a nudge and a waiver exist for. An
         # objection raised against the current head is a report, and blocks.
         bot_blocks = [r for r in bot_blocks if (r.get('commit_id') or '').lower() in heads]
-        verdict = manki_verdict(pr['reviews'], heads)
+        # Manki is read from its own check on the head, not its reviews: it
+        # withdraws an approval by dismissing it, and holds an approval for
+        # reasons a comment review does not tell apart.
+        manki_at, manki_holds = manki_report(pr.get('manki_check'))
         receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit,
-                    'manki-review': [verdict['submitted_at']] if verdict else []}
-        # Anything but an approval is Manki holding the pull request for the author.
-        manki_holds = None if verdict is None or verdict['state'].upper() == 'APPROVED' else (
-            'requested changes — fix its blockers' if verdict['state'].upper() == 'CHANGES_REQUESTED'
-            else 'holds its approval — fix its warnings or answer them in their threads')
+                    'manki-review': [manki_at] if manki_at else []}
         # A bot that objected to this head, or left a thread open, has
         # reported. It is not missing, so nothing waives it: the objection is
         # answered by dismissing the review or resolving the thread, in the
         # open, not by telling this controller to stop waiting.
-        heard = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS - MANKI
-                 and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
-        heard |= {t['author'].lower().removesuffix('[bot]') for t in bot_threads}
+        objecting = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS - MANKI
+                     and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
+        heard = objecting | {t['author'].lower().removesuffix('[bot]') for t in bot_threads}
         missing = [bot for bot in sorted(required) if not receipts[bot] and bot not in heard]
         waived, why, reasons = {}, {}, []
         outstanding = bool(bot_blocks or bot_threads or manki_holds)
@@ -974,8 +1001,6 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # Everything about each bot, not the first thing: a bot can have
         # reported and still hold the box open with an objection or a thread,
         # and a line that said only "✓" left the open box unexplained.
-        objecting = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS - MANKI
-                     and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
         threads_by = {}
         for thread in bot_threads:
             who = thread['author'].lower().removesuffix('[bot]')
@@ -999,7 +1024,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             if bot in objecting:
                 parts.append('requested changes — dismiss the review or push a fix')
             if bot == 'manki-review' and manki_holds:
-                parts.append(manki_holds)
+                parts.append(' — '.join(manki_holds))
             if bot in threads_by:
                 n = threads_by[bot]
                 parts.append(f"{n} thread{'s' if n > 1 else ''} unresolved — resolve {'them' if n > 1 else 'it'}")
@@ -1015,7 +1040,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         for bot in sorted({th['author'].lower().removesuffix('[bot]') for th in bot_threads}):
             findings.append(f'{bot} left review threads unresolved; resolve them')
         if manki_holds:
-            findings.append('manki-review ' + manki_holds.replace(' — ', ' on this head; '))
+            findings.append(f'manki-review {manki_holds[0]} on this head; {manki_holds[1]}')
         if reasons:
             gate('waiting-bots', *(reasons + findings))
         elif findings:
@@ -1025,7 +1050,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # the code takes it back. A bot reporting on the same code afterwards
         # does not: what it found is answered in its own threads, and a
         # blocker there holds the pull request on its own.
-        instants = pasta + rabbit + list(waived.values())
+        instants = pasta + rabbit + receipts['manki-review'] + list(waived.values())
         completed = max(instants, key=_time) if instants else pr['created_at']
         # When the bots last spoke, recorded whether or not they are done with
         # it. A finding arriving after the author was told their move is a new

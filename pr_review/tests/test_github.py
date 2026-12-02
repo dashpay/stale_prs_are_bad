@@ -560,6 +560,26 @@ class GitHubTests(unittest.TestCase):
             with self.assertRaises(GitHubError):
                 self.api.coderabbit_rate_limited_at(head)
 
+    def test_the_snapshot_carries_mankis_own_newest_check(self):
+        def manki(conclusion, id, title, slug="manki-review"):
+            return dict(bot_check("Manki", conclusion), databaseId=id, title=title,
+                        completedAt="2026-09-01T10:05:00Z", checkSuite={"app": {"slug": slug}, "workflowRun": None})
+        approved = {"conclusion": "SUCCESS", "title": "Approved", "at": "2026-09-01T10:05:00Z"}
+        for nodes, expected in [
+                ([check("Test Suite", "SUCCESS", "1"), manki("FAILURE", 2, "Changes requested"),
+                  manki("SUCCESS", 3, "Approved")], approved),
+                # The service cancels its queue check once the run reports in its own.
+                ([manki("SUCCESS", 3, "Approved"), manki("CANCELLED", 4, "Review run started")], approved),
+                # A check of that name from another app says nothing about Manki.
+                ([manki("SUCCESS", 5, "Approved", slug="someone-else")], None),
+                ([], None)]:
+            with self.subTest(nodes=nodes):
+                self.api.forget_cached_access()
+                request, pages = self.snapshot_fixture(checks=self.checks(nodes=nodes))
+                with request, pages:
+                    self.assertEqual(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"],
+                                     expected)
+
     def test_status_limit_enters_snapshot_and_disappears_after_refresh(self):
         head = self.pr()['head']['sha']
         limit = dict(context='CodeRabbit', state='success', description='Review rate limited',

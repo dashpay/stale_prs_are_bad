@@ -64,40 +64,55 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((evaluate(p, pr, NOW, NOW)['state'], evaluate(p, pr, NOW, NOW)['status']),
                          ('configuration-error', 'error'))
 
-    def test_manki_is_answered_by_its_latest_verdict_on_the_head(self):
-        stats = '<!-- manki-stats: 1 finding (1 warning), 39 lines, 432s -->'
-        def manki(state, body='', commit=HEAD, at='2026-09-11T10:30:00Z', id=9):
-            return dict(id=id, user='manki-review[bot]', state=state, commit_id=commit, submitted_at=at, body=body)
-        held = 'manki-review holds its approval on this head; fix its warnings or answer them in their threads'
-        for reviews, expected, blocker in [
-                ([], 'waiting-bots', 'manki-review has not reported for the current head'),
-                # Reviews that only post its threads, and a review it could not finish.
-                ([manki('COMMENTED')], 'waiting-bots', None),
-                ([manki('COMMENTED', stats + '<!-- manki-no-verdict -->')], 'waiting-bots', None),
-                ([manki('APPROVED', commit='b' * 40)], 'waiting-bots', None),
-                ([manki('APPROVED')], 'ready-to-merge', None),
-                ([manki('CHANGES_REQUESTED')], 'waiting-author',
+    def test_manki_is_answered_by_its_check_on_the_head(self):
+        at = '2026-09-11T10:30:00Z'
+        def manki(conclusion, title=''):
+            return dict(conclusion=conclusion, title=title, at=at if conclusion else None)
+        waiting = 'manki-review has not reported for the current head'
+        for check, expected, blocker in [
+                (None, 'waiting-bots', waiting),
+                (manki(None), 'waiting-bots', waiting),
+                # Runs that ended before Manki read the code.
+                (manki('FAILURE', 'Review failed'), 'waiting-bots', waiting),
+                (manki('FAILURE', 'Review did not run'), 'waiting-bots', waiting),
+                (manki('TIMED_OUT', 'Review timed out'), 'waiting-bots', waiting),
+                (manki('SUCCESS', 'Approved'), 'ready-to-merge', None),
+                (manki('SKIPPED', 'Review skipped'), 'ready-to-merge', None),
+                # Only a person's approval answers it, and this engine asks for one anyway.
+                (manki('NEUTRAL', 'Approval held: some changed files were not read'), 'ready-to-merge', None),
+                (manki('NEUTRAL', 'Approval held: the PR is a draft'), 'ready-to-merge', None),
+                (manki('FAILURE', 'Changes requested'), 'waiting-author',
                  'manki-review requested changes on this head; fix its blockers'),
-                # Warnings only: the round closes with a comment review that holds the approval.
-                ([manki('COMMENTED', '⚠️ **1 warning to address.**\n' + stats)], 'waiting-author', held),
-                # The latest verdict decides, whatever came before it.
-                ([manki('CHANGES_REQUESTED'), manki('APPROVED', at='2026-09-11T10:40:00Z', id=10)],
-                 'ready-to-merge', None),
-                ([manki('APPROVED'), manki('COMMENTED', stats, at='2026-09-11T10:40:00Z', id=10)],
-                 'waiting-author', held)]:
-            with self.subTest(reviews=reviews):
+                (manki('NEUTRAL', 'Approval held: warnings wait for a fix or an accepted answer'), 'waiting-author',
+                 'manki-review holds its approval on this head; fix its warnings or answer them in their threads'),
+                (manki('NEUTRAL', 'Approval held: the PR conflicts with its base'), 'waiting-author',
+                 'manki-review holds its approval on this head; resolve the conflict with the base'),
+                (manki('FAILURE', 'Needs a human'), 'waiting-author',
+                 'manki-review stopped reviewing because its rounds did not converge on this head; '
+                 'rethink the change, then post `/manki review`'),
+                (manki('ACTION_REQUIRED', 'Automatic review paused'), 'waiting-author',
+                 'manki-review did not review ("Automatic review paused") on this head; '
+                 'post `/manki review` for a round'),
+                # A hold this engine does not know fails closed.
+                (manki('NEUTRAL', 'Approval held: something new'), 'waiting-author',
+                 'manki-review reports "Approval held: something new" on its check on this head; '
+                 'answer it, then post `/manki review`')]:
+            with self.subTest(check=check):
                 p, pr = fixture()
                 p['required_bots'] = ['manki-review']
-                pr['reviews'] = reviews
+                pr['manki_check'] = check
                 result = evaluate(p, pr, NOW, NOW)
                 self.assertEqual(result['state'], expected)
                 if blocker:
                     self.assertIn(blocker, result['blockers'])
-        # Its threads never hold the pull request by themselves: an approval
+                if check and check['at'] and expected != 'waiting-bots':
+                    # Its report is when the bots last spoke, so a new hold is announced.
+                    self.assertEqual(result['bot_completed_at'], at)
+        # Its threads never hold the pull request by themselves: its check
         # already counts them, and a reply it accepted clears one left open.
         p, pr = fixture()
         p['required_bots'] = ['manki-review']
-        pr['reviews'] = [manki('APPROVED')]
+        pr['manki_check'] = manki('SUCCESS', 'Approved')
         pr['threads'] = [bot_thread('manki-review', [])]
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
         # Its approval is a bot's, never the approval a human owner owes.
@@ -107,6 +122,25 @@ class PolicyTests(unittest.TestCase):
         # A repository that names no required bots does not wait for Manki.
         p, pr = fixture()
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
+
+    def test_a_manki_hold_is_neither_waived_nor_skipped(self):
+        # Manki withdraws an approval by dismissing it, after dismissing its own
+        # changes request when it approved, so its reviews show no verdict at
+        # all. A pause posts no review on the new head either. Its check says
+        # both, and the window and `/skip-bots` only drop a bot that is silent.
+        dismissed = [dict(id=id, user='manki-review[bot]', state='DISMISSED', commit_id=HEAD,
+                          submitted_at='2026-09-11T10:30:00Z', body='') for id in (8, 9)]
+        for title, conclusion in [('Changes requested', 'FAILURE'), ('Automatic review paused', 'ACTION_REQUIRED')]:
+            with self.subTest(title=title):
+                p, pr = fixture()
+                p['required_bots'] = ['manki-review']
+                p['bot_timeouts'] = {'nudge_after_hours': 1, 'waive_after_hours': 2}
+                pr['head_seen_at'] = '2026-09-10T00:00:00Z'
+                pr['reviews'] += dismissed
+                pr['manki_check'] = dict(conclusion=conclusion, title=title, at='2026-09-11T10:40:00Z')
+                pr['comments'].append(dict(id=4, user='owner', body='/skip-bots', created_at=NOW, updated_at=NOW))
+                result = evaluate(p, pr, NOW, NOW)
+                self.assertEqual((result['state'], result['waived']), ('waiting-author', []))
 
     def test_claudbot_findings_are_bot_blockers_regardless_of_permission(self):
         for login in ('claudbot[bot]', 'CLAUDBOT[BOT]'):

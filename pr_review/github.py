@@ -74,6 +74,9 @@ CALLER_WORKFLOW = "/pr-review-policy.yml"
 # a build again, so the gate never loosens by surprise.
 REVIEW_CHECKS = {"PastaClaw review", "Manki"}
 REVIEW_STATUSES = {"CodeRabbit"}
+# The app that files the `Manki` check. A check of that name from anything else
+# says nothing about Manki's review.
+MANKI_APP = "manki-review"
 
 
 def _ours(node):
@@ -134,6 +137,23 @@ def build_verdict(nodes):
     if any(state not in BUILD_PASSED for state in states):
         return "running"
     return "green"
+
+
+def manki_check(nodes):
+    """Manki's newest `Manki` check on a head, as its conclusion, title and completion time, or None.
+
+    A cancelled check says nothing: Manki's service cancels its queue check once
+    the review run reports in a check of its own. A check still running has no
+    conclusion yet.
+    """
+    runs = [node for node in nodes if node.get("__typename") == "CheckRun" and node.get("name") == "Manki"
+            and ((node.get("checkSuite") or {}).get("app") or {}).get("slug") == MANKI_APP
+            and node.get("conclusion") not in BUILD_NO_VERDICT]
+    if not runs:
+        return None
+    newest = max(runs, key=lambda node: node.get("databaseId") or 0)
+    return {"conclusion": newest.get("conclusion"), "title": newest.get("title") or "",
+            "at": newest.get("completedAt")}
 
 
 def _capability(granted):
@@ -439,6 +459,7 @@ class GitHub:
         self._permissions = {}
         self._statuses = {}
         self._builds = {}
+        self._manki_checks = {}
         self._listed = False
 
     def _run(self, arguments, payload=None, attempt=1):
@@ -788,8 +809,8 @@ class GitHub:
             totalCount pageInfo { hasNextPage endCursor }
             nodes {
               __typename
-              ... on CheckRun { name conclusion status startedAt detailsUrl
-                checkSuite { workflowRun { workflow { resourcePath } } } }
+              ... on CheckRun { databaseId name conclusion status title startedAt completedAt detailsUrl
+                checkSuite { app { slug } workflowRun { workflow { resourcePath } } } }
               ... on StatusContext { context state createdAt }
             } } } } } } } } }"""
 
@@ -831,6 +852,7 @@ class GitHub:
                 # is not what the rule is for.
                 verdict = "green"
                 self._builds[head] = verdict
+                self._manki_checks[head] = None
                 return verdict
             connection = rollup["contexts"]
             page, info = connection["nodes"], connection["pageInfo"]
@@ -846,6 +868,7 @@ class GitHub:
             seen.add(cursor)
         verdict = build_verdict(nodes)
         self._builds[head] = verdict
+        self._manki_checks[head] = manki_check(nodes)
         return verdict
 
     def snapshot(self, number, policy, history=None):
@@ -953,6 +976,7 @@ class GitHub:
             if limited is not None:
                 result["coderabbit_rate_limited_at"] = limited
             result["build"] = self.build_state(number, result["head"])
+            result["manki_check"] = self._manki_checks.get(result["head"])
             result["ready_published"] = self.ready_published(result["head"])
             result["requested_reviewers"] = [_login(user) for user in raw["requested_reviewers"]]
             result["labels"] = [_text(label["name"], "label name") for label in raw["labels"]]
@@ -1060,6 +1084,7 @@ class GitHub:
         self._permissions.clear()
         self._statuses.clear()
         self._builds.clear()
+        self._manki_checks.clear()
         self._listed = False
 
     def _head_statuses(self, head):
