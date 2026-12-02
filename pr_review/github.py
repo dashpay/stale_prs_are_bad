@@ -7,7 +7,7 @@ import subprocess
 import time
 
 from .policy import (CHECKLIST_END, CHECKLIST_HEAD_PATTERN, CHECKLIST_START, ENGINE_LOGINS, LABEL_FOR_STATE,
-                     RETIRED_LABELS, SELF_REVIEW_TICKED, STATE_LABELS, finding_severities, is_engine)
+                     RETIRED_LABELS, SELF_REVIEW_BOX, STATE_LABELS, finding_severities, is_engine)
 import sys
 from datetime import datetime
 from urllib.parse import quote
@@ -202,13 +202,23 @@ def current_checklist(body):
     return _split_checklist(body or "")[1]
 
 
-def ticked_head(body):
-    """The head a description's checklist names when its self-review box is ticked, else None."""
-    block = current_checklist(body)
-    if block is None or not SELF_REVIEW_TICKED.search(block):
+def self_review_click(before, after):
+    """The head and new state of the self-review box when `after` only flips it in `before`, else None.
+
+    Only a click on the rendered box changes that one character and nothing
+    else. A save of the whole description from an edit box opened earlier
+    also restores whatever box it held then, and is nobody's click.
+    """
+    old, new = before.replace("\r\n", "\n").split("\n"), after.replace("\r\n", "\n").split("\n")
+    changed = [(was, now) for was, now in zip(old, new) if was != now]
+    if len(old) != len(new) or len(changed) != 1:
         return None
-    named = CHECKLIST_HEAD_PATTERN.search(block)
-    return named[1] if named else None
+    was, now = (SELF_REVIEW_BOX.fullmatch(line) for line in changed[0])
+    if not was or not now or was[2] != now[2] or (was[1] == " ") == (now[1] == " "):
+        return None
+    block = current_checklist("\n".join(new))
+    named = CHECKLIST_HEAD_PATTERN.search(block) if block is not None and changed[0][1] in block.split("\n") else None
+    return (named[1], now[1] != " ") if named else None
 
 
 def _validate_diff(diff):
@@ -712,16 +722,15 @@ class GitHub:
             raise GitHubError("Comment pages hold fewer comments than the conversation")
         return nodes
 
-    def self_review_ticks(self, number):
-        """Every edit of the description that ticked its self-review box, oldest first.
+    def self_review_clicks(self, number):
+        """Every click on the description's self-review box, oldest first.
 
-        Each is who made the edit, when, and the head the checklist named. The
-        description itself names nobody, and anyone with write access can edit
-        it, so only the edit history says who ticked it. An edit counts only
-        when the revision before it is known and was not already ticked for
-        that head: a holder rewording their description under a box this
-        controller had checked is not a new attestation. This controller's own
-        rewrites and other bots' edits are never anybody's tick.
+        Each is who clicked, when, the head the checklist named and whether
+        the box ended up ticked. The description itself names nobody, and
+        anyone with write access can edit it, so only the edit history says
+        who clicked. An edit is a click only when it flips that box and changes
+        nothing else. This controller's own rewrites and other bots' edits are
+        never anybody's click.
         """
         query = """query($owner:String!, $repo:String!, $number:Int!, $after:String) {
           repository(owner:$owner, name:$repo) {
@@ -773,15 +782,15 @@ class GitHub:
                                 for node in reversed(nodes)), key=lambda revision: revision["at"])
         except (KeyError, TypeError) as error:
             raise GitHubError("Incomplete description edit") from error
-        ticks = []
+        clicks = []
         for before, edit in zip(revisions, revisions[1:]):
-            head = ticked_head(edit["body"]) if edit["body"] is not None else None
-            if (head is None or edit["user"] is None or before["body"] is None or is_engine(edit["user"])
-                    or edit["user"].lower() in BOT_LOGINS or edit["user"].lower().endswith("[bot]")
-                    or ticked_head(before["body"]) == head):
+            if (edit["user"] is None or before["body"] is None or edit["body"] is None or is_engine(edit["user"])
+                    or edit["user"].lower() in BOT_LOGINS or edit["user"].lower().endswith("[bot]")):
                 continue
-            ticks.append({"user": edit["user"], "at": edit["at"], "head": head})
-        return ticks
+            click = self_review_click(before["body"], edit["body"])
+            if click:
+                clicks.append({"user": edit["user"], "at": edit["at"], "head": click[0], "ticked": click[1]})
+        return clicks
 
     def threads(self, number):
         query = """query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
@@ -1027,7 +1036,7 @@ class GitHub:
             result["comments"] = history["comments"] if reuse else self.histories([number]).get(
                 number, {"comments": []})["comments"]
             result["threads"] = self.threads(number)
-            result["self_review_ticks"] = self.self_review_ticks(number)
+            result["self_review_clicks"] = self.self_review_clicks(number)
             result["lifecycle_at"] = history["lifecycle_at"] if reuse else self.activity(number)
             result["head_seen_at"] = self.head_seen_at(result["head"])
             limited = self.coderabbit_rate_limited_at(result["head"])

@@ -50,7 +50,7 @@ CHECKLIST_END = '<!-- pr-hygiene:end -->'
 # characters, and a ticked box attests to exactly the commit it names.
 CHECKLIST_HEAD = '<!-- pr-hygiene:head={} -->'
 CHECKLIST_HEAD_PATTERN = re.compile(r'<!-- pr-hygiene:head=([0-9a-f]{40}) -->')
-SELF_REVIEW_TICKED = re.compile(r'(?m)^- \[[xX]\] Self-review\b')
+SELF_REVIEW_BOX = re.compile(r'- \[([ xX])\]( Self-review\b.*)')
 # An objection held only by a review thread nobody has resolved, after the
 # objector's login. Its words ask for the thread to be resolved, where
 # changes requested ask for a re-review, and they tell the two apart by this.
@@ -1025,8 +1025,12 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 claims.append(dict(user=comment['user'], at=comment['at'], head=said['head']))
         # Ticking the self-review box is the same attestation, by whoever the
         # description's edit history names as having ticked it, for the head
-        # the checklist names.
-        claims += pr.get('self_review_ticks') or []
+        # the checklist names. Their latest click on it for that head decides,
+        # so unticking it takes the attestation back.
+        clicks = {}
+        for click in pr.get('self_review_clicks') or []:
+            clicks[click['user'].lower(), click['head'].lower()] = click
+        claims += [click for click in clicks.values() if click['ticked']]
         attestations, attested_by, on_their_behalf = [], set(), []
         for claim in claims:
             if claim['user'].lower() in BOTS:

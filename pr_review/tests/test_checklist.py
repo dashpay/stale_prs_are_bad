@@ -337,20 +337,32 @@ class ChecklistTests(unittest.TestCase):
         self.assertIn('assign it to yourself and that counts', line)
         # Ticking the box instead is named the same way.
         policy, pr = bartek()
-        pr['self_review_ticks'] = [dict(user='ktechmidas', at='2026-09-11T12:00:00Z', head=HEAD)]
+        pr['self_review_clicks'] = [dict(user='ktechmidas', at='2026-09-11T12:00:00Z', head=HEAD, ticked=True)]
         result = evaluate(policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'waiting-self-review')
         self.assertIn('@ktechmidas attested to it', first_unchecked(main.checklist_block(result)))
 
     def test_ticking_the_box_counts_as_posting_it_for_the_head_the_box_names(self):
         policy, pr = bartek()
-        pr['self_review_ticks'] = [dict(user='llbartekll', at='2026-09-11T11:00:00Z', head=HEAD)]
+        tick = dict(user='llbartekll', at='2026-09-11T11:00:00Z', head=HEAD, ticked=True)
+        pr['self_review_clicks'] = [tick]
         result = evaluate(policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'ready-for-human')
         self.assertEqual(result['self_reviewed_at'], '2026-09-11T11:00:00Z')
         self.assertIn('- [x] Self-review — done; again after any push', main.checklist_block(result))
-        # A box ticked on an earlier head attests to that head, not this one.
-        pr['self_review_ticks'] = [dict(user='llbartekll', at='2026-09-11T11:00:00Z', head='b' * 40)]
+        # Unticking it takes the attestation back, and ticking it again gives it.
+        untick = dict(tick, at='2026-09-11T11:10:00Z', ticked=False)
+        pr['self_review_clicks'] = [tick, untick]
+        result = evaluate(policy, pr, NOW, LATER)
+        self.assertEqual(result['state'], 'waiting-self-review')
+        self.assertIn('- [ ] Self-review — tick this box', main.checklist_block(result))
+        pr['self_review_clicks'] = [tick, untick, dict(tick, at='2026-09-11T11:20:00Z')]
+        self.assertEqual(evaluate(policy, pr, NOW, LATER)['self_reviewed_at'], '2026-09-11T11:20:00Z')
+        # A box ticked on an earlier head attests to that head, not this one,
+        # and unticking it there takes nothing back here.
+        pr['self_review_clicks'] = [tick, dict(untick, head='b' * 40)]
+        self.assertEqual(evaluate(policy, pr, NOW, LATER)['state'], 'ready-for-human')
+        pr['self_review_clicks'] = [dict(tick, head='b' * 40)]
         self.assertEqual(evaluate(policy, pr, NOW, LATER)['state'], 'waiting-self-review')
 
     def test_a_bot_author_is_not_told_to_post_it_itself(self):

@@ -996,6 +996,13 @@ class PolicyTests(unittest.TestCase):
                   reviews=pr['reviews'] + [dict(id=9, user='reviewer', state='APPROVED', commit_id=HEAD,
                                                 submitted_at='2026-09-11T11:30:00Z', body='')])
         self.assertEqual(evaluate(p, pr, NOW, NOW)['status'], 'success')
+        # A click on the Self-review box is an attestation too, so a stray one
+        # takes their approval away, and unticking it gives it back.
+        tick = dict(user='reviewer', at='2026-09-11T11:40:00Z', head=HEAD, ticked=True)
+        pr['self_review_clicks'] = [tick]
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-for-human')
+        pr['self_review_clicks'] = [tick, dict(tick, at='2026-09-11T11:50:00Z', ticked=False)]
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['status'], 'success')
 
     def test_an_area_whose_only_approver_attested_is_not_an_area_needing_none(self):
         # grovedb and dash-evo-tool are one area, one owner, no reviewers. The
