@@ -1,0 +1,44 @@
+# Manki — AI Code Review Configuration
+# https://github.com/manki-review/manki
+
+auto_review: true
+auto_approve: true
+
+project: PR review policy engine, its Slack digest service and the dashboard
+
+# The defaults, plus the minified third-party scripts the dashboard vendors.
+exclude_paths:
+  - "Cargo.lock"
+  - "dist/**"
+  - "*.generated.*"
+  - "site/vendor/**"
+
+# Claude Opus and Sonnet only. Planner and dedup default to Haiku.
+models:
+  planner: claude-sonnet-5-5
+  judge: claude-opus-5-5
+  dedup: claude-sonnet-5-5
+  # A blocker the base branch already had stops blocking only when both refuters
+  # prove it, so the second refuter runs on another model than the judge.
+  second_refuter: claude-sonnet-5-5
+
+review:
+  # A trivial change gets a quick check, a low-risk change one reader, and
+  # everything else Opus and Sonnet side by side.
+  groups:
+    trivial: [claude-sonnet-5-5]
+    solo: [claude-opus-5-5]
+    full: [claude-opus-5-5, claude-sonnet-5-5]
+  # A blocker the review keeps starts one search of the diff for other places with
+  # the same kind of mistake.
+  sweep: blockers
+  # A doubt that the PR is useful, or a proposed split into separate PRs, is posted
+  # as a warning that holds the approval until its thread is resolved.
+  scope_blocks: true
+
+static_analysis:
+  analyzers:
+    secrets: true
+
+memory:
+  enabled: true
