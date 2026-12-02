@@ -1031,7 +1031,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # Ticking the self-review box is the same attestation, by whoever the
         # description's edit history names as having ticked it, for the head
         # the checklist names. Their latest click on it for that head decides,
-        # so unticking it takes the attestation back.
+        # so unticking it takes back what a tick gave, never a comment's attestation.
         clicks = {}
         for click in pr.get('self_review_clicks') or []:
             clicks[click['user'].lower(), click['head'].lower()] = click

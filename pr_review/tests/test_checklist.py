@@ -365,6 +365,11 @@ class ChecklistTests(unittest.TestCase):
         self.assertEqual(evaluate(policy, pr, NOW, LATER)['state'], 'ready-for-human')
         pr['self_review_clicks'] = [dict(tick, head='b' * 40)]
         self.assertEqual(evaluate(policy, pr, NOW, LATER)['state'], 'waiting-self-review')
+        # Unticking a box that shows a comment's attestation takes nothing back.
+        pr['comments'].append(dict(id=2, user='llbartekll', body='/self-reviewed ' + HEAD,
+                                   created_at='2026-09-11T10:30:00Z', updated_at='2026-09-11T10:30:00Z'))
+        pr['self_review_clicks'] = [dict(untick, at='2026-09-11T11:00:00Z')]
+        self.assertEqual(evaluate(policy, pr, NOW, LATER)['state'], 'ready-for-human')
 
     def test_a_bot_author_is_not_told_to_post_it_itself(self):
         # The line already says the attestation is not asked of it. Appending
