@@ -113,6 +113,28 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result['state'], 'ready-for-human')
         self.assertEqual(result['reviewers'], ['owner'])
 
+    def test_owner_exemption_off_asks_another_person_of_the_owner(self):
+        p, pr = fixture()
+        p['owner_exemption'] = False
+        with self.assertRaisesRegex(ValueError, 'each area needs two people: fallback$'):
+            validate_policy(p)
+        p['fallback']['reviewers'] = ['reviewer']
+        validate_policy(p)
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertEqual(result['state'], 'ready-for-human')
+        self.assertEqual(result['reviewers'], ['reviewer'])
+        self.assertEqual([a['owned'] for a in result['approvals']], [False])
+        pr['reviews'].append(dict(id=4, user='reviewer', state='APPROVED', commit_id=HEAD,
+                                  submitted_at='2026-09-11T12:00:00Z', body=''))
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['status'], 'success')
+        p['areas'][0]['reviewers'] = []
+        with self.assertRaisesRegex(ValueError, 'each area needs two people: drive$'):
+            validate_policy(p)
+        for value in ['false', 0, None]:
+            p['owner_exemption'] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_policy(p)
+
     def test_a_finding_is_named_even_while_another_bot_is_still_out(self):
         # The state is waiting-bots — one bot has not reported — but the other
         # already left a thread open. Reporting only "waiting for X" hides

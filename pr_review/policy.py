@@ -84,7 +84,9 @@ def missing_paths(policy, root: Path):
 
 def validate_policy(policy, root: Path | None = None):
     keys = {'version', 'repository', 'fallback', 'max_active_prs', 'target_branches', 'areas'}
-    _fields(policy, keys | {'required_bots', 'bot_timeouts', 'bot_authors'}, keys)
+    _fields(policy, keys | {'required_bots', 'bot_timeouts', 'bot_authors', 'owner_exemption'}, keys)
+    if type(policy.get('owner_exemption', True)) is not bool:
+        raise ValueError('owner_exemption must be true or false')
     _handles(policy.get('bot_authors', []))
     timeouts = policy.get('bot_timeouts')
     if timeouts is not None:
@@ -151,6 +153,14 @@ def validate_policy(policy, root: Path | None = None):
               for handle in area['owners'] + area['reviewers']}
     if machines & named:
         raise ValueError('A machine author cannot own or review: ' + ', '.join(sorted(machines & named)))
+    # Without the exemption an owner's pull request needs someone else, so an
+    # area naming one person would leave that person's pull requests stuck.
+    if policy.get('owner_exemption') is False:
+        rosters = [('fallback', policy['fallback'])] + [(area['id'], area) for area in policy['areas']]
+        alone = [name for name, roster in rosters
+                 if len({x.lower() for x in roster['owners'] + roster['reviewers']}) < 2]
+        if alone:
+            raise ValueError('Without the owner exemption each area needs two people: ' + ', '.join(alone))
 
 
 def codeowners(policy):
@@ -1062,17 +1072,19 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         if first is None:
             result['objections'] = objection_lines
         author = pr['author'].lower()
+        owner_exemption = policy.get('owner_exemption', True)
         needed, stranded = set(), []
         approvals = []
         for area in touched.values():
             # The rule is that you may merge your own work in your own area
-            # without a second person, and the work is whoever wrote it.
+            # without a second person, and the work is whoever wrote it. A
+            # policy with `owner_exemption` false asks a second person anyway.
             # Being handed a pull request is not having written it: it is how
             # an owner says they will look at one, and on the repositories
             # where an area has a single owner and no reviewers, counting it
             # as ownership left every requirement there is one
             # `gh pr edit --add-assignee` away from a green check.
-            if author in {x.lower() for x in area['owners']}:
+            if owner_exemption and author in {x.lower() for x in area['owners']}:
                 approvals.append({'area': area['id'], 'files': sorted(files_by_area.get(area['id'], ())),
                                   'approvers': [], 'approved_by': [], 'owned': True})
                 continue
