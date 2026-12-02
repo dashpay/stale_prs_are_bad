@@ -312,49 +312,18 @@ def fingerprint(pr):
     return hashlib.sha256(json.dumps(relevant, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-# Manki's check titles that hold the pull request for the author, as what Manki
-# said and what answers it.
-MANKI_HOLDS = {
-    'Changes requested': ('requested changes', 'fix its blockers'),
-    'Approval held: warnings wait for a fix or an accepted answer':
-        ('holds its approval', 'fix its warnings or answer them in their threads'),
-    'Approval held: the PR conflicts with its base': ('holds its approval', 'resolve the conflict with the base'),
-    'Needs a human': ('stopped reviewing because its rounds did not converge',
-                      'rethink the change, then post `/manki review`'),
-    'Review incomplete': ('did not finish its review', 'post `/manki review` for another round'),
-}
-# Holds only a person's approval answers. This engine asks for one anyway, so
-# Manki is done with the pull request.
-MANKI_DONE = {
-    'Approval held: the PR is a draft',
-    'Approval held: a config file did not load',
-    'Approval held: some changed files were not read',
-    'Approval held: GitHub refused the approval',
-}
-# Runs that ended before Manki read the code. It has not reported, so the window
-# still applies.
-MANKI_UNREPORTED = {'Review failed', 'Review could not start', 'Review stopped', 'Review did not run'}
-
-
 def manki_report(check):
-    """What Manki's check on the head says: when it reported, and what holds the pull request.
+    """When Manki's check on the head finished, and its title if it holds the pull request.
 
-    Returns `(None, None)` while it has not reported, and `(at, None)` once it is
-    done. A title this engine does not know holds the pull request, so a renamed
-    hold fails closed.
+    Returns `(None, None)` while it has not finished, so the window still
+    applies. Anything but an approval holds the pull request for the author.
+    Only the conclusion is read: the title is Manki's wording, shown as is.
     """
     if not check or not check.get('conclusion') or not check.get('at'):
         return None, None
-    conclusion, title, at = check['conclusion'].upper(), check.get('title') or '', check['at']
-    if conclusion in {'SUCCESS', 'SKIPPED'} or (conclusion == 'NEUTRAL' and title in MANKI_DONE):
-        return at, None
-    if conclusion in {'TIMED_OUT', 'STARTUP_FAILURE'} or (conclusion == 'FAILURE' and title in MANKI_UNREPORTED):
-        return None, None
-    if title in MANKI_HOLDS:
-        return at, MANKI_HOLDS[title]
-    if conclusion == 'ACTION_REQUIRED':
-        return at, (f'did not review ("{title}")', 'post `/manki review` for a round')
-    return at, (f'reports "{title}" on its check', 'answer it, then post `/manki review`')
+    if check['conclusion'].upper() == 'SUCCESS':
+        return check['at'], None
+    return check['at'], check.get('title') or check['conclusion'].lower()
 
 
 def _latest_reviews(reviews):
@@ -1024,7 +993,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             if bot in objecting:
                 parts.append('requested changes — dismiss the review or push a fix')
             if bot == 'manki-review' and manki_holds:
-                parts.append(' — '.join(manki_holds))
+                parts.append(f'did not approve ({manki_holds}) — see its Manki check')
             if bot in threads_by:
                 n = threads_by[bot]
                 parts.append(f"{n} thread{'s' if n > 1 else ''} unresolved — resolve {'them' if n > 1 else 'it'}")
@@ -1040,7 +1009,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         for bot in sorted({th['author'].lower().removesuffix('[bot]') for th in bot_threads}):
             findings.append(f'{bot} left review threads unresolved; resolve them')
         if manki_holds:
-            findings.append(f'manki-review {manki_holds[0]} on this head; {manki_holds[1]}')
+            findings.append(f'manki-review did not approve this head ({manki_holds}); see its Manki check')
         if reasons:
             gate('waiting-bots', *(reasons + findings))
         elif findings:
