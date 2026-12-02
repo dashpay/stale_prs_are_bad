@@ -732,46 +732,7 @@ class GitHub:
         nothing else. This controller's own rewrites and other bots' edits are
         never anybody's click.
         """
-        query = """query($owner:String!, $repo:String!, $number:Int!, $after:String) {
-          repository(owner:$owner, name:$repo) {
-            pullRequest(number:$number) {
-              userContentEdits(first:100, after:$after) {
-                totalCount
-                pageInfo { hasNextPage endCursor }
-                nodes { editedAt diff editor { login __typename } }
-              }
-            }
-          }
-        }"""
-        owner, repo = self.repo.split("/")
-        nodes, after, seen = [], None, set()
-        while True:
-            response = self.request("POST", "graphql", {"query": query, "variables": {
-                "owner": owner, "repo": repo, "number": number, "after": after}})
-            if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
-                raise GitHubError("GraphQL description history query failed")
-            # An editor GitHub can no longer resolve comes back null beside a
-            # NOT_FOUND error. That edit is nobody's tick, so only other errors fail the read.
-            errors = response.get("errors") or []
-            if not isinstance(errors, list) or any(not isinstance(error, dict)
-                                                   or error.get("type") != "NOT_FOUND" for error in errors):
-                raise GitHubError("GraphQL description history query failed")
-            try:
-                connection = response["data"]["repository"]["pullRequest"]["userContentEdits"]
-                total, page = connection["totalCount"], connection["nodes"]
-                more, cursor = connection["pageInfo"]["hasNextPage"], connection["pageInfo"]["endCursor"]
-            except (KeyError, TypeError) as error:
-                raise GitHubError("Incomplete description history") from error
-            if (type(total) is not int or not isinstance(page, list) or type(more) is not bool
-                    or (more and (not page or not isinstance(cursor, str) or not cursor or cursor in seen))):
-                raise GitHubError("Incomplete description history")
-            nodes.extend(page)
-            if not more:
-                break
-            seen.add(cursor)
-            after = cursor
-        if len(nodes) < total:
-            raise GitHubError("Description history holds fewer edits than GitHub counts")
+        nodes = self._description_edits(number)
         try:
             # GitHub lists the newest first. Reversed before sorting, so two
             # edits in the same second keep the order GitHub made them in.
@@ -791,6 +752,57 @@ class GitHub:
             if click:
                 clicks.append({"user": edit["user"], "at": edit["at"], "head": click[0], "ticked": click[1]})
         return clicks
+
+    def _description_edits(self, number, attempt=1):
+        """Every revision of a pull request's description as GitHub lists them, newest first."""
+        query = """query($owner:String!, $repo:String!, $number:Int!, $after:String) {
+          repository(owner:$owner, name:$repo) {
+            pullRequest(number:$number) {
+              userContentEdits(first:100, after:$after) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes { editedAt diff editor { login __typename } }
+              }
+            }
+          }
+        }"""
+        owner, repo = self.repo.split("/")
+        nodes, after, seen, counted = [], None, set(), None
+        while True:
+            response = self.request("POST", "graphql", {"query": query, "variables": {
+                "owner": owner, "repo": repo, "number": number, "after": after}})
+            if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
+                raise GitHubError("GraphQL description history query failed")
+            # An editor GitHub can no longer resolve comes back null beside a
+            # NOT_FOUND error. That edit is nobody's click, so only other errors fail the read.
+            errors = response.get("errors") or []
+            if not isinstance(errors, list) or any(not isinstance(error, dict)
+                                                   or error.get("type") != "NOT_FOUND" for error in errors):
+                raise GitHubError("GraphQL description history query failed")
+            try:
+                connection = response["data"]["repository"]["pullRequest"]["userContentEdits"]
+                total, page = connection["totalCount"], connection["nodes"]
+                more, cursor = connection["pageInfo"]["hasNextPage"], connection["pageInfo"]["endCursor"]
+            except (KeyError, TypeError) as error:
+                raise GitHubError("Incomplete description history") from error
+            if (type(total) is not int or not isinstance(page, list) or type(more) is not bool
+                    or (more and (not page or not isinstance(cursor, str) or not cursor or cursor in seen))):
+                raise GitHubError("Incomplete description history")
+            # An edit landing between two pages shifts every later one, newest
+            # first, so the pages no longer join up. Read it once more.
+            if counted is not None and total != counted:
+                if attempt == 1:
+                    return self._description_edits(number, attempt=2)
+                raise GitHubError("Description history changed while it was read")
+            counted = total
+            nodes.extend(page)
+            if not more:
+                break
+            seen.add(cursor)
+            after = cursor
+        if len(nodes) < total:
+            raise GitHubError("Description history holds fewer edits than GitHub counts")
+        return nodes
 
     def threads(self, number):
         query = """query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {

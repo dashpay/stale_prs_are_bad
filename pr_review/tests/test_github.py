@@ -684,6 +684,28 @@ class GitHubTests(unittest.TestCase):
         with patch.object(self.api, "request", return_value=self.edits(history)):
             self.assertEqual(self.api.self_review_clicks(1), [])
 
+    def test_a_description_history_is_read_across_pages_and_again_when_it_moves(self):
+        head = "a" * 40
+        history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described(head, False)),
+                   ("author", "2026-09-01T02:00:00Z", self.described(head, True)),
+                   ("author", "2026-09-01T03:00:00Z", self.described(head, False))]
+        tick = {"user": "author", "at": "2026-09-01T02:00:00Z", "head": head, "ticked": True}
+        untick = dict(tick, at="2026-09-01T03:00:00Z", ticked=False)
+        # The click sits across the page boundary, so it is only seen when both pages join up.
+        two = [self.edits(history[1:2], more=True, cursor="c1", total=2), self.edits(history[:1], total=2)]
+        with patch.object(self.api, "request", side_effect=two):
+            self.assertEqual(self.api.self_review_clicks(1), [tick])
+        # The untick lands between the two pages: the read starts over once.
+        moved = [two[0], self.edits(history[1:2], total=3),
+                 self.edits(history[1:], more=True, cursor="c1", total=3), self.edits(history[:1], total=3)]
+        with patch.object(self.api, "request", side_effect=moved):
+            self.assertEqual(self.api.self_review_clicks(1), [tick, untick])
+        # A history that keeps moving is refused, not read half.
+        busy = [two[0], self.edits(history[1:2], total=3), self.edits(history[1:], more=True, cursor="c1", total=3),
+                self.edits(history[:1], total=4)]
+        with patch.object(self.api, "request", side_effect=busy), self.assertRaises(GitHubError):
+            self.api.self_review_clicks(1)
+
     def test_a_description_history_read_short_or_stuck_is_refused(self):
         history = [("author", "2026-09-01T00:00:00Z", "Why.")]
         with patch.object(self.api, "request", return_value=self.edits(history, total=2)), \
