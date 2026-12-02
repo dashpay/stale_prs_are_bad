@@ -14,7 +14,6 @@
   },
   "fallback": {
     "owners": [
-      "QuantumExplorer",
       "xdustinface"
     ],
     "reviewers": [
@@ -28,7 +27,6 @@
         "dash-spv/"
       ],
       "owners": [
-        "QuantumExplorer",
         "xdustinface"
       ],
       "reviewers": [
@@ -44,7 +42,6 @@
         "key-wallet/"
       ],
       "owners": [
-        "QuantumExplorer",
         "xdustinface"
       ],
       "reviewers": [
@@ -60,7 +57,6 @@
         "key-wallet-manager/"
       ],
       "owners": [
-        "QuantumExplorer",
         "xdustinface"
       ],
       "reviewers": [
@@ -76,10 +72,11 @@
         ".github/"
       ],
       "owners": [
-        "ktechmidas"
+        "xdustinface"
       ],
       "reviewers": [
-        "shumkov"
+        "shumkov",
+        "ZocoLini"
       ]
     }
   ]

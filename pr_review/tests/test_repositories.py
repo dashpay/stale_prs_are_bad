@@ -69,7 +69,7 @@ class RepositoryConfigurationTests(unittest.TestCase):
         # The fallback also names a reviewer, so more than one person can
         # unblock a pull request outside these crates. The crates themselves
         # are the policy as agreed, and stay.
-        self.assertEqual(policy['fallback'], {'owners': ['QuantumExplorer', 'xdustinface'], 'reviewers': ['ZocoLini']})
+        self.assertEqual(policy['fallback'], {'owners': ['xdustinface'], 'reviewers': ['ZocoLini']})
         areas = {area['id']: area for area in policy['areas']}
         self.assertEqual(set(areas), {'dash-spv', 'key-wallet', 'key-wallet-manager', 'github'})
         for name, area in areas.items():
@@ -84,21 +84,26 @@ class RepositoryConfigurationTests(unittest.TestCase):
             pr['permissions'].update(QuantumExplorer='admin', xdustinface='admin', ZocoLini='write')
             result = evaluate(policy, pr, NOW, NOW)
             self.assertNotEqual(result['state'], 'configuration-error', name)
-    def test_github_directory_is_ktechmidas_everywhere_with_shumkov_as_backup(self):
+    def test_github_directory_is_ktechmidas_with_shumkov_as_backup(self):
         # CI, release workflows and the PR Hygiene caller itself live under
-        # .github/, in every repository, so one person owns them all. A second
-        # person can approve, so a change to CI never waits on one account.
+        # .github/, in every repository, so one person owns them nearly all. A
+        # second person can approve, so a change to CI never waits on one account.
         # Tenderdash's maintainer co-owns it there: its routine Go and
         # dependency bumps touch workflows, and they waited on one account.
         # So does Dash Evo Tool's: its workflows (Flatpak, release, the Rust
         # toolchain they install) change together with the app's own code.
+        # rust-dashcore's maintainer owns its CI outright, with its crate
+        # reviewer beside shumkov.
         co_owners = {'tenderdash': ['lklimek'], 'dash-evo-tool': ['lklimek']}
+        own = {'rust-dashcore': (['xdustinface'], ['shumkov', 'ZocoLini'])}
         for name, policy in self.policies.items():
             with self.subTest(repository=name):
                 areas = [area for area in policy['areas'] if area['id'] == 'github']
                 self.assertEqual(len(areas), 1)
+                repository = name.split('/')[-1]
+                owners, reviewers = own.get(repository, (['ktechmidas'] + co_owners.get(repository, []), ['shumkov']))
                 self.assertEqual((areas[0]['paths'], areas[0]['owners'], areas[0]['reviewers']),
-                                 (['.github/'], ['ktechmidas'] + co_owners.get(name.split('/')[-1], []), ['shumkov']))
+                                 (['.github/'], owners, reviewers))
                 _, pr = fixture()
                 pr.update(base=policy['target_branches'][0], author='someone',
                           files=[{'filename': '.github/workflows/ci.yml'}, {'filename': 'README.md'}], comments=[])
@@ -170,7 +175,7 @@ class RepositoryConfigurationTests(unittest.TestCase):
 
     def test_fallbacks_name_each_repository_owner_not_platform_leads(self):
         expected = {'platform': (['QuantumExplorer', 'shumkov'], []),
-                    'rust-dashcore': (['QuantumExplorer', 'xdustinface'], ['ZocoLini']),
+                    'rust-dashcore': (['xdustinface'], ['ZocoLini']),
                     'tenderdash': (['lklimek'], ['shumkov']),
                     'grovedb': (['QuantumExplorer'], []),
                     'dash-evo-tool': (['lklimek'], [])}
