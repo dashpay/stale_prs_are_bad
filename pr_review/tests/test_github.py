@@ -677,10 +677,16 @@ class GitHubTests(unittest.TestCase):
                 {"user": "colleague", "at": "2026-09-01T06:00:00Z", "head": new, "ticked": True},
                 {"user": "author", "at": "2026-09-01T09:00:00Z", "head": new, "ticked": False}])
 
-    def test_a_click_on_a_box_that_names_no_full_head_says_nothing(self):
+    def test_a_click_outside_the_checklist_or_on_a_box_that_names_no_full_head_says_nothing(self):
         unnamed = self.described("a" * 40, True).replace(CHECKLIST_HEAD.format("a" * 40) + "\n", "")
         history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, False)),
                    ("author", "2026-09-01T02:00:00Z", unnamed)]
+        with patch.object(self.api, "request", return_value=self.edits(history)):
+            self.assertEqual(self.api.self_review_clicks(1), [])
+        # A copy of the ticked checklist line in the author's own text, clicked there.
+        copy = "- [{}] Self-review — tick this box or post `/self-reviewed`"
+        history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, True, why=copy.format(" "))),
+                   ("author", "2026-09-01T02:00:00Z", self.described("a" * 40, True, why=copy.format("x")))]
         with patch.object(self.api, "request", return_value=self.edits(history)):
             self.assertEqual(self.api.self_review_clicks(1), [])
 

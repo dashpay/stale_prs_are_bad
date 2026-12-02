@@ -210,14 +210,19 @@ def self_review_click(before, after):
     also restores whatever box it held then, and is nobody's click.
     """
     old, new = before.replace("\r\n", "\n").split("\n"), after.replace("\r\n", "\n").split("\n")
-    changed = [(was, now) for was, now in zip(old, new) if was != now]
+    changed = [index for index, (was, now) in enumerate(zip(old, new)) if was != now]
     if len(old) != len(new) or len(changed) != 1:
         return None
-    was, now = (SELF_REVIEW_BOX.fullmatch(line) for line in changed[0])
+    index = changed[0]
+    was, now = SELF_REVIEW_BOX.fullmatch(old[index]), SELF_REVIEW_BOX.fullmatch(new[index])
     if not was or not now or was[2] != now[2] or (was[1] == " ") == (now[1] == " "):
         return None
-    block = current_checklist("\n".join(new))
-    named = CHECKLIST_HEAD_PATTERN.search(block) if block is not None and changed[0][1] in block.split("\n") else None
+    # The same line in the author's own text is not the checklist's box.
+    text, block, _ = _split_checklist("\n".join(new))
+    first = text.count("\n")
+    if block is None or not first <= index <= first + block.count("\n"):
+        return None
+    named = CHECKLIST_HEAD_PATTERN.search(block)
     return (named[1], now[1] != " ") if named else None
 
 
