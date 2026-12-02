@@ -84,10 +84,11 @@ class RepositoryConfigurationTests(unittest.TestCase):
             pr['permissions'].update(QuantumExplorer='admin', xdustinface='admin', ZocoLini='write')
             result = evaluate(policy, pr, NOW, NOW)
             self.assertNotEqual(result['state'], 'configuration-error', name)
-    def test_github_directory_is_ktechmidas_with_shumkov_as_backup(self):
+    def test_github_directory_is_its_own_area_with_shumkov_reviewing(self):
         # CI, release workflows and the PR Hygiene caller itself live under
-        # .github/, in every repository, so one person owns them nearly all. A
-        # second person can approve, so a change to CI never waits on one account.
+        # .github/, in every repository, so ktechmidas owns them in all but
+        # rust-dashcore. A second person can approve, so a change to CI never
+        # waits on one account.
         # Tenderdash's maintainer co-owns it there: its routine Go and
         # dependency bumps touch workflows, and they waited on one account.
         # So does Dash Evo Tool's: its workflows (Flatpak, release, the Rust
