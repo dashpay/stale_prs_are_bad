@@ -756,8 +756,14 @@ class GitHub:
             return []
         clicks = []
         for before, edit in zip(revisions, revisions[1:]):
-            if (edit["user"] is None or before["body"] is None or edit["body"] is None or is_engine(edit["user"])
+            if (edit["user"] is None or is_engine(edit["user"])
                     or edit["user"].lower() in BOT_LOGINS or edit["user"].lower().endswith("[bot]")):
+                continue
+            if edit["body"] is None:
+                # A deleted revision may have been its editor's untick, so no earlier click of theirs stands.
+                clicks = [click for click in clicks if click["user"].lower() != edit["user"].lower()]
+                continue
+            if before["body"] is None:
                 continue
             click = self_review_click(before["body"], edit["body"])
             if click:
