@@ -1154,6 +1154,26 @@ class PolicyTests(unittest.TestCase):
         pr['files'] = [{'filename':'packages/drive/a.rs', 'previous_filename':'root.rs'}]
         self.assertEqual(evaluate(p,pr,NOW,NOW)['reviewers'], ['fallback'])
 
+    def test_a_bot_that_reviewed_an_earlier_commit_says_so(self):
+        """platform#6406: GitHub still shows thepastaclaw's approval of an older
+        commit, so a bare "not yet" read as if the engine had missed it."""
+        p, pr = fixture()
+        p['required_bots'] = ['thepastaclaw']
+        older = 'c' * 40
+        pr['reviews'] = [dict(id=1, user='thepastaclaw', state='APPROVED', commit_id=older,
+                              submitted_at='2026-09-11T10:00:00Z',
+                              body=f'<!-- thepastaclaw-review-phase v1 phase=final sha={older} -->')]
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertEqual(result['state'], 'waiting-bots')
+        self.assertIn('thepastaclaw reviewed an earlier commit, not yet this one', next(i for i in result['checklist'] if i['item'] == 'bots')['lines'])
+
+    def test_a_bot_that_never_reviewed_is_simply_not_yet(self):
+        p, pr = fixture()
+        p['required_bots'] = ['thepastaclaw']
+        pr['reviews'] = []
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertIn('thepastaclaw not yet', next(i for i in result['checklist'] if i['item'] == 'bots')['lines'])
+
     def test_repository_without_coderabbit_waits_only_for_the_bots_it_runs(self):
         p, pr = fixture()
         pr['reviews'] = [r for r in pr['reviews'] if r['user'] != 'coderabbitai[bot]']

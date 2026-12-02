@@ -941,6 +941,11 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         for thread in bot_threads:
             who = thread['author'].lower().removesuffix('[bot]')
             threads_by[who] = threads_by.get(who, 0) + 1
+        # A bot that reviewed an earlier commit is behind, not silent. GitHub
+        # keeps showing that review beside the pull request, so a bare "not
+        # yet" read as though this controller had overlooked it.
+        earlier = {r['user'].lower().removesuffix('[bot]') for r in pr['reviews']
+                   if r['user'].lower() in BOTS and (r['commit_id'] or '').lower() not in heads}
         bot_lines = []
         for bot in sorted(set(required) | set(objecting) | set(threads_by)):
             parts = []
@@ -951,7 +956,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             elif receipts.get(bot):
                 parts.append('✓')
             elif bot not in objecting and bot not in threads_by:
-                parts.append('not yet')
+                parts.append('reviewed an earlier commit, not yet this one' if bot in earlier else 'not yet')
             if bot in objecting:
                 parts.append('requested changes — dismiss the review or push a fix')
             if bot in threads_by:
