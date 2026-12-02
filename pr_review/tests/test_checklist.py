@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from pr_review import main
 from pr_review.github import GitHub, current_checklist
-from pr_review.policy import CHECKLIST_END, CHECKLIST_START, MOVE_MARKER, evaluate
+from pr_review.policy import CHECKLIST_END, CHECKLIST_START, MOVE_MARKER, SELF_REVIEW_BOX, evaluate
 from pr_review.tests.test_policy import HEAD, NOW, fixture, platform_policy
 
 LATER = '2026-09-11T14:00:00Z'
@@ -381,7 +381,11 @@ class ChecklistTests(unittest.TestCase):
         items = {i['item']: i for i in result['checklist']}
         self.assertTrue(items['self_review']['bot_author'])
         self.assertTrue(items['self_review']['on_their_behalf'])
-        self.assertNotIn('has to be the author', main.checklist_block(result))
+        block = main.checklist_block(result)
+        self.assertNotIn('has to be the author', block)
+        # Nothing is asked of it, so there is no box for a reviewer to click and attest with.
+        self.assertIn('\n- Self-review — not asked of a bot author\n', block)
+        self.assertFalse(any(SELF_REVIEW_BOX.fullmatch(line) for line in block.splitlines()))
 
     def test_the_self_review_line_never_says_post_it_while_checked(self):
         policy, pr = bartek()

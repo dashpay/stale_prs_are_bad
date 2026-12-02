@@ -462,7 +462,9 @@ def checklist_block(result):
     lines.append(line)
     attest = items['self_review']
     if attest['bot_author']:
-        lines.append(f"- {box(attest['done'])} Self-review — not asked of a bot author")
+        # A plain bullet: ticking a box here would attest, and cost whoever
+        # ticked it their approval.
+        lines.append('- Self-review — not asked of a bot author')
     elif attest['address']:
         lines.append(f"- {box(attest['done'])} Self-review — address {'; '.join(attest['address'])}, "
                      "then tick this box or post `/self-reviewed`")
