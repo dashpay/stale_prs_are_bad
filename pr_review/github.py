@@ -731,9 +731,13 @@ class GitHub:
         who clicked. An edit is a click only when it flips that box and changes
         nothing else. This controller's own rewrites and other bots' edits are
         never anybody's click.
+
+        A history that cannot be read in full counts as no clicks. A click
+        only adds an attestation or removes an approver, so without them the
+        verdict is the one a description without the box would get.
         """
-        nodes = self._description_edits(number)
         try:
+            nodes = self._description_edits(number)
             # GitHub lists the newest first. Reversed before sorting, so two
             # edits in the same second keep the order GitHub made them in.
             revisions = sorted(({"at": _text(node["editedAt"], "description edit time"),
@@ -741,8 +745,10 @@ class GitHub:
                                  # A revision an admin deleted from the history has no text.
                                  "body": node["diff"] if isinstance(node["diff"], str) else None}
                                 for node in reversed(nodes)), key=lambda revision: revision["at"])
-        except (KeyError, TypeError) as error:
-            raise GitHubError("Incomplete description edit") from error
+        except (GitHubError, KeyError, TypeError) as error:
+            print(f"PR #{number}: description history unreadable ({error!r}); no Self-review clicks counted",
+                  file=sys.stderr)
+            return []
         clicks = []
         for before, edit in zip(revisions, revisions[1:]):
             if (edit["user"] is None or before["body"] is None or edit["body"] is None or is_engine(edit["user"])
