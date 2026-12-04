@@ -9,10 +9,6 @@
   "required_bots": [
     "manki-review"
   ],
-  "bot_timeouts": {
-    "nudge_after_hours": 6,
-    "waive_after_hours": 16
-  },
   "fallback": {
     "owners": [
       "QuantumExplorer",
