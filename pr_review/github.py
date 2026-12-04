@@ -28,7 +28,7 @@ DIFF_MARKER = "<!-- pr-hygiene-diff-v1"
 DIFF_PATTERN = re.compile(r"<!-- pr-hygiene-diff-v1 (\{[^\r\n]*\}) -->")
 # The most areas a diff record keeps.
 AREAS_KEPT = 32
-BOT_LOGINS = {"coderabbitai[bot]", "coderabbitai", "thepastaclaw"} | ENGINE_LOGINS
+BOT_LOGINS = {"coderabbitai[bot]", "coderabbitai", "thepastaclaw", "manki-review"} | ENGINE_LOGINS
 # The editor of a comment read from the REST listing, which names none. Not
 # None, which says nobody edited it, and nothing a login can spell, so no
 # account is ever taken for it.
@@ -74,6 +74,9 @@ CALLER_WORKFLOW = "/pr-review-policy.yml"
 # a build again, so the gate never loosens by surprise.
 REVIEW_CHECKS = {"PastaClaw review", "Manki"}
 REVIEW_STATUSES = {"CodeRabbit"}
+# The app that files the `Manki` check. A check of that name from anything else
+# says nothing about Manki's review.
+MANKI_APP = "manki-review"
 
 
 def _ours(node):
@@ -134,6 +137,39 @@ def build_verdict(nodes):
     if any(state not in BUILD_PASSED for state in states):
         return "running"
     return "green"
+
+
+def manki_check(nodes):
+    """Manki's newest `Manki` check on a head, as its conclusion, title and completion time, or None.
+
+    A cancelled check says nothing: Manki's service cancels its queue check once
+    the review run reports in a check of its own. A check still running has no
+    conclusion yet.
+    """
+    runs = [node for node in nodes if node.get("__typename") == "CheckRun" and node.get("name") == "Manki"
+            and ((node.get("checkSuite") or {}).get("app") or {}).get("slug") == MANKI_APP
+            and node.get("conclusion") not in BUILD_NO_VERDICT]
+    if not runs:
+        return None
+    newest = max(runs, key=lambda node: node.get("databaseId") or 0)
+    return {"conclusion": newest.get("conclusion"), "title": newest.get("title") or "",
+            "at": newest.get("completedAt")}
+
+
+def _only_apps_unread(errors):
+    """Whether a check query's errors, if any, only left check suites' apps unread.
+
+    An unread app only hides which check is Manki's, so Manki reads as not
+    reported and the pull request waits for it. Failing the whole read instead
+    would stop every pull request in the run from being evaluated.
+    """
+    if not errors:
+        return True
+    unread = all(isinstance(e, dict) and (e.get("path") or [])[-1:] == ["app"] for e in errors)
+    if unread:
+        print(f"Check suites' apps unreadable, Manki's check is not read: {errors[0].get('message')}",
+              file=sys.stderr)
+    return unread
 
 
 def _capability(granted):
@@ -439,6 +475,7 @@ class GitHub:
         self._permissions = {}
         self._statuses = {}
         self._builds = {}
+        self._manki_checks = {}
         self._listed = False
 
     def _run(self, arguments, payload=None, attempt=1):
@@ -788,8 +825,8 @@ class GitHub:
             totalCount pageInfo { hasNextPage endCursor }
             nodes {
               __typename
-              ... on CheckRun { name conclusion status startedAt detailsUrl
-                checkSuite { workflowRun { workflow { resourcePath } } } }
+              ... on CheckRun { databaseId name conclusion status title startedAt completedAt detailsUrl
+                checkSuite { app { slug } workflowRun { workflow { resourcePath } } } }
               ... on StatusContext { context state createdAt }
             } } } } } } } } }"""
 
@@ -803,7 +840,7 @@ class GitHub:
         if head in self._builds:
             return self._builds[head]
         owner, repo = self.repo.split("/")
-        nodes, cursor, seen = [], None, set()
+        nodes, cursor, seen, apps_unread = [], None, set(), False
         while True:
             response = self.request("POST", "graphql", {
                 "query": self.BUILD_QUERY,
@@ -811,8 +848,9 @@ class GitHub:
             # A partial answer nulls the field it could not resolve and says so.
             # Reading that as "no checks" would turn a rate-limited read into a
             # green light for every pull request in the run.
-            if not isinstance(response, dict) or response.get("errors"):
+            if not isinstance(response, dict) or not _only_apps_unread(response.get("errors")):
                 raise GitHubError("Build state query failed")
+            apps_unread = apps_unread or bool(response.get("errors"))
             try:
                 commits = response["data"]["repository"]["pullRequest"]["commits"]["nodes"]
             except (KeyError, TypeError) as error:
@@ -831,6 +869,7 @@ class GitHub:
                 # is not what the rule is for.
                 verdict = "green"
                 self._builds[head] = verdict
+                self._manki_checks[head] = None
                 return verdict
             connection = rollup["contexts"]
             page, info = connection["nodes"], connection["pageInfo"]
@@ -846,6 +885,8 @@ class GitHub:
             seen.add(cursor)
         verdict = build_verdict(nodes)
         self._builds[head] = verdict
+        # One unread app could be a newer Manki check than any it can tell apart.
+        self._manki_checks[head] = None if apps_unread else manki_check(nodes)
         return verdict
 
     def snapshot(self, number, policy, history=None):
@@ -953,6 +994,7 @@ class GitHub:
             if limited is not None:
                 result["coderabbit_rate_limited_at"] = limited
             result["build"] = self.build_state(number, result["head"])
+            result["manki_check"] = self._manki_checks.get(result["head"])
             result["ready_published"] = self.ready_published(result["head"])
             result["requested_reviewers"] = [_login(user) for user in raw["requested_reviewers"]]
             result["labels"] = [_text(label["name"], "label name") for label in raw["labels"]]
@@ -1060,6 +1102,7 @@ class GitHub:
         self._permissions.clear()
         self._statuses.clear()
         self._builds.clear()
+        self._manki_checks.clear()
         self._listed = False
 
     def _head_statuses(self, head):

@@ -59,6 +59,15 @@ class EventTests(unittest.TestCase):
 
     def test_review_events_reconcile_their_own_pull_request(self):
         self.assertEqual(selections('pull_request_review',{'pull_request':{'number':12}}),[['--pr','12']])
+        def check_run(name='Manki', slug='manki-review', numbers=(12, 13)):
+            return {'check_run': {'name': name, 'app': {'slug': slug},
+                                  'pull_requests': [{'number': n} for n in numbers]}}
+        self.assertEqual(selections('check_run', check_run()), [['--pr', '12'], ['--pr', '13']])
+        # A fork's head lists no pull requests: the sweep finds it.
+        self.assertEqual(selections('check_run', check_run(numbers=())), [])
+        # Only Manki's own check is a verdict this controller reads.
+        self.assertEqual(selections('check_run', check_run(name='Tests')), [])
+        self.assertEqual(selections('check_run', check_run(slug='someone-else')), [])
         with self.assertRaises(ValueError):
             selections('workflow_run',{'workflow_run':{'pull_requests':[{'number':12}]}})
 

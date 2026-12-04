@@ -10,10 +10,18 @@ from pathlib import Path
 
 STATE_MARKER = 'platform-pr-review-state-v1'
 NUDGE_MARKER = '<!-- pr-hygiene-nudge v1'
-BOTS = {'thepastaclaw', 'coderabbitai', 'coderabbitai[bot]', 'claudbot[bot]'}
+BOTS = {'thepastaclaw', 'coderabbitai', 'coderabbitai[bot]', 'claudbot[bot]', 'manki-review', 'manki-review[bot]'}
+MANKI = frozenset({'manki-review', 'manki-review[bot]'})
 # Which bots a repository actually runs is a property of that repository, not of
 # the review rules: requiring a producer that never reports would never resolve.
-REVIEW_BOTS = ('thepastaclaw', 'coderabbitai')
+REVIEW_BOTS = ('thepastaclaw', 'coderabbitai', 'manki-review')
+# What a policy that names no `required_bots` waits for. Manki is not in it: a
+# repository asks for Manki by name, since most do not run it.
+DEFAULT_REQUIRED_BOTS = ('thepastaclaw', 'coderabbitai')
+# Bots the window never asks or drops. Manki's webhook service ignores this
+# engine's comments, and the author can start it with `/manki review`, so
+# only `/skip-bots` proceeds without it.
+NO_WINDOW = frozenset({'manki-review'})
 # The accounts this engine writes as. Its records, statuses, nudges and diff
 # prints are its memory, recognised only by who wrote them. Another engine
 # continuing the same pull requests under its own identity — the PR Hygiene
@@ -93,7 +101,7 @@ def validate_policy(policy, root: Path | None = None):
         _fields(timeouts, {'nudge_after_hours', 'waive_after_hours'}, {'nudge_after_hours', 'waive_after_hours'})
         if any(type(timeouts[key]) is not int or not 1 <= timeouts[key] <= 168 for key in timeouts):
             raise ValueError('bot_timeouts must be whole hours between 1 and 168')
-    bots = policy.get('required_bots', list(REVIEW_BOTS))
+    bots = policy.get('required_bots', list(DEFAULT_REQUIRED_BOTS))
     if (not isinstance(bots, list) or len(set(bots)) != len(bots)
             or any(bot not in REVIEW_BOTS for bot in bots)):
         raise ValueError('required_bots must be a subset of ' + ', '.join(REVIEW_BOTS))
@@ -304,6 +312,28 @@ def fingerprint(pr):
     return hashlib.sha256(json.dumps(relevant, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+# How a Manki check that is no approval clears, by its conclusion. A neutral
+# check holds an approval for a person, and Manki never clears it once one
+# approves, so `/skip-bots` is that person's decision.
+MANKI_NEXT = {'NEUTRAL': 'if it waits for a person, post `/skip-bots`',
+              'ACTION_REQUIRED': 'post `/manki review` to resume it'}
+MANKI_FIX = 'fix or answer its threads, or post `/manki review`'
+
+
+def manki_report(check):
+    """When Manki's check on the head finished, and its title if it holds the pull request.
+
+    Returns `(None, None)` while it has not finished, so the window still
+    applies. Anything but an approval holds the pull request for the author.
+    Only the conclusion is read: the title is Manki's wording, shown as is.
+    """
+    if not check or not check.get('conclusion') or not check.get('at'):
+        return None, None
+    if check['conclusion'].upper() == 'SUCCESS':
+        return check['at'], None
+    return check['at'], check.get('title') or check['conclusion'].lower()
+
+
 def _latest_reviews(reviews):
     latest = {}
     for review in sorted(reviews, key=lambda x: (_time(x['submitted_at']), x['id'])):
@@ -449,7 +479,14 @@ def finding_severities(author, body):
 
 
 def finding_blocks(thread):
-    """Whether a bot's thread holds the pull request until it is resolved."""
+    """Whether a bot's thread holds the pull request until it is resolved.
+
+    Manki's never does. Its check on the head already counts every thread it
+    still holds, and it clears a thread by an accepted reply or a downgrade
+    that leaves the opening comment as it was.
+    """
+    if _producer(thread.get('author')) == 'manki-review':
+        return False
     table = FINDING_BLOCKS.get(_producer(thread.get('author')), {})
     labels = thread.get('severities')
     return not labels or any(table.get(label, True) for label in labels)
@@ -703,7 +740,7 @@ def bot_schedule(policy, pr, bot, nowISO, telemetry_state=None):
     """
     timeouts = policy.get('bot_timeouts')
     seen = pr.get('head_seen_at')
-    if not timeouts or not seen:
+    if not timeouts or not seen or bot in NO_WINDOW:
         return {'nudge': False, 'waived_at': None, 'waived_reason': None}
     waited = _hours(seen, nowISO)
     nudge_after, waive_after = timeouts['nudge_after_hours'], timeouts['waive_after_hours']
@@ -845,7 +882,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             if first is None:
                 first = (state, list(reasons))
 
-        required = set(policy.get('required_bots', REVIEW_BOTS))
+        required = set(policy.get('required_bots', DEFAULT_REQUIRED_BOTS))
         # A push that leaves this pull request's own diff untouched carries
         # the review of the commit before it: what the bots said still
         # describes the code, and so does the author's attestation. Anything
@@ -856,7 +893,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         result['reviewed_heads'] = reviewed
         result['reviewed_since'] = seen_first
         latest = _latest_reviews(pr['reviews'])
-        bot_blocks = [r for u,r in latest.items() if u in BOTS and r['state'].upper() == 'CHANGES_REQUESTED']
+        # Manki is answered by its check on the head, below.
+        bot_blocks = [r for u,r in latest.items() if u in BOTS - MANKI and r['state'].upper() == 'CHANGES_REQUESTED']
         # Only a thread holding a blocker is something the bot is owed an
         # answer on. Threads outlive the commit they were written on: a blocker
         # left from an earlier commit still holds the pull request, so it
@@ -889,18 +927,28 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # this one: that is the shape a nudge and a waiver exist for. An
         # objection raised against the current head is a report, and blocks.
         bot_blocks = [r for r in bot_blocks if (r.get('commit_id') or '').lower() in heads]
-        receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit}
+        # Manki is read from its own check on the head, not its reviews: it
+        # withdraws an approval by dismissing it, and holds an approval for
+        # reasons a comment review does not tell apart.
+        manki_at, manki_holds = manki_report(pr.get('manki_check'))
+        manki_conclusion = ((pr.get('manki_check') or {}).get('conclusion') or '').upper()
+        receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit,
+                    'manki-review': [manki_at] if manki_at else []}
+        waived, why, reasons = {}, {}, []
+        skip = skipped_by(pr['comments'], permissions, seen_first)
+        if manki_holds and skip and manki_conclusion == 'NEUTRAL':
+            waived['manki-review'] = skip['at']
+            result['skipped_by'] = skip['user']
+            manki_holds = None
         # A bot that objected to this head, or left a thread open, has
         # reported. It is not missing, so nothing waives it: the objection is
         # answered by dismissing the review or resolving the thread, in the
         # open, not by telling this controller to stop waiting.
-        heard = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS
-                 and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
-        heard |= {t['author'].lower().removesuffix('[bot]') for t in bot_threads}
+        objecting = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS - MANKI
+                     and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
+        heard = objecting | {t['author'].lower().removesuffix('[bot]') for t in bot_threads}
         missing = [bot for bot in sorted(required) if not receipts[bot] and bot not in heard]
-        waived, why, reasons = {}, {}, []
-        outstanding = bool(bot_blocks or bot_threads)
-        skip = skipped_by(pr['comments'], permissions, seen_first)
+        outstanding = bool(bot_blocks or bot_threads or manki_holds)
         for bot in missing:
             plan = bot_schedule(policy, dict(pr, head_seen_at=seen_first, reviewed_heads=reviewed),
                                 bot, nowISO, (telemetry_states or {}).get(bot))
@@ -925,7 +973,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 waived[bot] = plan['waived_at']
                 why[bot] = plan['waived_reason']
             else:
-                reasons.append(f'{bot} has not reported for the current head')
+                reasons.append(f'{bot} has not reported for the current head'
+                               + ('; post `/manki review` to start it' if bot in NO_WINDOW else ''))
         result['waived'] = sorted(waived)
         notes.extend((f"Proceeded without {bot}: skipped by @{skip['user']}" if skip
                       else f'Proceeded without {bot}: it reported a rate limit and did not return'
@@ -935,8 +984,6 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # Everything about each bot, not the first thing: a bot can have
         # reported and still hold the box open with an objection or a thread,
         # and a line that said only "✓" left the open box unexplained.
-        objecting = {u.removesuffix('[bot]') for u, r in latest.items() if u in BOTS
-                     and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
         threads_by = {}
         for thread in bot_threads:
             who = thread['author'].lower().removesuffix('[bot]')
@@ -947,7 +994,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         earlier = {r['user'].lower().removesuffix('[bot]') for r in pr['reviews']
                    if r['user'].lower() in BOTS and (r['commit_id'] or '').lower() not in heads}
         bot_lines = []
-        for bot in sorted(set(required) | set(objecting) | set(threads_by)):
+        for bot in sorted(set(required) | set(objecting) | set(threads_by) | ({'manki-review'} if manki_holds else set())):
             parts = []
             if bot in waived:
                 parts.append(f"skipped by {skip['user']}" if skip
@@ -959,6 +1006,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 parts.append('reviewed an earlier commit, not yet this one' if bot in earlier else 'not yet')
             if bot in objecting:
                 parts.append('requested changes — dismiss the review or push a fix')
+            if bot == 'manki-review' and manki_holds:
+                parts.append(f'did not approve ({manki_holds}) — see its Manki check')
             if bot in threads_by:
                 n = threads_by[bot]
                 parts.append(f"{n} thread{'s' if n > 1 else ''} unresolved — resolve {'them' if n > 1 else 'it'}")
@@ -973,6 +1022,9 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             findings.append(f'{who} requested changes on this head; dismiss the review or push a fix')
         for bot in sorted({th['author'].lower().removesuffix('[bot]') for th in bot_threads}):
             findings.append(f'{bot} left review threads unresolved; resolve them')
+        if manki_holds:
+            findings.append(f'manki-review did not approve this head ({manki_holds}); '
+                            f'{MANKI_NEXT.get(manki_conclusion, MANKI_FIX)}')
         if reasons:
             gate('waiting-bots', *(reasons + findings))
         elif findings:
@@ -982,7 +1034,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # the code takes it back. A bot reporting on the same code afterwards
         # does not: what it found is answered in its own threads, and a
         # blocker there holds the pull request on its own.
-        instants = pasta + rabbit + list(waived.values())
+        instants = pasta + rabbit + receipts['manki-review'] + list(waived.values())
         completed = max(instants, key=_time) if instants else pr['created_at']
         # When the bots last spoke, recorded whether or not they are done with
         # it. A finding arriving after the author was told their move is a new
