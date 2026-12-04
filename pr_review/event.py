@@ -5,6 +5,7 @@ import os
 import sys
 from pathlib import Path
 
+from .github import MANKI_APP
 from .main import run
 
 
@@ -49,6 +50,14 @@ def selections(kind, event):
         if 'pull_request' not in event['issue']:
             return []
         numbers = [event['issue']['number']]
+    elif kind == 'check_run':
+        # Manki's check is its verdict, and its review alone arrives before the
+        # check finishes. GitHub lists no pull requests for a fork's head, so
+        # those wait for the sweep.
+        check = event['check_run']
+        if check.get('name') != 'Manki' or (check.get('app') or {}).get('slug') != MANKI_APP:
+            return []
+        numbers = [pr['number'] for pr in check.get('pull_requests') or []]
     else:
         raise ValueError('Unsupported review event')
     if any(type(number) is not int or number <= 0 for number in numbers):
