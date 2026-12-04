@@ -266,6 +266,11 @@ class BuildVerdictTests(unittest.TestCase):
         with patch.object(api, "request", return_value=partial):
             with self.assertRaises(GitHubError):
                 api.build_state(1, "a" * 40)
+        # An unreadable app beside it does not excuse the rest.
+        partial["errors"].append({"type": "FORBIDDEN", "message": "no", "path": ["checkSuite", "app"]})
+        with patch.object(api, "request", return_value=partial):
+            with self.assertRaises(GitHubError):
+                api.build_state(1, "a" * 40)
 
     def test_the_answer_is_read_once_per_head(self):
         api = GitHub("dashpay/platform")
@@ -579,6 +584,17 @@ class GitHubTests(unittest.TestCase):
                 with request, pages:
                     self.assertEqual(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"],
                                      expected)
+        # A token that cannot read the apps leaves Manki unreported, and the
+        # rest of the pull request is still evaluated.
+        unread = dict(manki("SUCCESS", 3, "Approved"), checkSuite={"app": None, "workflowRun": None})
+        answer = dict(self.checks(nodes=[unread]), errors=[
+            {"type": "FORBIDDEN", "message": "Resource not accessible by integration",
+             "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup",
+                      "contexts", "nodes", 0, "checkSuite", "app"]}])
+        self.api.forget_cached_access()
+        request, pages = self.snapshot_fixture(checks=answer)
+        with request, pages, patch("sys.stderr"):
+            self.assertIsNone(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"])
 
     def test_status_limit_enters_snapshot_and_disappears_after_refresh(self):
         head = self.pr()['head']['sha']

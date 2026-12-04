@@ -156,6 +156,22 @@ def manki_check(nodes):
             "at": newest.get("completedAt")}
 
 
+def _only_apps_unread(errors):
+    """Whether a check query's errors, if any, only left check suites' apps unread.
+
+    An unread app only hides which check is Manki's, so Manki reads as not
+    reported and the pull request waits for it. Failing the whole read instead
+    would stop every pull request in the run from being evaluated.
+    """
+    if not errors:
+        return True
+    unread = all(isinstance(e, dict) and (e.get("path") or [])[-1:] == ["app"] for e in errors)
+    if unread:
+        print(f"Check suites' apps unreadable, Manki's check is not read: {errors[0].get('message')}",
+              file=sys.stderr)
+    return unread
+
+
 def _capability(granted):
     """A collaborator's level from the capability flags, highest first.
 
@@ -832,7 +848,7 @@ class GitHub:
             # A partial answer nulls the field it could not resolve and says so.
             # Reading that as "no checks" would turn a rate-limited read into a
             # green light for every pull request in the run.
-            if not isinstance(response, dict) or response.get("errors"):
+            if not isinstance(response, dict) or not _only_apps_unread(response.get("errors")):
                 raise GitHubError("Build state query failed")
             try:
                 commits = response["data"]["repository"]["pullRequest"]["commits"]["nodes"]
