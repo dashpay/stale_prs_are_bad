@@ -312,6 +312,14 @@ def fingerprint(pr):
     return hashlib.sha256(json.dumps(relevant, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+# How a Manki check that is no approval clears, by its conclusion. A neutral
+# check holds an approval for a person, and Manki never clears it once one
+# approves, so `/skip-bots` is that person's decision.
+MANKI_NEXT = {'NEUTRAL': 'if it waits for a person, post `/skip-bots`',
+              'ACTION_REQUIRED': 'post `/manki review` to resume it'}
+MANKI_FIX = 'fix or answer its threads, or post `/manki review`'
+
+
 def manki_report(check):
     """When Manki's check on the head finished, and its title if it holds the pull request.
 
@@ -923,8 +931,15 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # withdraws an approval by dismissing it, and holds an approval for
         # reasons a comment review does not tell apart.
         manki_at, manki_holds = manki_report(pr.get('manki_check'))
+        manki_conclusion = ((pr.get('manki_check') or {}).get('conclusion') or '').upper()
         receipts = {'thepastaclaw': pasta, 'coderabbitai': rabbit,
                     'manki-review': [manki_at] if manki_at else []}
+        waived, why, reasons = {}, {}, []
+        skip = skipped_by(pr['comments'], permissions, seen_first)
+        if manki_holds and skip and manki_conclusion == 'NEUTRAL':
+            waived['manki-review'] = skip['at']
+            result['skipped_by'] = skip['user']
+            manki_holds = None
         # A bot that objected to this head, or left a thread open, has
         # reported. It is not missing, so nothing waives it: the objection is
         # answered by dismissing the review or resolving the thread, in the
@@ -933,9 +948,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                      and (r.get('commit_id') or '').lower() in heads and r['state'].upper() == 'CHANGES_REQUESTED'}
         heard = objecting | {t['author'].lower().removesuffix('[bot]') for t in bot_threads}
         missing = [bot for bot in sorted(required) if not receipts[bot] and bot not in heard]
-        waived, why, reasons = {}, {}, []
         outstanding = bool(bot_blocks or bot_threads or manki_holds)
-        skip = skipped_by(pr['comments'], permissions, seen_first)
         for bot in missing:
             plan = bot_schedule(policy, dict(pr, head_seen_at=seen_first, reviewed_heads=reviewed),
                                 bot, nowISO, (telemetry_states or {}).get(bot))
@@ -1010,7 +1023,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         for bot in sorted({th['author'].lower().removesuffix('[bot]') for th in bot_threads}):
             findings.append(f'{bot} left review threads unresolved; resolve them')
         if manki_holds:
-            findings.append(f'manki-review did not approve this head ({manki_holds}); see its Manki check')
+            findings.append(f'manki-review did not approve this head ({manki_holds}); '
+                            f'{MANKI_NEXT.get(manki_conclusion, MANKI_FIX)}')
         if reasons:
             gate('waiting-bots', *(reasons + findings))
         elif findings:

@@ -69,18 +69,21 @@ class PolicyTests(unittest.TestCase):
         def manki(conclusion, title=''):
             return dict(conclusion=conclusion, title=title, at=at if conclusion else None)
         waiting = 'manki-review has not reported for the current head; post `/manki review` to start it'
-        held = 'manki-review did not approve this head ({}); see its Manki check'
+        held = 'manki-review did not approve this head ({}); {}'
+        fix = 'fix or answer its threads, or post `/manki review`'
         for check, expected, blocker in [
                 (None, 'waiting-bots', waiting),
                 (manki(None), 'waiting-bots', waiting),
                 (manki('SUCCESS', 'Approved'), 'ready-to-merge', None),
-                # Anything but an approval holds, whatever Manki calls it.
-                (manki('FAILURE', 'Changes requested'), 'waiting-author', held.format('Changes requested')),
-                (manki('NEUTRAL', 'Any held approval'), 'waiting-author', held.format('Any held approval')),
+                # Anything but an approval holds, whatever Manki calls it, and
+                # says how that conclusion clears.
+                (manki('FAILURE', 'Changes requested'), 'waiting-author', held.format('Changes requested', fix)),
+                (manki('NEUTRAL', 'Any held approval'), 'waiting-author',
+                 held.format('Any held approval', 'if it waits for a person, post `/skip-bots`')),
                 (manki('ACTION_REQUIRED', 'Automatic review paused'), 'waiting-author',
-                 held.format('Automatic review paused')),
-                (manki('SKIPPED', 'Review skipped'), 'waiting-author', held.format('Review skipped')),
-                (manki('TIMED_OUT'), 'waiting-author', held.format('timed_out'))]:
+                 held.format('Automatic review paused', 'post `/manki review` to resume it')),
+                (manki('SKIPPED', 'Review skipped'), 'waiting-author', held.format('Review skipped', fix)),
+                (manki('TIMED_OUT'), 'waiting-author', held.format('timed_out', fix))]:
             with self.subTest(check=check):
                 p, pr = fixture()
                 p['required_bots'] = ['manki-review']
@@ -107,11 +110,11 @@ class PolicyTests(unittest.TestCase):
         p, pr = fixture()
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
 
-    def test_a_manki_hold_is_never_waived_and_a_silent_manki_only_by_skip_bots(self):
+    def test_only_skip_bots_drops_a_silent_manki_or_a_hold_for_a_person(self):
         # Manki withdraws an approval by dismissing it, after dismissing its own
         # changes request when it approved, so its reviews show no verdict at
         # all. A pause posts no review on the new head either. Its check says
-        # both, and only a silent Manki is dropped, by `/skip-bots` alone.
+        # both, and neither the window nor `/skip-bots` drops them.
         dismissed = [dict(id=id, user='manki-review[bot]', state='DISMISSED', commit_id=HEAD,
                           submitted_at='2026-09-11T10:30:00Z', body='') for id in (8, 9)]
         for title, conclusion in [('Changes requested', 'FAILURE'), ('Automatic review paused', 'ACTION_REQUIRED')]:
@@ -133,6 +136,20 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((result['state'], result['waived'], result['nudge']), ('waiting-bots', [], []))
         pr['comments'].append(dict(id=4, user='owner', body='/skip-bots', created_at=NOW, updated_at=NOW))
         self.assertEqual(evaluate(p, pr, NOW, NOW)['waived'], ['manki-review'])
+        # A neutral check holds the approval for a person, such as for files no
+        # model read, and Manki leaves it neutral after one approves. Only
+        # `/skip-bots` lets the owner's approval through.
+        p, pr = fixture()
+        p['required_bots'] = ['manki-review']
+        pr['head_seen_at'] = '2026-09-10T00:00:00Z'
+        pr['manki_check'] = dict(conclusion='NEUTRAL', title='Approval held: some changed files were not read',
+                                 at='2026-09-11T10:40:00Z')
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'waiting-author')
+        pr['comments'].append(dict(id=4, user='owner', body='/skip-bots', created_at=NOW, updated_at=NOW))
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertEqual((result['state'], result['waived'], result['skipped_by']),
+                         ('ready-to-merge', ['manki-review'], 'owner'))
+        self.assertIn('Proceeded without manki-review: skipped by @owner', result['blockers'])
 
     def test_claudbot_findings_are_bot_blockers_regardless_of_permission(self):
         for login in ('claudbot[bot]', 'CLAUDBOT[BOT]'):
