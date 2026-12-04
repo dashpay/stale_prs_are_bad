@@ -585,12 +585,13 @@ class GitHubTests(unittest.TestCase):
                     self.assertEqual(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"],
                                      expected)
         # A token that cannot read the apps leaves Manki unreported, and the
-        # rest of the pull request is still evaluated.
-        unread = dict(manki("SUCCESS", 3, "Approved"), checkSuite={"app": None, "workflowRun": None})
-        answer = dict(self.checks(nodes=[unread]), errors=[
+        # rest of the pull request is still evaluated. An older approval it can
+        # read does not stand in for a newer check it cannot.
+        unread = dict(manki("NEUTRAL", 3, "Approval held"), checkSuite={"app": None, "workflowRun": None})
+        answer = dict(self.checks(nodes=[manki("SUCCESS", 2, "Approved"), unread]), errors=[
             {"type": "FORBIDDEN", "message": "Resource not accessible by integration",
              "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup",
-                      "contexts", "nodes", 0, "checkSuite", "app"]}])
+                      "contexts", "nodes", 1, "checkSuite", "app"]}])
         self.api.forget_cached_access()
         request, pages = self.snapshot_fixture(checks=answer)
         with request, pages, patch("sys.stderr"):

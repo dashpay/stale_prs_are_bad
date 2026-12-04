@@ -840,7 +840,7 @@ class GitHub:
         if head in self._builds:
             return self._builds[head]
         owner, repo = self.repo.split("/")
-        nodes, cursor, seen = [], None, set()
+        nodes, cursor, seen, apps_unread = [], None, set(), False
         while True:
             response = self.request("POST", "graphql", {
                 "query": self.BUILD_QUERY,
@@ -850,6 +850,7 @@ class GitHub:
             # green light for every pull request in the run.
             if not isinstance(response, dict) or not _only_apps_unread(response.get("errors")):
                 raise GitHubError("Build state query failed")
+            apps_unread = apps_unread or bool(response.get("errors"))
             try:
                 commits = response["data"]["repository"]["pullRequest"]["commits"]["nodes"]
             except (KeyError, TypeError) as error:
@@ -884,7 +885,8 @@ class GitHub:
             seen.add(cursor)
         verdict = build_verdict(nodes)
         self._builds[head] = verdict
-        self._manki_checks[head] = manki_check(nodes)
+        # One unread app could be a newer Manki check than any it can tell apart.
+        self._manki_checks[head] = None if apps_unread else manki_check(nodes)
         return verdict
 
     def snapshot(self, number, policy, history=None):
