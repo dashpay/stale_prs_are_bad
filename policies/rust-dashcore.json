@@ -2,6 +2,7 @@
   "version": 1,
   "repository": "dashpay/rust-dashcore",
   "max_active_prs": 5,
+  "owner_exemption": false,
   "target_branches": [
     "dev"
   ],
