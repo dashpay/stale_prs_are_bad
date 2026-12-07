@@ -1000,6 +1000,8 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 objectors[user] = max(objectors.get(user, voice['created_at']), voice['created_at'], key=_time)
         if first is None:
             result['objections'] = objection_lines
+        result['objections_predate_diff'] = bool(objectors) and (
+            seen is None or all(_time(at) < _time(seen) for at in objectors.values()))
         author = pr['author'].lower()
         owner_exemption = policy.get('owner_exemption', True)
         needed, stranded = set(), []
