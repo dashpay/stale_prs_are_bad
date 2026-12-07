@@ -7,7 +7,7 @@ import subprocess
 import time
 
 from .policy import (CHECKLIST_END, CHECKLIST_HEAD_PATTERN, CHECKLIST_START, ENGINE_LOGINS, LABEL_FOR_STATE,
-                     RETIRED_LABELS, SELF_REVIEW_TICKED, STATE_LABELS, finding_severities, is_engine)
+                     RETIRED_LABELS, SELF_REVIEW_BOX, STATE_LABELS, finding_severities, is_engine)
 import sys
 from datetime import datetime
 from urllib.parse import quote
@@ -202,13 +202,28 @@ def current_checklist(body):
     return _split_checklist(body or "")[1]
 
 
-def ticked_head(body):
-    """The head a description's checklist names when its self-review box is ticked, else None."""
-    block = current_checklist(body)
-    if block is None or not SELF_REVIEW_TICKED.search(block):
+def self_review_click(before, after):
+    """The head and new state of the self-review box when `after` only flips it in `before`, else None.
+
+    Only a click on the rendered box changes that one character and nothing
+    else. A save of the whole description from an edit box opened earlier
+    also restores whatever box it held then, and is nobody's click.
+    """
+    old, new = before.replace("\r\n", "\n").split("\n"), after.replace("\r\n", "\n").split("\n")
+    changed = [index for index, (was, now) in enumerate(zip(old, new)) if was != now]
+    if len(old) != len(new) or len(changed) != 1:
+        return None
+    index = changed[0]
+    was, now = SELF_REVIEW_BOX.fullmatch(old[index]), SELF_REVIEW_BOX.fullmatch(new[index])
+    if not was or not now or was[2] != now[2] or (was[1] == " ") == (now[1] == " "):
+        return None
+    # The same line in the author's own text is not the checklist's box.
+    text, block, _ = _split_checklist("\n".join(new))
+    first = text.count("\n")
+    if block is None or not first <= index <= first + block.count("\n"):
         return None
     named = CHECKLIST_HEAD_PATTERN.search(block)
-    return named[1] if named else None
+    return (named[1], now[1] != " ") if named else None
 
 
 def _validate_diff(diff):
@@ -704,17 +719,51 @@ class GitHub:
             raise GitHubError("Comment pages hold fewer comments than the conversation")
         return nodes
 
-    def self_review_ticks(self, number):
-        """Every edit of the description that ticked its self-review box, oldest first.
+    def self_review_clicks(self, number):
+        """Every click on the description's self-review box, oldest first.
 
-        Each is who made the edit, when, and the head the checklist named. The
-        description itself names nobody, and anyone with write access can edit
-        it, so only the edit history says who ticked it. An edit counts only
-        when the revision before it is known and was not already ticked for
-        that head: a holder rewording their description under a box this
-        controller had checked is not a new attestation. This controller's own
-        rewrites and other bots' edits are never anybody's tick.
+        Each is who clicked, when, the head the checklist named and whether
+        the box ended up ticked. The description itself names nobody, and
+        anyone with write access can edit it, so only the edit history says
+        who clicked. An edit is a click only when it flips that box and changes
+        nothing else. This controller's own rewrites and other bots' edits are
+        never anybody's click.
+
+        A history that cannot be read in full counts as no clicks. A click
+        only adds an attestation or removes an approver, so without them the
+        verdict is the one a description without the box would get.
         """
+        try:
+            nodes = self._description_edits(number)
+            # GitHub lists the newest first. Reversed before sorting, so two
+            # edits in the same second keep the order GitHub made them in.
+            revisions = sorted(({"at": _text(node["editedAt"], "description edit time"),
+                                 "user": _graphql_login(node["editor"]) if node["editor"] else None,
+                                 # A revision an admin deleted from the history has no text.
+                                 "body": node["diff"] if isinstance(node["diff"], str) else None}
+                                for node in reversed(nodes)), key=lambda revision: revision["at"])
+        except (GitHubError, KeyError, TypeError) as error:
+            print(f"PR #{number}: description history unreadable ({error!r}); no Self-review clicks counted",
+                  file=sys.stderr)
+            return []
+        clicks = []
+        for before, edit in zip(revisions, revisions[1:]):
+            if (edit["user"] is None or is_engine(edit["user"])
+                    or edit["user"].lower() in BOT_LOGINS or edit["user"].lower().endswith("[bot]")):
+                continue
+            if edit["body"] is None:
+                # A deleted revision may have been its editor's untick, so no earlier click of theirs stands.
+                clicks = [click for click in clicks if click["user"].lower() != edit["user"].lower()]
+                continue
+            if before["body"] is None:
+                continue
+            click = self_review_click(before["body"], edit["body"])
+            if click:
+                clicks.append({"user": edit["user"], "at": edit["at"], "head": click[0], "ticked": click[1]})
+        return clicks
+
+    def _description_edits(self, number, attempt=1):
+        """Every revision of a pull request's description as GitHub lists them, newest first."""
         query = """query($owner:String!, $repo:String!, $number:Int!, $after:String) {
           repository(owner:$owner, name:$repo) {
             pullRequest(number:$number) {
@@ -727,14 +776,14 @@ class GitHub:
           }
         }"""
         owner, repo = self.repo.split("/")
-        nodes, after, seen = [], None, set()
+        nodes, after, seen, counted = [], None, set(), None
         while True:
             response = self.request("POST", "graphql", {"query": query, "variables": {
                 "owner": owner, "repo": repo, "number": number, "after": after}})
             if not isinstance(response, dict) or not isinstance(response.get("data"), dict):
                 raise GitHubError("GraphQL description history query failed")
             # An editor GitHub can no longer resolve comes back null beside a
-            # NOT_FOUND error. That edit is nobody's tick, so only other errors fail the read.
+            # NOT_FOUND error. That edit is nobody's click, so only other errors fail the read.
             errors = response.get("errors") or []
             if not isinstance(errors, list) or any(not isinstance(error, dict)
                                                    or error.get("type") != "NOT_FOUND" for error in errors):
@@ -748,6 +797,13 @@ class GitHub:
             if (type(total) is not int or not isinstance(page, list) or type(more) is not bool
                     or (more and (not page or not isinstance(cursor, str) or not cursor or cursor in seen))):
                 raise GitHubError("Incomplete description history")
+            # An edit landing between two pages shifts every later one, newest
+            # first, so the pages no longer join up. Read it once more.
+            if counted is not None and total != counted:
+                if attempt == 1:
+                    return self._description_edits(number, attempt=2)
+                raise GitHubError("Description history changed while it was read")
+            counted = total
             nodes.extend(page)
             if not more:
                 break
@@ -755,25 +811,7 @@ class GitHub:
             after = cursor
         if len(nodes) < total:
             raise GitHubError("Description history holds fewer edits than GitHub counts")
-        try:
-            # GitHub lists the newest first. Reversed before sorting, so two
-            # edits in the same second keep the order GitHub made them in.
-            revisions = sorted(({"at": _text(node["editedAt"], "description edit time"),
-                                 "user": _graphql_login(node["editor"]) if node["editor"] else None,
-                                 # A revision an admin deleted from the history has no text.
-                                 "body": node["diff"] if isinstance(node["diff"], str) else None}
-                                for node in reversed(nodes)), key=lambda revision: revision["at"])
-        except (KeyError, TypeError) as error:
-            raise GitHubError("Incomplete description edit") from error
-        ticks = []
-        for before, edit in zip(revisions, revisions[1:]):
-            head = ticked_head(edit["body"]) if edit["body"] is not None else None
-            if (head is None or edit["user"] is None or before["body"] is None or is_engine(edit["user"])
-                    or edit["user"].lower() in BOT_LOGINS or edit["user"].lower().endswith("[bot]")
-                    or ticked_head(before["body"]) == head):
-                continue
-            ticks.append({"user": edit["user"], "at": edit["at"], "head": head})
-        return ticks
+        return nodes
 
     def threads(self, number):
         query = """query($owner:String!, $repo:String!, $number:Int!, $cursor:String) {
@@ -1019,7 +1057,7 @@ class GitHub:
             result["comments"] = history["comments"] if reuse else self.histories([number]).get(
                 number, {"comments": []})["comments"]
             result["threads"] = self.threads(number)
-            result["self_review_ticks"] = self.self_review_ticks(number)
+            result["self_review_clicks"] = self.self_review_clicks(number)
             result["lifecycle_at"] = history["lifecycle_at"] if reuse else self.activity(number)
             result["head_seen_at"] = self.head_seen_at(result["head"])
             limited = self.coderabbit_rate_limited_at(result["head"])

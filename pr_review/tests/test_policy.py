@@ -113,6 +113,28 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result['state'], 'ready-for-human')
         self.assertEqual(result['reviewers'], ['owner'])
 
+    def test_owner_exemption_off_asks_another_person_of_the_owner(self):
+        p, pr = fixture()
+        p['owner_exemption'] = False
+        with self.assertRaisesRegex(ValueError, 'each area needs two people: fallback$'):
+            validate_policy(p)
+        p['fallback']['reviewers'] = ['reviewer']
+        validate_policy(p)
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertEqual(result['state'], 'ready-for-human')
+        self.assertEqual(result['reviewers'], ['reviewer'])
+        self.assertEqual([a['owned'] for a in result['approvals']], [False])
+        pr['reviews'].append(dict(id=4, user='reviewer', state='APPROVED', commit_id=HEAD,
+                                  submitted_at='2026-09-11T12:00:00Z', body=''))
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['status'], 'success')
+        p['areas'][0]['reviewers'] = []
+        with self.assertRaisesRegex(ValueError, 'each area needs two people: drive$'):
+            validate_policy(p)
+        for value in ['false', 0, None]:
+            p['owner_exemption'] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_policy(p)
+
     def test_a_finding_is_named_even_while_another_bot_is_still_out(self):
         # The state is waiting-bots — one bot has not reported — but the other
         # already left a thread open. Reporting only "waiting for X" hides
@@ -606,6 +628,12 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result['state'], 'waiting-self-review')
         items = {i['item']: i for i in result['checklist']}
         self.assertEqual(items['self_review']['on_their_behalf'], ['fallback'], 'and it says who')
+        # An account the policy names a machine is never told to take it over:
+        # it can never hold it, so what it posted is nobody's.
+        p['bot_authors'] = ['deploybot']
+        pr['comments'][0]['user'] = 'deploybot'
+        items = {i['item']: i for i in evaluate(p, pr, NOW, NOW)['checklist']}
+        self.assertEqual(items['self_review']['on_their_behalf'], [])
 
     def test_nobody_approves_what_they_are_holding(self):
         # Taking only the benefit of a hand-over — that a holder may attest —
@@ -651,6 +679,13 @@ class PolicyTests(unittest.TestCase):
                                  created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')],
                   reviews=pr['reviews'] + [dict(id=9, user='reviewer', state='APPROVED', commit_id=HEAD,
                                                 submitted_at='2026-09-11T11:30:00Z', body='')])
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['status'], 'success')
+        # A click on the Self-review box is an attestation too, so a stray one
+        # takes their approval away, and unticking it gives it back.
+        tick = dict(user='reviewer', at='2026-09-11T11:40:00Z', head=HEAD, ticked=True)
+        pr['self_review_clicks'] = [tick]
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-for-human')
+        pr['self_review_clicks'] = [tick, dict(tick, at='2026-09-11T11:50:00Z', ticked=False)]
         self.assertEqual(evaluate(p, pr, NOW, NOW)['status'], 'success')
 
     def test_an_area_whose_only_approver_attested_is_not_an_area_needing_none(self):
@@ -809,6 +844,26 @@ class PolicyTests(unittest.TestCase):
         p, pr = fixture()
         pr['files'] = [{'filename':'packages/drive/a.rs', 'previous_filename':'root.rs'}]
         self.assertEqual(evaluate(p,pr,NOW,NOW)['reviewers'], ['fallback'])
+
+    def test_a_bot_that_reviewed_an_earlier_commit_says_so(self):
+        """platform#6406: GitHub still shows thepastaclaw's approval of an older
+        commit, so a bare "not yet" read as if the engine had missed it."""
+        p, pr = fixture()
+        p['required_bots'] = ['thepastaclaw']
+        older = 'c' * 40
+        pr['reviews'] = [dict(id=1, user='thepastaclaw', state='APPROVED', commit_id=older,
+                              submitted_at='2026-09-11T10:00:00Z',
+                              body=f'<!-- thepastaclaw-review-phase v1 phase=final sha={older} -->')]
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertEqual(result['state'], 'waiting-bots')
+        self.assertIn('thepastaclaw reviewed an earlier commit, not yet this one', next(i for i in result['checklist'] if i['item'] == 'bots')['lines'])
+
+    def test_a_bot_that_never_reviewed_is_simply_not_yet(self):
+        p, pr = fixture()
+        p['required_bots'] = ['thepastaclaw']
+        pr['reviews'] = []
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertIn('thepastaclaw not yet', next(i for i in result['checklist'] if i['item'] == 'bots')['lines'])
 
     def test_repository_without_coderabbit_waits_only_for_the_bots_it_runs(self):
         p, pr = fixture()

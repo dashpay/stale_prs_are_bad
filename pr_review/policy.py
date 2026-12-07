@@ -50,7 +50,7 @@ CHECKLIST_END = '<!-- pr-hygiene:end -->'
 # characters, and a ticked box attests to exactly the commit it names.
 CHECKLIST_HEAD = '<!-- pr-hygiene:head={} -->'
 CHECKLIST_HEAD_PATTERN = re.compile(r'<!-- pr-hygiene:head=([0-9a-f]{40}) -->')
-SELF_REVIEW_TICKED = re.compile(r'(?m)^- \[[xX]\] Self-review\b')
+SELF_REVIEW_BOX = re.compile(r'- \[([ xX])\]( Self-review\b.*)')
 # An objection held only by a review thread nobody has resolved, after the
 # objector's login. Its words ask for the thread to be resolved, where
 # changes requested ask for a re-review, and they tell the two apart by this.
@@ -89,7 +89,9 @@ def missing_paths(policy, root: Path):
 
 def validate_policy(policy, root: Path | None = None):
     keys = {'version', 'repository', 'fallback', 'max_active_prs', 'target_branches', 'areas'}
-    _fields(policy, keys | {'required_bots', 'bot_timeouts', 'bot_authors'}, keys)
+    _fields(policy, keys | {'required_bots', 'bot_timeouts', 'bot_authors', 'owner_exemption'}, keys)
+    if type(policy.get('owner_exemption', True)) is not bool:
+        raise ValueError('owner_exemption must be true or false')
     _handles(policy.get('bot_authors', []))
     timeouts = policy.get('bot_timeouts')
     if timeouts is not None:
@@ -156,6 +158,14 @@ def validate_policy(policy, root: Path | None = None):
               for handle in area['owners'] + area['reviewers']}
     if machines & named:
         raise ValueError('A machine author cannot own or review: ' + ', '.join(sorted(machines & named)))
+    # Without the exemption an owner's pull request needs someone else, so an
+    # area naming one person would leave that person's pull requests stuck.
+    if policy.get('owner_exemption') is False:
+        rosters = [('fallback', policy['fallback'])] + [(area['id'], area) for area in policy['areas']]
+        alone = [name for name, roster in rosters
+                 if len({x.lower() for x in roster['owners'] + roster['reviewers']}) < 2]
+        if alone:
+            raise ValueError('Without the owner exemption each area needs two people: ' + ', '.join(alone))
 
 
 def codeowners(policy):
@@ -419,8 +429,13 @@ def holders(policy, pr):
     `bot_authors`, and any `[bot]` login: nobody is there to read anything.
     """
     named = {pr['author'].lower()} | {who.lower() for who in pr.get('assignees') or []}
-    machines = {handle.lower() for handle in policy.get('bot_authors', [])} | BOTS
-    return {who for who in named if who not in machines and not who.endswith('[bot]')}
+    return {who for who in named if not is_machine(policy, who)}
+
+
+def is_machine(policy, login):
+    """Whether `login` is an account with no person behind it, as far as one can be told apart."""
+    login = login.lower()
+    return login in BOTS or login.endswith('[bot]') or login in {h.lower() for h in policy.get('bot_authors', [])}
 
 
 def governs(policy, branch):
@@ -788,6 +803,11 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         for thread in bot_threads:
             who = thread['author'].lower().removesuffix('[bot]')
             threads_by[who] = threads_by.get(who, 0) + 1
+        # A bot that reviewed an earlier commit is behind, not silent. GitHub
+        # keeps showing that review beside the pull request, so a bare "not
+        # yet" read as though this controller had overlooked it.
+        earlier = {r['user'].lower().removesuffix('[bot]') for r in pr['reviews']
+                   if r['user'].lower() in BOTS and (r['commit_id'] or '').lower() not in heads}
         bot_lines = []
         for bot in sorted(set(required) | set(objecting) | set(threads_by)):
             parts = []
@@ -798,7 +818,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
             elif receipts.get(bot):
                 parts.append('✓')
             elif bot not in objecting and bot not in threads_by:
-                parts.append('not yet')
+                parts.append('reviewed an earlier commit, not yet this one' if bot in earlier else 'not yet')
             if bot in objecting:
                 parts.append('requested changes — dismiss the review or push a fix')
             if bot in threads_by:
@@ -858,11 +878,17 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 claims.append(dict(user=comment['user'], at=comment['at'], head=said['head']))
         # Ticking the self-review box is the same attestation, by whoever the
         # description's edit history names as having ticked it, for the head
-        # the checklist names.
-        claims += pr.get('self_review_ticks') or []
+        # the checklist names. Their latest click on it for that head decides,
+        # so unticking it takes back what a tick gave, never a comment's attestation.
+        clicks = {}
+        for click in pr.get('self_review_clicks') or []:
+            clicks[click['user'].lower(), click['head'].lower()] = click
+        claims += [click for click in clicks.values() if click['ticked']]
         attestations, attested_by, on_their_behalf = [], set(), []
         for claim in claims:
-            if claim['user'].lower() in BOTS:
+            # Nobody is there to read it, and naming the account would tell it
+            # to take over a pull request it can never hold.
+            if is_machine(policy, claim['user']):
                 continue
             if claim['head'] and claim['head'].lower() not in heads:
                 continue
@@ -923,17 +949,19 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         if first is None:
             result['objections'] = objection_lines
         author = pr['author'].lower()
+        owner_exemption = policy.get('owner_exemption', True)
         needed, stranded = set(), []
         approvals = []
         for area in touched.values():
             # The rule is that you may merge your own work in your own area
-            # without a second person, and the work is whoever wrote it.
+            # without a second person, and the work is whoever wrote it. A
+            # policy with `owner_exemption` false asks a second person anyway.
             # Being handed a pull request is not having written it: it is how
             # an owner says they will look at one, and on the repositories
             # where an area has a single owner and no reviewers, counting it
             # as ownership left every requirement there is one
             # `gh pr edit --add-assignee` away from a green check.
-            if author in {x.lower() for x in area['owners']}:
+            if owner_exemption and author in {x.lower() for x in area['owners']}:
                 approvals.append({'area': area['id'], 'files': sorted(files_by_area.get(area['id'], ())),
                                   'approvers': [], 'approved_by': [], 'owned': True})
                 continue

@@ -15,6 +15,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::iter;
 use std::path::Path;
 
 use crate::model::PolicyState;
@@ -200,7 +201,7 @@ fn validate_policy(policy: &Value) -> Result<()> {
         "target_branches",
         "areas",
     ];
-    const ALLOWED: [&str; 9] = [
+    const ALLOWED: [&str; 10] = [
         "version",
         "repository",
         "fallback",
@@ -210,6 +211,7 @@ fn validate_policy(policy: &Value) -> Result<()> {
         "required_bots",
         "bot_timeouts",
         "bot_authors",
+        "owner_exemption",
     ];
     // `fields` has checked every key in KEYS is present, so indexing them
     // below cannot panic; the same holds for each roster and area.
@@ -217,6 +219,13 @@ fn validate_policy(policy: &Value) -> Result<()> {
     let no_handles = Value::Array(Vec::new());
     let bot_authors = policy.get("bot_authors").unwrap_or(&no_handles);
     handles(bot_authors, false)?;
+
+    if policy
+        .get("owner_exemption")
+        .is_some_and(|exempt| !exempt.is_boolean())
+    {
+        bail!("owner_exemption must be true or false");
+    }
 
     if let Some(timeouts) = policy.get("bot_timeouts").filter(|t| !t.is_null()) {
         let both = ["nudge_after_hours", "waive_after_hours"];
@@ -341,6 +350,30 @@ fn validate_policy(policy: &Value) -> Result<()> {
     let both: Vec<&str> = machines.intersection(&named).map(String::as_str).collect();
     if !both.is_empty() {
         bail!("A machine author cannot own or review: {}", both.join(", "));
+    }
+
+    // Without the exemption an owner's pull request needs someone else, so an
+    // area naming one person would leave that person's pull requests stuck.
+    if policy.get("owner_exemption") == Some(&Value::Bool(false)) {
+        let rosters = iter::once(("fallback", fallback)).chain(
+            areas
+                .iter()
+                .filter_map(|area| Some((area["id"].as_str()?, area.as_object()?))),
+        );
+        let alone: Vec<&str> = rosters
+            .filter(|(_, roster)| {
+                let mut people = handle_set(&roster["owners"]);
+                people.extend(handle_set(&roster["reviewers"]));
+                people.len() < 2
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if !alone.is_empty() {
+            bail!(
+                "Without the owner exemption each area needs two people: {}",
+                alone.join(", ")
+            );
+        }
     }
     Ok(())
 }
@@ -1198,7 +1231,7 @@ mod tests {
     fn a_policy_the_engine_refuses_is_refused_at_load() {
         load_one("valid", &engine_valid()).expect("the base case is valid");
         type Break = fn(&mut serde_json::Value);
-        let cases: [(&str, Break, &str); 29] = [
+        let cases: [(&str, Break, &str); 32] = [
             (
                 "reviewers-without-owners",
                 |p| {
@@ -1334,6 +1367,21 @@ mod tests {
                 "Expected handle list",
             ),
             (
+                "owner-exemption-text",
+                |p| p["owner_exemption"] = serde_json::json!("false"),
+                "owner_exemption must be true or false",
+            ),
+            (
+                "owner-exemption-null",
+                |p| p["owner_exemption"] = serde_json::json!(null),
+                "owner_exemption must be true or false",
+            ),
+            (
+                "owner-exemption-off-alone",
+                |p| p["owner_exemption"] = serde_json::json!(false),
+                "Without the owner exemption each area needs two people: fallback, core",
+            ),
+            (
                 "unresolved-blank",
                 |p| p["areas"][0]["unresolved"] = serde_json::json!(["Owner: ?", " \u{1c}\t"]),
                 "Invalid unresolved identities",
@@ -1377,7 +1425,12 @@ mod tests {
     #[test]
     fn the_edges_of_each_rule_are_accepted() {
         type Vary = fn(&mut serde_json::Value);
-        let cases: [(&str, Vary); 7] = [
+        let cases: [(&str, Vary); 8] = [
+            ("owner-exemption-off", |p| {
+                p["owner_exemption"] = json!(false);
+                p["fallback"]["reviewers"] = json!(["c"]);
+                p["areas"][0]["reviewers"] = json!(["d"]);
+            }),
             ("timeouts-at-bounds", |p| {
                 p["bot_timeouts"] = json!({"nudge_after_hours": 1, "waive_after_hours": 168})
             }),

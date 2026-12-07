@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from pr_review.github import GitHub, GitHubError, build_verdict, parse_controller_state
-from pr_review.policy import CHECKLIST_END, CHECKLIST_HEAD, CHECKLIST_START
+from pr_review.policy import CHECKLIST_END, CHECKLIST_HEAD, CHECKLIST_START, evaluate
 
 
 def check(name, conclusion, started, workflow="/dashpay/x/actions/workflows/ci.yml", job=True):
@@ -323,7 +323,7 @@ class BuildVerdictTests(unittest.TestCase):
         with patch.object(api, "request", return_value=raw), \
              patch.object(api, "pages", side_effect=lambda path: next(v for k, v in pages.items() if path.endswith(k))), \
              patch.object(api, "threads", return_value=[]), \
-             patch.object(api, "self_review_ticks", return_value=[]), \
+             patch.object(api, "self_review_clicks", return_value=[]), \
              patch.object(api, "build_state", return_value="green"), \
              patch.object(api, "head_seen_at", return_value=None), \
              patch.object(api, "ready_published", return_value=False), \
@@ -640,66 +640,115 @@ class GitHubTests(unittest.TestCase):
             "nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}}}
 
     @staticmethod
-    def described(head, ticked):
-        return (f"Why.\n\n{CHECKLIST_START}\n{CHECKLIST_HEAD.format(head)}\n# PR Hygiene · `{head[:7]}`\n"
-                f"- {'[x]' if ticked else '[ ]'} Self-review — tick this box or post `/self-reviewed`\n{CHECKLIST_END}")
+    def described(head, ticked, line="tick this box or post `/self-reviewed`", why="Why."):
+        return (f"{why}\n\n{CHECKLIST_START}\n{CHECKLIST_HEAD.format(head)}\n# PR Hygiene · `{head[:7]}`\n"
+                f"- {'[x]' if ticked else '[ ]'} Self-review — {line}\n{CHECKLIST_END}")
 
-    def test_a_tick_is_read_from_the_description_history_with_whoever_made_it(self):
+    def test_a_click_on_the_box_is_read_from_the_description_history_with_whoever_made_it(self):
         old, new = "b" * 40, "a" * 40
+        named = "tick this box or post `/self-reviewed` — @colleague attested to it"
         history = [("author", "2026-09-01T00:00:00Z", "Why."),
                    ("github-actions[bot]", "2026-09-01T01:00:00Z", self.described(old, False)),
-                   # A tick by the holder, and one by a bot, which is nobody's.
+                   # A click by the holder, and one by a bot, which is nobody's.
                    ("author", "2026-09-01T02:00:00Z", self.described(old, True)),
                    ("github-actions[bot]", "2026-09-01T03:00:00Z", self.described(new, False)),
                    ("coderabbitai[bot]", "2026-09-01T04:00:00Z", self.described(new, True)),
                    ("github-actions[bot]", "2026-09-01T05:00:00Z", self.described(new, False)),
-                   # A colleague ticks it, then the holder rewords the
-                   # description under the box already ticked: not a new tick.
+                   # A colleague ticks it and this controller unticks it and
+                   # names them. The holder then saves an edit box opened
+                   # before that: their save restores the tick, but it is not
+                   # their click.
                    ("colleague", "2026-09-01T06:00:00Z", self.described(new, True)),
-                   ("author", "2026-09-01T07:00:00Z", "Reworded." + self.described(new, True)[4:]),
+                   ("github-actions[bot]", "2026-09-01T06:30:00Z", self.described(new, False, named)),
+                   ("author", "2026-09-01T07:00:00Z", self.described(new, True)),
+                   # Ticking it while rewording the description is no click either.
+                   ("github-actions[bot]", "2026-09-01T07:30:00Z", self.described(new, False)),
+                   ("author", "2026-09-01T08:00:00Z", self.described(new, True, why="Reworded.")),
+                   # An untick is a click too, in a description saved with CRLF line endings.
+                   ("author", "2026-09-01T09:00:00Z", self.described(new, False, why="Reworded.").replace("\n", "\r\n")),
                    # After a revision deleted from the history, nobody can say what was ticked before.
-                   ("github-actions[bot]", "2026-09-01T08:00:00Z", None),
-                   ("author", "2026-09-01T09:00:00Z", self.described(new, True)),
+                   ("github-actions[bot]", "2026-09-01T10:00:00Z", None),
+                   ("author", "2026-09-01T11:00:00Z", self.described(new, True)),
                    # An editor GitHub cannot name is nobody.
-                   ("github-actions[bot]", "2026-09-01T10:00:00Z", self.described(new, False)),
-                   (None, "2026-09-01T11:00:00Z", self.described(new, True))]
+                   ("github-actions[bot]", "2026-09-01T12:00:00Z", self.described(new, False)),
+                   (None, "2026-09-01T13:00:00Z", self.described(new, True))]
         with patch.object(self.api, "request", return_value=self.edits(history)):
-            self.assertEqual(self.api.self_review_ticks(1), [
-                {"user": "author", "at": "2026-09-01T02:00:00Z", "head": old},
-                {"user": "colleague", "at": "2026-09-01T06:00:00Z", "head": new}])
+            self.assertEqual(self.api.self_review_clicks(1), [
+                {"user": "author", "at": "2026-09-01T02:00:00Z", "head": old, "ticked": True},
+                {"user": "colleague", "at": "2026-09-01T06:00:00Z", "head": new, "ticked": True},
+                {"user": "author", "at": "2026-09-01T09:00:00Z", "head": new, "ticked": False}])
+        # A revision deleted after a tick may have been its untick: that
+        # editor's earlier clicks no longer stand, anybody else's do.
+        withdrawn = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described(new, False)),
+                     ("colleague", "2026-09-01T02:00:00Z", self.described(new, True)),
+                     ("github-actions[bot]", "2026-09-01T03:00:00Z", self.described(new, False)),
+                     ("author", "2026-09-01T04:00:00Z", self.described(new, True)),
+                     ("author", "2026-09-01T05:00:00Z", None)]
+        with patch.object(self.api, "request", return_value=self.edits(withdrawn)):
+            self.assertEqual(self.api.self_review_clicks(1), [
+                {"user": "colleague", "at": "2026-09-01T02:00:00Z", "head": new, "ticked": True}])
 
-    def test_a_tick_on_a_box_that_names_no_full_head_says_nothing(self):
+    def test_a_click_outside_the_checklist_or_on_a_box_that_names_no_full_head_says_nothing(self):
         unnamed = self.described("a" * 40, True).replace(CHECKLIST_HEAD.format("a" * 40) + "\n", "")
         history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, False)),
                    ("author", "2026-09-01T02:00:00Z", unnamed)]
         with patch.object(self.api, "request", return_value=self.edits(history)):
-            self.assertEqual(self.api.self_review_ticks(1), [])
+            self.assertEqual(self.api.self_review_clicks(1), [])
+        # A copy of the ticked checklist line in the author's own text, clicked there.
+        copy = "- [{}] Self-review — tick this box or post `/self-reviewed`"
+        history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, True, why=copy.format(" "))),
+                   ("author", "2026-09-01T02:00:00Z", self.described("a" * 40, True, why=copy.format("x")))]
+        with patch.object(self.api, "request", return_value=self.edits(history)):
+            self.assertEqual(self.api.self_review_clicks(1), [])
 
-    def test_a_description_history_read_short_or_stuck_is_refused(self):
-        history = [("author", "2026-09-01T00:00:00Z", "Why.")]
-        with patch.object(self.api, "request", return_value=self.edits(history, total=2)), \
-                self.assertRaises(GitHubError):
-            self.api.self_review_ticks(1)
-        with patch.object(self.api, "request", return_value=self.edits(history, more=True, cursor="same")), \
-                self.assertRaises(GitHubError):
-            self.api.self_review_ticks(1)
-        # An editor that no longer resolves is a null beside NOT_FOUND: that
-        # edit is skipped and the read stands. Any other error fails it.
-        unresolved = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, False)),
-                      (None, "2026-09-01T02:00:00Z", self.described("a" * 40, True))]
-        for kind, fails in (("NOT_FOUND", False), ("FORBIDDEN", True)):
-            answer = dict(self.edits(unresolved), errors=[{"type": kind, "path": ["repository"]}])
+    def test_a_description_history_is_read_across_pages_and_again_when_it_moves(self):
+        head = "a" * 40
+        history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described(head, False)),
+                   ("author", "2026-09-01T02:00:00Z", self.described(head, True)),
+                   ("author", "2026-09-01T03:00:00Z", self.described(head, False))]
+        tick = {"user": "author", "at": "2026-09-01T02:00:00Z", "head": head, "ticked": True}
+        untick = dict(tick, at="2026-09-01T03:00:00Z", ticked=False)
+        # The click sits across the page boundary, so it is only seen when both pages join up.
+        two = [self.edits(history[1:2], more=True, cursor="c1", total=2), self.edits(history[:1], total=2)]
+        with patch.object(self.api, "request", side_effect=two):
+            self.assertEqual(self.api.self_review_clicks(1), [tick])
+        # The untick lands between the two pages: the read starts over once.
+        moved = [two[0], self.edits(history[1:2], total=3),
+                 self.edits(history[1:], more=True, cursor="c1", total=3), self.edits(history[:1], total=3)]
+        with patch.object(self.api, "request", side_effect=moved):
+            self.assertEqual(self.api.self_review_clicks(1), [tick, untick])
+        # A history that keeps moving counts as no clicks, never as half of them.
+        busy = [two[0], self.edits(history[1:2], total=3), self.edits(history[1:], more=True, cursor="c1", total=3),
+                self.edits(history[:1], total=4)]
+        with patch.object(self.api, "request", side_effect=busy):
+            self.assertEqual(self.api.self_review_clicks(1), [])
+
+    def test_a_description_history_read_short_stuck_or_refused_counts_as_no_clicks(self):
+        # Counting part of a history could keep a tick its untick took back.
+        # Failing the whole snapshot turned every pull request red when the
+        # history could not be read at all.
+        tick = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, False)),
+                ("author", "2026-09-01T02:00:00Z", self.described("a" * 40, True))]
+        broken = [self.edits(tick, total=3), self.edits(tick, more=True, cursor="same"),
+                  dict(self.edits(tick), errors=[{"type": "FORBIDDEN", "path": ["repository"]}]),
+                  {"errors": [{"type": "RATE_LIMITED"}]}]
+        for answer in broken:
             with patch.object(self.api, "request", return_value=answer):
-                if fails:
-                    with self.assertRaises(GitHubError):
-                        self.api.self_review_ticks(1)
-                else:
-                    self.assertEqual(self.api.self_review_ticks(1), [])
+                self.assertEqual(self.api.self_review_clicks(1), [], answer)
+        with patch.object(self.api, "request", side_effect=GitHubError("HTTP 502")):
+            self.assertEqual(self.api.self_review_clicks(1), [])
+        # An editor that no longer resolves is a null beside NOT_FOUND: that
+        # edit is skipped and the rest of the history still counts.
+        unresolved = tick + [(None, "2026-09-01T03:00:00Z", self.described("a" * 40, False))]
+        answer = dict(self.edits(unresolved), errors=[{"type": "NOT_FOUND", "path": ["repository"]}])
+        with patch.object(self.api, "request", return_value=answer):
+            self.assertEqual(self.api.self_review_clicks(1), [
+                {"user": "author", "at": "2026-09-01T02:00:00Z", "head": "a" * 40, "ticked": True}])
 
     def checks(self, nodes=None, head="a" * 40, total=None, more=False, cursor=None):
         return rollup(nodes, head, total, more, cursor)
 
-    def snapshot_fixture(self, comments=None, files=None, graph=None, checks=None):
+    def snapshot_fixture(self, comments=None, files=None, graph=None, checks=None, edits=None):
         def request(method, path, payload=None):
             if path == "graphql":
                 # One fixture answers three queries; they are told apart the
@@ -708,7 +757,7 @@ class GitHubTests(unittest.TestCase):
                 if "statusCheckRollup" in query:
                     return checks or self.checks()
                 if "userContentEdits" in query:
-                    return self.edits([])
+                    return edits or self.edits([])
                 if "timelineItems" in query:
                     return {"data": {"repository": {"pr1": {
                         "number": 1,
@@ -744,6 +793,22 @@ class GitHubTests(unittest.TestCase):
                          "permissions": rights(push=True, pull=True, triage=True)}]
             return []
         return patch.object(self.api, "request", side_effect=request), patch.object(self.api, "pages", side_effect=pages)
+
+    def test_an_unreadable_description_history_still_evaluates_with_the_comment_attestation(self):
+        # An Actions token refused the history read, and every pull request
+        # it reached went red with incomplete evidence.
+        policy = {"version": 1, "repository": "dashpay/platform", "max_active_prs": 5,
+                  "target_branches": ["v4.2-dev"], "required_bots": [],
+                  "fallback": {"owners": ["owner"], "reviewers": []}, "areas": []}
+        said = {"id": 7, "user": "author", "body": "/self-reviewed " + "a" * 40,
+                "created_at": "2026-09-01T01:00:00Z", "updated_at": "2026-09-01T01:00:00Z"}
+        request, pages = self.snapshot_fixture(edits={"errors": [{"type": "FORBIDDEN"}]})
+        with request, pages:
+            snapshot = self.api.snapshot(1, policy, history={"comments": [said], "lifecycle_at": None})
+        self.assertEqual(snapshot["self_review_clicks"], [])
+        result = evaluate(policy, snapshot, "2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z")
+        self.assertEqual(result["state"], "ready-for-human")
+        self.assertEqual(result["self_reviewed_at"], "2026-09-01T01:00:00Z")
 
     def test_evidence_already_read_for_admission_is_not_read_again(self):
         # collect() reads every candidate's comments and lifecycle in one
