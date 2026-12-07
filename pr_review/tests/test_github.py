@@ -584,18 +584,27 @@ class GitHubTests(unittest.TestCase):
                 with request, pages:
                     self.assertEqual(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"],
                                      expected)
-        # A token that cannot read the apps leaves Manki unreported, and the
-        # rest of the pull request is still evaluated. An older approval it can
-        # read does not stand in for a newer check it cannot.
-        unread = dict(manki("NEUTRAL", 3, "Approval held"), checkSuite={"app": None, "workflowRun": None})
-        answer = dict(self.checks(nodes=[manki("SUCCESS", 2, "Approved"), unread]), errors=[
-            {"type": "FORBIDDEN", "message": "Resource not accessible by integration",
-             "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup",
-                      "contexts", "nodes", 1, "checkSuite", "app"]}])
-        self.api.forget_cached_access()
-        request, pages = self.snapshot_fixture(checks=answer)
-        with request, pages, patch("sys.stderr"):
-            self.assertIsNone(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"])
+        # A token that cannot read an app still evaluates the pull request. An
+        # older approval does not stand in for a newer `Manki` check whose app
+        # is unread, but an unread app on any other check changes nothing.
+        def unread(node):
+            return dict(node, checkSuite={"app": None, "workflowRun": None})
+        failed = {"conclusion": "FAILURE", "title": "Changes requested", "at": "2026-09-01T10:05:00Z"}
+        for nodes, expected in [
+                ([manki("SUCCESS", 2, "Approved"), unread(manki("NEUTRAL", 3, "Approval held"))], None),
+                ([unread(manki("NEUTRAL", 1, "Approval held")), manki("SUCCESS", 2, "Approved")], approved),
+                ([manki("FAILURE", 2, "Changes requested"), unread(bot_check("PastaClaw review", "SUCCESS"))],
+                 failed)]:
+            with self.subTest(nodes=nodes):
+                answer = dict(self.checks(nodes=nodes), errors=[
+                    {"type": "FORBIDDEN", "message": "Resource not accessible by integration",
+                     "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup",
+                              "contexts", "nodes", 1, "checkSuite", "app"]}])
+                self.api.forget_cached_access()
+                request, pages = self.snapshot_fixture(checks=answer)
+                with request, pages, patch("sys.stderr"):
+                    self.assertEqual(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"],
+                                     expected)
 
     def test_status_limit_enters_snapshot_and_disappears_after_refresh(self):
         head = self.pr()['head']['sha']
