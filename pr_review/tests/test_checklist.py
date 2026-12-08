@@ -1357,7 +1357,11 @@ class PublishTests(unittest.TestCase):
         pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
                                                 created_at='2026-09-11T09:00:00Z', updated_at='2026-09-11T09:00:00Z')]
         pr['controller_state'] = main.state_record(pr, result, 'c' * 64)
-        api = self.run_publish(pr, evaluate(policy, pr, NOW, LATER))
+        pr['threads'] = pr['threads'] + [dict(author='thepastaclaw', is_resolved=False,
+                                              created_at='2026-09-11T13:00:00Z', severities=['🔴 Blocking'])]
+        again = evaluate(policy, pr, NOW, LATER)
+        self.assertIn('thepastaclaw left review threads unresolved; resolve them', again['blockers'])
+        api = self.run_publish(pr, again)
         self.assertNotIn(None, [c.args[3] for c in api.upsert_state.call_args_list], 'no new comment')
 
     def test_a_finding_is_the_move_it_names_not_post_slash_self_reviewed(self):
