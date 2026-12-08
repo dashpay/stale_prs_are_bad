@@ -399,9 +399,9 @@ async fn the_digest_says_what_is_owed_in_the_engines_words() {
         "   https://github.com/dashpay/platform/pull/3000",
         "Your PRs: 4",
         "   Stage: self-review (your move). In it: not recorded.",
-        "Open PRs against review slots:",
-        "- dashpay/platform: 3 of 5",
-        "- dashpay/rust-dashcore: 1 of 5",
+        "Open non-draft PRs (WIP):",
+        "- dashpay/platform: 3",
+        "- dashpay/rust-dashcore: 1",
     ];
     for line in expected_lines {
         assert!(

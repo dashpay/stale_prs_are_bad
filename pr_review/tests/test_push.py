@@ -87,7 +87,7 @@ class RunTests(unittest.TestCase):
         environment = {'RUNNER_TEMP': self.temp.name} if environment is None else environment
         if apply:
             environment = dict(environment, GITHUB_ACTIONS='true', GITHUB_REPOSITORY='dashpay/platform',
-                               PR_REVIEW_AUTOMATION_ENABLED='true')
+                               PR_REVIEW_AUTOMATION_ENABLED='true', PR_REVIEW_SERIALIZED_AUTHOR='alice')
         with patch.dict(os.environ, environment), \
                 patch.object(main, 'utc_now', side_effect=lambda: next(clock)), \
                 patch.object(main, 'collect', side_effect=collect), \
@@ -98,7 +98,7 @@ class RunTests(unittest.TestCase):
                 patch.object(push, 'write', side_effect=write), \
                 patch('sys.stdout', self.stdout), patch('sys.stderr', self.stderr):
             try:
-                return main.run(['sync', '--repo', 'dashpay/platform'] + (['--apply'] if apply else []))
+                return main.run(['sync', '--repo', 'dashpay/platform'] + (['--apply', '--author', 'alice', '--numbers', '[1,2]'] if apply else []))
             except Exception as error:
                 return error
 
@@ -211,7 +211,7 @@ class ReconciliationTests(unittest.TestCase):
             copy.deepcopy(dismissed) if number == 1 else copy.deepcopy(prs[number]))
         api.state_comment_body.side_effect = main.GitHub.state_comment_body
         environment = {'RUNNER_TEMP': self.temp.name, 'GITHUB_ACTIONS': 'true',
-                       'GITHUB_REPOSITORY': 'dashpay/platform', 'PR_REVIEW_AUTOMATION_ENABLED': 'true'}
+                       'GITHUB_REPOSITORY': 'dashpay/platform', 'PR_REVIEW_AUTOMATION_ENABLED': 'true', 'PR_REVIEW_SERIALIZED_AUTHOR': 'alice'}
         snapshots = [copy.deepcopy(prs[1]), copy.deepcopy(prs[2])]
         with patch.dict(os.environ, environment), \
                 patch.object(main, 'collect', return_value=(snapshots, copy.deepcopy(snapshots), snapshots)), \
@@ -219,7 +219,7 @@ class ReconciliationTests(unittest.TestCase):
                 patch.object(main, 'clear_marks'), \
                 patch.object(main, 'GitHub', return_value=api), \
                 patch('sys.stdout', io.StringIO()), patch('sys.stderr', io.StringIO()):
-            self.assertEqual(main.run(['sync', '--repo', 'dashpay/platform', '--apply']), 0)
+            self.assertEqual(main.run(['sync', '--repo', 'dashpay/platform', '--apply', '--author', 'alice', '--numbers', '[1,2]']), 0)
 
         posted = {}
         for call in api.post_status.call_args_list:

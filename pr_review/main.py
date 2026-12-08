@@ -16,7 +16,7 @@ from .github import (AREAS_KEPT, DIFF_MARKER, STATE_MARKER, STATE_PATTERN, GitHu
                      parse_controller_diff, parse_controller_state)
 from .policy import (CHECKLIST_END, CHECKLIST_HEAD, CHECKLIST_START, LABEL_FOR_STATE, MOVE_MARKER, NUDGE_MARKER, RETIRED_LABELS,
                      STATE_LABELS, THREAD_LEFT_OPEN, admit, codeowners, diff_print, effective_admission, evaluate,
-                     fingerprint, governs, is_engine, machine_author, missing_paths, trunk, validate_policy,
+                     fingerprint, governs, is_engine, machine_author, missing_paths, recorded_reservation, trunk, validate_policy,
                      _latest_reviews)
 from .registry import POLICIES, entry_for, load_registry, policy_path
 
@@ -56,8 +56,8 @@ def load_histories(api, selected):
     for pr in selected:
         history = histories.get(pr['number'])
         if history is None:
-            # Closed or deleted since the listing: it holds no slot either way.
-            continue
+            # A partial read cannot prove that an existing reservation ended.
+            raise GitHubError(f"PR #{pr['number']}: admission history unavailable")
         state, comment_id = parse_controller_state(history['comments'])
         if state is not None and state['number'] != pr['number']:
             raise GitHubError('Controller admission history belongs to another PR')
@@ -78,7 +78,8 @@ def admission_conflicts(policy, candidates):
 
 
 def admission_fingerprint(candidates):
-    return sorted((p['number'], effective_admission(p), p.get('lifecycle_at')) for p in candidates)
+    return sorted((p['number'], recorded_reservation(p), p.get('lifecycle_at'),
+                   (p.get('controller_state') or {}).get('ready_since')) for p in candidates)
 
 
 # How far apart the scheduled sweeps that call periodic_batch actually are. The
@@ -112,10 +113,12 @@ BUILD_SCAN_SIZE = 12
 
 
 def collect(api, policy, number=None, apply=False, reconcile_author=False, batch_size=None,
-            waiting_on_build=False):
+            waiting_on_build=False, author=None, numbers=None, failure_scope='event'):
     """Load global admission history, then full evidence for requested PRs."""
     prs = api.open_prs()
     selected = [p for p in prs if governs(policy, trunk(p))]
+    if author:
+        selected = [p for p in prs if p['author'].casefold() == author.casefold()]
     batch_numbers = None
     if batch_size is not None:
         if number is not None:
@@ -130,12 +133,26 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
     try:
         candidates = load_histories(api, selected)
         requested = [p for p in candidates if number is None or p['number'] == number]
+        if numbers is not None:
+            # Frozen event targets are refreshed inside the author's lock. The
+            # full open list remains intact for the dashboard's closure index.
+            targets = set(numbers)
+            for target in targets:
+                current = api.pull(target)
+                if current['author'].casefold() != author.casefold():
+                    raise GitHubError('Discovered PR author changed; rediscovery required')
+            peers = sorted((p for p in candidates if p['number'] not in targets
+                            and ((p.get('controller_state') or {}).get('ready_since') or recorded_reservation(p))),
+                           key=lambda p: (not bool(recorded_reservation(p)),
+                                          (p.get('controller_state') or {}).get('ready_since') or '', p['number']))
+            requested = [p for p in candidates if p['number'] in targets] + peers[:12]
         if number is not None and reconcile_author:
-            slots = admit(policy, candidates, utc_now())
-            conflicts = admission_conflicts(policy, candidates)
-            requested = [p for p in candidates if p['number'] == number
-                         or bool(slots.get(p['number'])) != bool(effective_admission(p))
-                         or p['author'].lower() in conflicts]
+            peers = sorted((p for p in candidates if p['number'] != number
+                            and ((p.get('controller_state') or {}).get('ready_since')
+                                 or recorded_reservation(p))),
+                           key=lambda p: (not bool(recorded_reservation(p)),
+                                          (p.get('controller_state') or {}).get('ready_since') or '', p['number']))
+            requested = [p for p in candidates if p['number'] == number] + peers[:12]
         if batch_numbers is not None:
             requested = [p for p in requested if p['number'] in batch_numbers]
         if waiting_on_build:
@@ -195,7 +212,10 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
             # full pass exists to replace every head's status with one
             # computed now, so when it cannot read, no earlier verdict is
             # trusted.
-            if number is not None:
+            if numbers is not None:
+                unreadable = ([p for p in selected if p['number'] in set(numbers)]
+                              if failure_scope in {'event', 'all'} else [])
+            elif number is not None:
                 unreadable = [p for p in selected if p['number'] == number]
             elif batch_size is not None or waiting_on_build:
                 unreadable = []
@@ -210,12 +230,14 @@ def _mark_unreadable(api, policy, pr):
     try:
         current = api.pull(pr['number'])
         if current['state'] == 'open' and governs(policy, trunk(current)):
+            if any(p['number'] != current['number'] and p['head'] == current['head'] for p in api.open_prs()):
+                return
             api.post_status(current['head'], 'error', 'Incomplete policy evidence; reconciliation required')
     except GitHubError:
         print(f"PR #{pr['number']}: unable to publish evidence error status", file=sys.stderr)
 
 
-def _mark_configuration_error(repository, policy, number):
+def _mark_configuration_error(repository, policy, number, author=None):
     """Invalidate only a verified event target, never infer a sweep from an error.
 
     If even the repository/branch scope is unreadable, the failed Actions job
@@ -232,6 +254,8 @@ def _mark_configuration_error(repository, policy, number):
     api = GitHub(repository)
     try:
         current = api.pull(number)
+        if author and current['author'].casefold() != author.casefold():
+            return
         if current['state'] != 'open' or current['draft'] or not governs(policy, trunk(current)):
             return
         if any(pr['number'] != number and pr['head'] == current['head'] for pr in api.open_prs()):
@@ -353,9 +377,14 @@ def _set_aside_record(api, pr):
 
 
 def state_record(pr, result, context):
-    return {key: result.get(key) for key in
+    record = {key: result.get(key) for key in
             ('number', 'head', 'admitted_at', 'ready_since', 'state')} | {
                 'version': 1, 'evidence': fingerprint(pr), 'context': context}
+    if result['state'] == 'configuration-error' and (pr.get('controller_state') or {}).get('head'):
+        # An unknown observation must not move an existing episode to a new
+        # head before complete evidence can establish diff continuity.
+        record['head'] = pr['controller_state']['head']
+    return record
 
 
 def diff_record(pr, result):
@@ -747,8 +776,11 @@ def stale_requests(pr, result):
     every reviewer on every branch update. Only the requests this controller
     made are its to take back; `publish` asks GitHub who made each one.
     """
-    if result['state'] in {'configuration-error', 'waiting-build'}:
+    if result['state'] == 'configuration-error':
         return []
+    if (result['state'] != 'ready-for-human' or
+            (recorded_reservation(pr) and result.get('admitted_at') != recorded_reservation(pr))):
+        return list(pr.get('requested_reviewers') or [])
     keep = {login.lower() for login in result.get('reviewers') or []}
     keep |= {login.lower() for area in result.get('approvals') or []
              if not area['owned'] and not area['approved_by'] for login in area['approvers']}
@@ -780,14 +812,12 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         if context_fingerprint(current_prs, pr['author']) != context:
             return False
         # Only this author's histories can change this PR's admission decision.
-        relevant = [p for p in current_prs if governs(policy, trunk(p))
-                    and p['author'].lower() == pr['author'].lower()]
+        relevant = [p for p in current_prs if p['author'].lower() == pr['author'].lower()]
         histories = load_histories(api, relevant)
         baseline = [p for p in expected if p['author'].lower() == pr['author'].lower()]
         if admission_fingerprint(histories) != admission_fingerprint(baseline):
             return False
-        slots = admit(policy, histories, result.get('admitted_at') or utc_now())
-        return slots.get(pr['number']) == result.get('admitted_at')
+        return True
 
     def post_verdict():
         api.post_status(pr['head'], result['status'], status_description(result))
@@ -803,9 +833,16 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     if not identity_matches():
         return
     context = context_fingerprint(context_prs, pr['author'])
-    if actionable and fingerprint(api.snapshot(pr['number'], policy)) != fingerprint(pr):
-        api.post_status(pr['head'], 'pending', 'Review evidence changed; reconciliation required')
-        return
+    if actionable:
+        api.forget_cached_access()
+        current = api.snapshot(pr['number'], policy)
+        if fingerprint(current) != fingerprint(pr):
+            api.post_status(pr['head'], 'pending', 'Review evidence changed; reconciliation required')
+            return
+        if (result['state'] == 'ready-for-human' and pr.get('complete')
+                and evaluate(policy, current, result.get('admitted_at'), utc_now(), slot_gate=False)['state'] != 'ready-for-human'):
+            api.post_status(pr['head'], 'pending', 'Review eligibility changed; reconciliation required')
+            return
     if actionable and not admission_valid(candidates):
         api.post_status(pr['head'], 'pending', 'PR admission context changed; reconciliation required')
         return
@@ -839,6 +876,9 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
             # names: an author who asks a reviewer the day a pull request
             # opens has decided that, not this controller.
             asked = api.review_requesters(pr['number'])
+            if (recorded_reservation(pr) and result.get('admitted_at') != recorded_reservation(pr)
+                    and any(not asked.get(login.lower()) for login in stale)):
+                raise GitHubError('Unknown request ownership; reservation retained for a fresh read')
             stale = [login for login in stale if is_engine(asked.get(login.lower()))]
             if stale:
                 api.withdraw_reviewers(pr['number'], stale)
@@ -846,6 +886,8 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         except GitHubError as error:
             print(f"PR #{pr['number']}: review requests left as they are ({error}); the next run tries again",
                   file=sys.stderr)
+            if recorded_reservation(pr) and result.get('admitted_at') != recorded_reservation(pr):
+                raise GitHubError('Reservation retained until automatic requests can be withdrawn') from error
     missing = [u for u in result.get('reviewers', []) if u not in requested] if ready else []
     labels = pr.get('labels', [])
     wanted = ({LABEL_FOR_STATE[result['state']]} if result['state'] in LABEL_FOR_STATE else set()) \
@@ -1018,7 +1060,7 @@ def age(since, now):
     try:
         seconds = max(0, (datetime.fromisoformat(now.replace('Z', '+00:00'))
                           - datetime.fromisoformat(since.replace('Z', '+00:00'))).total_seconds())
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, AttributeError):
         return 'unknown'
     hours = int(seconds // 3600)
     return f'{hours // 24}d {hours % 24}h' if hours >= 24 else f'{hours}h'
@@ -1044,7 +1086,8 @@ def render_report(rows, now, user=None):
             next_action += '; ' + review_text(r, user)
         link = f"[#{r['number']}: {cell(r.get('title', ''))}]({r.get('url', '')})"
         lines.append('| ' + ' | '.join([link, cell(r['author']), cell(', '.join(r.get('areas', []))),
-                                      cell(r['state']), age(r.get('ready_since'), now), cell(next_action)]) + ' |')
+                                      cell(r['state']), age(r.get('admitted_at') or
+                                          (r.get('ready_since') if r['state'] == 'ready-for-human' else None), now), cell(next_action)]) + ' |')
     if not selected_rows(rows, user):
         lines += ['', 'No matching PRs.']
     return '\n'.join(lines) + '\n'
@@ -1066,7 +1109,21 @@ def telemetry_states(policy, snapshots, now, payload):
 def evaluate_snapshots(policy, context, candidates, snapshots, now, payload=None):
     """Use the same policy decisions for local enforcement and combined reports."""
     states = telemetry_states(policy, snapshots, now, payload)
-    admissions = admit(policy, candidates, now)
+    head_counts = Counter(pr['head'] for pr in context)
+    observations = {pr['number']: evaluate(policy, pr, effective_admission(pr), now,
+                                          states.get(pr['number']), slot_gate=False) for pr in snapshots}
+    indexed = []
+    for pr in candidates:
+        observed = observations.get(pr['number'])
+        if (observed is not None and head_counts[pr['head']] <= 1 and not pr.get('reservation_held')
+                and observed['state'] != 'configuration-error'):
+            observed = dict(observed)
+            if observed['state'] == 'ready-for-human' and not observed['reviewers']:
+                observed['state'] = 'ineligible'
+            indexed.append(dict(pr, slot_observation=observed))
+        else:
+            indexed.append(pr)
+    admissions = admit(policy, indexed, now)
     # More than five persisted admissions is a race between two runs for one
     # author. admit() keeps the five oldest, deterministically, and the surplus
     # returns to waiting for a slot on its next write — marking the whole
@@ -1074,11 +1131,14 @@ def evaluate_snapshots(policy, context, candidates, snapshots, now, payload=None
     for author in sorted(admission_conflicts(policy, candidates)):
         print(f'{author}: more than five persisted admissions; keeping the five oldest', file=sys.stderr)
     rows = []
-    head_counts = Counter(pr['head'] for pr in context)
     for pr in snapshots:
         result = evaluate(policy, pr, admissions.get(pr['number']), now, states.get(pr['number']))
+        if not governs(policy, trunk(pr)):
+            result.update(state='not-governed', status='pending', admitted_at=None, ready_since=None,
+                          reviewers=[], slot_occupied=False)
         if head_counts[pr['head']] > 1:
-            result.update(state='configuration-error', status='error', reviewers=[], objectors=[], ready_since=None)
+            result.update(state='configuration-error', status='error', reviewers=[], objectors=[],
+                          admitted_at=effective_admission(pr), slot_occupied=bool(effective_admission(pr)))
             result['blockers'].append('Another open PR shares this head; commit-scoped status is ambiguous')
         result['repository'] = policy['repository']
         rows.append(result)
@@ -1096,6 +1156,10 @@ def run(argv=None):
                         help='checkout of the governed repository, for path and CODEOWNERS checks')
     parser.add_argument('--policy', type=Path, help='explicit policy file instead of the registry entry')
     parser.add_argument('--pr', type=int)
+    parser.add_argument('--author', help='canonical author selected by the serialized workflow')
+    parser.add_argument('--numbers', help='JSON array of frozen discovery targets')
+    parser.add_argument('--failure-scope', choices=['event', 'bounded', 'all'], default='event',
+                        help='origin of frozen targets, used to scope failure statuses')
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--waiting-on-build', action='store_true',
                         help='reconcile only pull requests recorded as waiting on a build')
@@ -1104,6 +1168,10 @@ def run(argv=None):
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
+    numbers = json.loads(args.numbers) if args.numbers is not None else None
+    if numbers is not None and (not args.author or not isinstance(numbers, list)
+                                or not numbers or any(type(n) is not int or n < 1 for n in numbers)):
+        parser.error('--numbers requires an author and positive PR numbers')
     if args.pr is not None and args.pr <= 0:
         parser.error('--pr must be positive')
     if args.batch_size is not None and (args.batch_size < 1 or args.command != 'sync' or args.pr is not None):
@@ -1121,6 +1189,9 @@ def run(argv=None):
                        or os.environ.get('PR_REVIEW_AUTOMATION_ENABLED') != 'true'):
         parser.error('apply is restricted to the enabled repository Actions workflow')
     apply = args.apply
+    if apply and (not args.author or numbers is None
+                  or os.environ.get('PR_REVIEW_SERIALIZED_AUTHOR') != args.author):
+        parser.error('apply requires the author job; dispatch the PR Hygiene workflow instead')
     repository_root = args.repository_root.resolve() if args.repository_root else None
     policy = None
     try:
@@ -1142,7 +1213,10 @@ def run(argv=None):
             # A PR event is not permission to turn a configuration failure into
             # a repository-wide status sweep. Batch/full runs have no validated
             # target set yet; fail the job without changing any PR status.
-            _mark_configuration_error(args.repo, policy, args.pr)
+            targets = ([args.pr] if args.pr is not None else
+                       numbers if args.author and args.failure_scope == 'event' else [])
+            for target in targets:
+                _mark_configuration_error(args.repo, policy, target, args.author if args.pr is None else None)
         raise
     if args.command == 'validate':
         print('Policy schema and paths are valid.' if repository_root else 'Policy schema is valid.')
@@ -1166,17 +1240,26 @@ def run(argv=None):
     read_at = utc_now()
     context, candidates, snapshots = collect(api, policy, args.pr, apply=apply,
                                            reconcile_author=args.command == 'sync', batch_size=args.batch_size,
-                                           waiting_on_build=args.waiting_on_build)
+                                           waiting_on_build=args.waiting_on_build,
+                                           **({'author': args.author, 'numbers': numbers,
+                                               'failure_scope': args.failure_scope} if args.author else {}))
     now = utc_now()
     # Read the review system's public page once per run, never inside evaluation:
     # that runs twice per publication and must give the same answer both times.
     payload = telemetry.fetch() if policy.get('bot_timeouts') else None
     rows = evaluate_snapshots(policy, context, candidates, snapshots, now, payload)
+    if apply:
+        by_number = {row['number']: row for row in rows}
+        snapshots.sort(key=lambda pr: (not (recorded_reservation(pr)
+                                           and not by_number[pr['number']].get('admitted_at')), pr['number']))
     nudged = 0
     failed = []
     confirmed = set()
     checked_labels = []
-    for pr, result in zip(snapshots, rows):
+    published_rows = []
+    for pr in snapshots:
+        result = next(row for row in evaluate_snapshots(policy, context, candidates, snapshots, now, payload)
+                      if row['number'] == pr['number']) if apply else next(r for r in rows if r['number'] == pr['number'])
         if args.command == 'sync':
             try:
                 if apply:
@@ -1198,18 +1281,28 @@ def run(argv=None):
                     for candidate in candidates:
                         if candidate['number'] == pr['number']:
                             candidate['controller_state'] = written
+                    pr['controller_state'] = written
+                elif apply and recorded_reservation(pr) and not result.get('admitted_at'):
+                    for candidate in candidates:
+                        if candidate['number'] == pr['number']:
+                            candidate['reservation_held'] = True
             except GitHubError as error:
                 # Every pull request selected gets its turn. Stopping at the
                 # first failure left the rest with whatever status they had —
                 # on a full pass, possibly a passing one from before the check
                 # became the gate.
                 failed.append(pr['number'])
+                for candidate in candidates:
+                    if candidate['number'] == pr['number']:
+                        candidate['reservation_held'] = True
                 print(f"PR #{pr['number']}: {error}", file=sys.stderr)
                 if apply:
                     try:
                         api.post_status(pr['head'], 'error', 'Policy reconciliation failed; inspect workflow log')
                     except GitHubError:
                         print(f"PR #{pr['number']}: unable to publish the failure either", file=sys.stderr)
+        published_rows.append(result)
+    rows = published_rows
     if args.command == 'sync':
         # When statuses are applied, only a verdict whose status is now on its
         # head is handed over. One that failed carries an error there, and one
@@ -1223,7 +1316,10 @@ def run(argv=None):
     # A sweep tidies what it passes; a run aimed at one pull request does not
     # go looking through the repository.
     if args.pr is None:
-        clear_marks(api, policy, context, apply and args.command == 'sync')
+        held = {pr['number'] for pr in candidates if recorded_reservation(pr)} if apply else set()
+        cleanup = [pr for pr in context if (not args.author or pr['author'].casefold() == args.author.casefold())
+                   and pr['number'] not in held]
+        clear_marks(api, policy, cleanup, apply and args.command == 'sync')
     rows.sort(key=lambda r: (r['state'] != 'ready-for-human', r.get('ready_since') or now, r['number']))
     if args.format == 'json':
         print(json.dumps({'generated_at': now, 'pull_requests': selected_rows(rows, args.user)}, indent=2))

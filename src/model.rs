@@ -210,6 +210,12 @@ pub struct PolicyState {
     /// parsed leniently so one odd value cannot drop the whole export.
     #[serde(default)]
     pub ready_since: Option<String>,
+    /// Start of actual human review; eligibility may predate admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admitted_at: Option<String>,
+    /// Absent in exports made before review-slot accounting was available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_occupied: Option<bool>,
     /// Every touched area: who may approve it and who has, on the current head.
     #[serde(default, deserialize_with = "null_as_default")]
     pub approvals: Vec<AreaApproval>,

@@ -18,6 +18,31 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/pr-review-reusable.yml'
 
 
+class AuthorSerializationTests(unittest.TestCase):
+    def test_all_mutation_paths_share_repository_author_concurrency(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        self.assertNotIn('concurrency', workflow)
+        discover, writer = workflow['jobs']['discover'], workflow['jobs']['reconcile']
+        self.assertEqual(writer['needs'], 'discover')
+        self.assertIs(writer['strategy']['fail-fast'], False)
+        self.assertEqual(writer['concurrency'], dict(group='pr-review-author-${{ github.repository }}-${{ matrix.author }}',
+                                                     queue='max', **{'cancel-in-progress': False}))
+        self.assertIn("needs.discover.outputs.authors != '[]'", writer['if'])
+        step = next(s for s in discover['steps'] if s.get('id') == 'authors')
+        self.assertEqual(step['env']['PR_REVIEW_DISCOVER'], 'true')
+        self.assertNotIn('--apply', step['run'])
+        env = next(s for s in writer['steps'] if s.get('name') == 'Reconcile with repository-local credentials')['env']
+        self.assertEqual(env['PR_REVIEW_SERIALIZED_AUTHOR'], '${{ matrix.author }}')
+        self.assertEqual(env['PR_REVIEW_TARGETS'], '${{ toJSON(matrix.numbers) }}')
+
+    def test_discovery_and_writer_authenticate_their_own_reusable_job(self):
+        for job in yaml.safe_load(WORKFLOW.read_text())['jobs'].values():
+            step = next(s for s in job['steps'] if s.get('id') == 'target')
+            self.assertEqual(step['env']['WORKFLOW_REVISION'], '${{ job.workflow_sha }}')
+            self.assertEqual(step['env']['WORKFLOW_REFERENCE'], '${{ job.workflow_ref }}')
+            self.assertIn('compare/master...', step['run'])
+
+
 class TargetCheckoutTests(unittest.TestCase):
     """The clone of the governed repository and the engine's view of it must agree.
 

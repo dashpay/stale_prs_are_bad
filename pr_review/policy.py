@@ -207,20 +207,32 @@ def effective_admission(pr):
     return recorded
 
 
+def recorded_reservation(pr):
+    """A stored reservation stays held until request cleanup commits its release."""
+    return (pr.get('controller_state') or {}).get('admitted_at')
+
+
 def admit(policy, prs, nowISO):
     validate_policy(policy)
     _time(nowISO)
     grouped = defaultdict(list)
     for pr in prs:
-        if pr['state'] == 'open' and not pr['draft'] and governs(policy, trunk(pr)):
+        record = pr.get('slot_observation', pr.get('controller_state')) or {}
+        unknown = 'slot_observation' not in pr and recorded_reservation(pr)
+        eligible = not pr['draft'] and governs(policy, trunk(pr)) and record.get('state') in {'ready-for-human', 'too-many-open-prs'}
+        if (pr['state'] == 'open' and not machine_author(policy, pr)
+                and (pr.get('reservation_held') or unknown or eligible)):
             grouped[pr['author'].lower()].append(pr)
     result = {}
     for candidates in grouped.values():
         def order(pr):
-            admitted = effective_admission(pr)
-            return (0, _time(admitted), pr['number']) if admitted else (1, _time(pr['created_at']), pr['number'])
+            record = pr.get('slot_observation', pr.get('controller_state')) or {}
+            admitted = record.get('admitted_at') if 'slot_observation' in pr else recorded_reservation(pr)
+            since = record.get('ready_since') or nowISO
+            return (0, _time(admitted), pr['number']) if admitted else (1, _time(since), pr['number'])
         for pr in sorted(candidates, key=order)[:policy['max_active_prs']]:
-            result[pr['number']] = effective_admission(pr) or nowISO
+            record = pr.get('slot_observation', pr.get('controller_state')) or {}
+            result[pr['number']] = record.get('admitted_at') or nowISO
     return result
 
 
@@ -295,7 +307,7 @@ def fingerprint(pr):
     relevant = copy.deepcopy(pr)
     # The description carries this controller's own checklist, an effect.
     for name in ('controller_state', 'controller_comment_id', 'controller_diff',
-                 'labels', 'requested_reviewers', 'build', 'body'):
+                 'labels', 'requested_reviewers', 'ready_published', 'build', 'body'):
         relevant.pop(name, None)
     # This controller's own comments are effects, not evidence: counting them
     # would make writing one look like the world changed underneath the write.
@@ -797,7 +809,7 @@ def _checklist(**items):
     return [dict(item=name, **facts) for name, facts in items.items()]
 
 
-def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
+def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None, *, slot_gate=True):
     result = {k: pr.get(k) for k in ('number', 'head', 'author', 'title', 'url')}
     result.update(state='configuration-error', status='error', blockers=[], reviewers=[], objectors=[], areas=[],
                   ready_since=None, admitted_at=admitted_at, bot_completed_at=None, self_reviewed_at=None,
@@ -823,6 +835,16 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
 
     def stop(state, *reasons, status='pending'):
         result.update(state=state, status=status, blockers=list(reasons) + notes)
+        if state == "too-many-open-prs":
+            result["reviewers"] = []
+            result["objectors"] = []
+        if state == 'configuration-error':
+            previous = pr.get('controller_state') or {}
+            result['admitted_at'] = effective_admission(pr)
+            result['ready_since'] = previous.get('ready_since')
+        if state not in {'ready-for-human', 'too-many-open-prs', 'configuration-error'}:
+            result.update(admitted_at=None, ready_since=None)
+        result['slot_occupied'] = bool(result['admitted_at']) and not machine_author(policy, pr)
         return result
 
     try:
@@ -1206,18 +1228,34 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         needed.update(u for u in objectors if u != author and _may_object(permissions, u) and u not in BOTS)
         human = bool(needed or objectors or stranded)
         previous = pr.get('controller_state') or {}
-        # Latching on the recorded state, not on ready_since: a pull request
-        # can be ready with no ready_since yet, on the first run that makes
-        # it ready, and that one would otherwise be sent back.
-        # Ever ready for this head, not still ready. The recorded state is
-        # rewritten on every run, so a pull request that passed through any
-        # other state would come back needing a green build again — and one
-        # unresolved bot thread is enough to do that.
-        was_ready = bool(pr.get('ready_published')
-                         or (previous.get('state') == 'ready-for-human' and previous.get('head') == pr['head']))
+        # Only an uninterrupted human review episode carries its invitation
+        # through a CI rerun. Returning to the author starts that check over.
+        episode_start = previous.get('ready_since') or effective_admission(pr)
+        objections_since = list(objectors.values()) + [r['submitted_at'] for r in pr['reviews']
+            if r['state'].upper() == 'CHANGES_REQUESTED' and r['user'].lower() not in BOTS | {author}
+            and _may_object(permissions, r['user'].lower())]
+        interrupted = bool(episode_start and any(_time(at) > _time(episode_start) for at in objections_since))
+        continuous = (not interrupted and previous.get('state') in {'ready-for-human', 'configuration-error'} and effective_admission(pr)
+                      and previous.get('head') in reviewed)
+        was_ready = bool((machine_author(policy, pr) and pr.get('ready_published')) or continuous)
         build = pr['build']
         if human:
-            if not admitted_at and not machine_author(policy, pr):
+            if not was_ready and build != 'green':
+                gate('waiting-build',
+                     'The build must pass before a human is asked' if build == 'failed'
+                     else 'Waiting for the build to finish')
+            eligible = first is None and bool(needed)
+            if eligible:
+                same_episode = (not interrupted and previous.get('state') in {'ready-for-human', 'too-many-open-prs', 'configuration-error'}
+                                and previous.get('head') in reviewed
+                                and not (pr.get('lifecycle_at') and previous.get('ready_since')
+                                         and _time(previous['ready_since']) <= _time(pr['lifecycle_at'])))
+                result['ready_since'] = (previous.get('ready_since') if same_episode else None) or nowISO
+                if not slot_gate and not same_episode:
+                    result['admitted_at'] = None
+                result['reviewers'] = sorted(people.get(u,u) for u in needed)
+                result['objectors'] = sorted(people.get(u,u) for u in objectors if u in needed)
+            if slot_gate and eligible and not admitted_at and not machine_author(policy, pr):
                 # Five at a time per author is a limit on human attention, so
                 # it applies here, where a human would be asked, and not to a
                 # pull request that needs none. An account that opens pull
@@ -1225,28 +1263,6 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 # costs reviewers is governed by the approvals it still needs,
                 # not by a queue its author never feels.
                 gate('too-many-open-prs', 'Human review is still required; automatic reviewer requests are paused until a review slot is available')
-            if not was_ready and build != 'green':
-                # Green before a human is asked; red afterwards does not take it
-                # back, so a flake cannot withdraw a review request already sent
-                # or drop its author out of a slot.
-                gate('waiting-build',
-                     'The build must pass before a human is asked' if build == 'failed'
-                     else 'Waiting for the build to finish')
-            if first is None:
-                result['reviewers'] = sorted(people.get(u,u) for u in needed)
-                # Who among them is asked because of their own objection, so
-                # every surface can say "re-review" rather than an area.
-                result['objectors'] = sorted(people.get(u,u) for u in objectors if u in needed)
-                if was_ready and previous.get('ready_since'):
-                    _time(previous['ready_since'])
-                    result['ready_since'] = previous['ready_since']
-                elif previous.get('admitted_at') or machine_author(policy, pr):
-                    # A machine author holds no slot, so admission is never
-                    # recorded for it — and keying on admission left exactly
-                    # the pull requests this exemption surfaces with no waiting
-                    # time at all, reported as "not recorded" for ever and
-                    # sorted for ever as the freshest thing in the queue.
-                    result['ready_since'] = nowISO
             reasons = ['Human approval or objection resolution is required']
             if stranded:
                 reasons.append('Nobody may approve ' + ', '.join(sorted(stranded))
@@ -1269,7 +1285,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                              on_their_behalf=sorted(set(on_their_behalf)),
                              address=[line for line in objection_lines
                                       if line.split(' ', 1)[0].lower() in unanswered or self_time is None]),
-            slot=dict(done=not human or bool(admitted_at) or machine_author(policy, pr),
+            slot=dict(done=first is None or first[0] != 'too-many-open-prs',
                       limit=policy['max_active_prs']),
             build=dict(done=build == 'green', state=build, latched=was_ready and human),
             approvals=dict(done=not human, areas=approvals,

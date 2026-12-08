@@ -404,6 +404,8 @@ class PolicyTests(unittest.TestCase):
         pr.update(base='chore/gitleaks-clean-tree', stack_base='v4.2-dev')
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-to-merge')
         # It asks for a human's attention like any other, so it takes a slot.
+        self.assertEqual(admit(p, [pr], NOW), {})
+        pr['controller_state'] = {'state': 'too-many-open-prs', 'ready_since': NOW, 'admitted_at': None}
         self.assertEqual(admit(p, [pr], NOW), {1: NOW})
         # The same branch outside a stack is somebody's feature branch, and
         # GitHub holds it to nothing of the trunk's.
@@ -1238,6 +1240,8 @@ class PolicyTests(unittest.TestCase):
                                       state='waiting-bots', ready_since=None)
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'waiting-build')
         pr['ready_published'] = True
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'waiting-build')
+        pr['controller_state'].update(state='ready-for-human', ready_since=NOW)
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-for-human')
 
     def test_the_build_is_not_evidence_that_can_change_under_a_write(self):
@@ -1582,7 +1586,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_sixth_waits_without_blocking_admitted_five(self):
         p, pr = fixture()
-        prs = [dict(copy.deepcopy(pr),number=n) for n in range(1,7)]
+        prs = [dict(copy.deepcopy(pr),number=n,controller_state={'state':'too-many-open-prs', 'ready_since': NOW, 'admitted_at': None}) for n in range(1,7)]
         prs[-1]['controller_state'] = {'admitted_at':'2026-09-10T01:00:00Z'}
         slots = admit(p,prs,NOW)
         self.assertEqual(set(slots), {1,2,3,4,6})
@@ -1683,9 +1687,10 @@ class PolicyTests(unittest.TestCase):
 
     def test_draft_releases_sticky_slot_and_retargeted_pr_is_excluded(self):
         p, pr = fixture()
-        prs = [dict(copy.deepcopy(pr),number=n) for n in range(1,7)]
+        prs = [dict(copy.deepcopy(pr),number=n,controller_state={'state':'too-many-open-prs', 'ready_since': NOW, 'admitted_at': None}) for n in range(1,7)]
         prs[0]['draft'] = True
         prs[0]['controller_state'] = {'admitted_at':NOW}
+        prs[0]['slot_observation'] = {'state': 'draft', 'admitted_at': None}
         self.assertEqual(set(admit(p,prs,NOW)), {2,3,4,5,6})
         prs[1]['base'] = 'another-branch'
         self.assertNotIn(2,admit(p,prs,NOW))
@@ -1716,9 +1721,10 @@ class PolicyTests(unittest.TestCase):
 
     def test_reopened_pr_does_not_retain_slot_from_previous_open_cycle(self):
         p, pr = fixture()
-        prs = [dict(copy.deepcopy(pr),number=n) for n in range(1,7)]
+        prs = [dict(copy.deepcopy(pr),number=n,controller_state={'state':'too-many-open-prs', 'ready_since': NOW, 'admitted_at': None}) for n in range(1,7)]
         prs[-1]['controller_state'] = {'admitted_at':'2026-09-10T01:00:00Z'}
         prs[-1]['lifecycle_at'] = '2026-09-11T01:00:00Z'
+        prs[-1]['slot_observation'] = {'state': 'too-many-open-prs', 'ready_since': NOW, 'admitted_at': None}
         self.assertEqual(set(admit(p,prs,NOW)),{1,2,3,4,5})
 
     def test_coderabbit_quoted_marker_text_is_not_a_completion_receipt(self):

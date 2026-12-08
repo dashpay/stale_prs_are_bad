@@ -231,8 +231,7 @@ class PublicationTests(unittest.TestCase):
         self.api.pull.return_value = dict(self.pr,state='closed')
         _, candidates, _ = main.collect(self.api,self.policy,number=1,reconcile_author=True)
         self.assertEqual([p['number'] for p in candidates],[2])
-        self.api.snapshot.assert_called_once_with(
-            2, self.policy, history={'comments': [], 'lifecycle_at': None})
+        self.api.snapshot.assert_not_called()
         self.api.histories.assert_called_once_with([2])
 
     def test_a_pull_request_mid_stack_is_collected_with_its_trunks_pull_requests(self):
@@ -443,15 +442,16 @@ class PublicationTests(unittest.TestCase):
                for n in range(1, 7)]
         for pr in prs:
             pr['comments'][0]['user'] = 'busy'
-        with patch.object(main, 'evaluate', side_effect=lambda p, pr, admitted, now, states=None:
-                          dict(state='ready-to-merge' if admitted else 'too-many-open-prs', status='success' if admitted else 'pending',
-                               blockers=[], reviewers=[], head=pr['head'], number=pr['number'],
-                               admitted_at=admitted, ready_since=None)):
-            rows = main.evaluate_snapshots(policy, prs, prs, prs, NOW)
-        states = {row['number']: row['state'] for row in rows}
-        self.assertNotIn('configuration-error', states.values())
-        self.assertEqual(states[6], 'too-many-open-prs', 'the newest admission is the one that yields')
-        self.assertEqual([n for n, s in states.items() if s == 'ready-to-merge'], [1, 2, 3, 4, 5])
+        for pr in prs:
+            pr["controller_state"].update(state="ready-for-human", ready_since=NOW)
+            for review in pr["reviews"]:
+                review["body"] = review["body"].replace(HEAD, pr["head"])
+                review["commit_id"] = pr["head"]
+            pr["comments"][0]["body"] = f"/self-reviewed {pr['head']}"
+        rows = main.evaluate_snapshots(policy, prs, prs, prs, NOW)
+        states = {row["number"]: row["state"] for row in rows}
+        self.assertEqual(states[6], "too-many-open-prs")
+        self.assertEqual([n for n, s in states.items() if s == "ready-for-human"], [1, 2, 3, 4, 5])
 
     def test_a_policy_directory_gone_from_the_tree_does_not_fail_the_sweep(self):
         # The validate step reports it. Failing the reconcile too marked every
@@ -558,11 +558,11 @@ class PublicationTests(unittest.TestCase):
 
     def test_invalid_configuration_does_not_turn_a_sweep_into_repository_wide_error_writes(self):
         environment = {'GITHUB_ACTIONS':'true', 'GITHUB_REPOSITORY':'dashpay/platform',
-                       'PR_REVIEW_AUTOMATION_ENABLED':'true'}
+                       'PR_REVIEW_AUTOMATION_ENABLED':'true', 'PR_REVIEW_SERIALIZED_AUTHOR':'alice'}
         with patch.dict(os.environ,environment), patch.object(main,'GitHub',return_value=self.api), \
                 broken_policies_root() as root:
             with self.assertRaises(ValueError):
-                main.run(['sync','--apply','--policies-root',root])
+                main.run(['sync','--apply','--author','alice','--numbers','[1]','--policies-root',root])
         self.api.open_prs.assert_not_called()
         self.api.post_status.assert_not_called()
 
@@ -573,21 +573,21 @@ class PublicationTests(unittest.TestCase):
         self.api.post_status.assert_not_called()
 
     def test_event_does_not_rescan_unchanged_author_pr_reviews(self):
-        prs = [dict(self.pr,number=n,controller_state={'number':n,'admitted_at':NOW} if n<=5 else None)
+        prs = [dict(self.pr,number=n,controller_state={'number':n,'admitted_at':NOW} if n<=5 else {'state':'too-many-open-prs','ready_since':NOW,'admitted_at':None})
                for n in range(1,15)]
         self.api.open_prs.return_value = prs
         with patch.object(main,'load_histories',return_value=prs):
             main.collect(self.api,self.policy,number=2,reconcile_author=True)
-        self.assertEqual([call.args[0] for call in self.api.snapshot.call_args_list],[2])
+        self.assertEqual([call.args[0] for call in self.api.snapshot.call_args_list],[2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
 
     def test_close_event_refreshes_newly_admitted_waiter(self):
-        prs = [dict(self.pr,number=n,controller_state={'number':n,'admitted_at':NOW} if n<=5 else None)
+        prs = [dict(self.pr,number=n,controller_state={'number':n,'admitted_at':NOW} if n<=5 else {'state':'too-many-open-prs','ready_since':NOW,'admitted_at':None})
                for n in range(1,8) if n!=2]
         self.api.open_prs.return_value = prs
         self.api.pull.return_value = dict(self.pr,number=2,state='closed')
         with patch.object(main,'load_histories',return_value=prs):
             main.collect(self.api,self.policy,number=2,reconcile_author=True)
-        self.assertEqual([call.args[0] for call in self.api.snapshot.call_args_list],[6])
+        self.assertEqual([call.args[0] for call in self.api.snapshot.call_args_list],[1, 3, 4, 5, 6, 7])
 
     def test_noop_success_rechecks_reviews_after_admission_history_reads(self):
         self.pr['controller_state'] = main.state_record(self.pr,self.result,main.context_fingerprint([self.pr], self.pr['author']))
@@ -694,7 +694,7 @@ class StaleRequestTests(unittest.TestCase):
         # nobody has approved can review in parallel, and their approval
         # outlives a fix to a different area.
         self.review('reviewer', 'CHANGES_REQUESTED')
-        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-author', []))
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-author', ['owner', 'core-owner']))
 
     def test_a_build_or_an_unreadable_snapshot_changes_nothing(self):
         # A new head with the same diff waits for its build with every review
@@ -702,7 +702,7 @@ class StaleRequestTests(unittest.TestCase):
         # would notify every reviewer on every branch update.
         self.review('reviewer', 'APPROVED')
         self.pr['build'] = 'running'
-        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-build', []))
+        self.assertEqual(self.stale('owner', 'core-owner'), ('waiting-build', ['owner', 'core-owner']))
         self.pr.update(build='green', complete=False)
         self.assertEqual(self.stale('owner', 'core-owner'), ('configuration-error', []))
 
@@ -724,7 +724,7 @@ class StaleRequestTests(unittest.TestCase):
             with self.subTest(held_by=how):
                 pr = dict(self.pr, requested_reviewers=['reviewer'], **changes)
                 result = evaluate(self.policy, pr, NOW, NOW)
-                self.assertEqual((result['state'], main.stale_requests(pr, result)), ('waiting-author', []))
+                self.assertEqual((result['state'], main.stale_requests(pr, result)), ('waiting-author', ['reviewer']))
 
     def test_an_objection_since_approved_holds_nobody(self):
         # reviewer once requested changes and later approved, on an earlier

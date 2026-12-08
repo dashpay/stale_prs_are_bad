@@ -659,7 +659,7 @@ class PublishTests(unittest.TestCase):
             with self.subTest(build=build):
                 pr['build'] = build
                 result = evaluate(self.policy, pr, None, NOW)
-                self.assertEqual(main.status_description(result), 'Missing human approval')
+                self.assertEqual(main.status_description(result), 'waiting-build')
                 self.assertIn('- [ ] Build ' + build, main.checklist_block(result))
                 approved = copy.deepcopy(pr)
                 approved['reviews'].append(dict(id=4, user='owner', state='APPROVED', commit_id=HEAD,
@@ -1326,7 +1326,7 @@ class RecordTests(unittest.TestCase):
         pr['comments'][-1] = dict(forged, updated_at=LATER, edited_at=LATER, edited_by='github-actions[bot]',
                                   body=GitHub.state_comment_body(record, text, diff))
         self.assertEqual(read(pr)['controller_comment_id'], 50)
-        self.assertEqual(pr['controller_state']['admitted_at'], NOW)
+        self.assertIsNone(pr['controller_state']['admitted_at'])
         api = self.publish(pr, evaluate(self.policy, pr, NOW, LATER))
         api.upsert_state.assert_not_called()
 
@@ -1443,7 +1443,9 @@ class SecondReviewTests(unittest.TestCase):
         api.snapshot.return_value = copy.deepcopy(pr)
         api.pull.return_value = copy.deepcopy(pr)
         api.open_prs.return_value = [copy.deepcopy(pr)]
-        with patch.object(main, 'load_histories', side_effect=lambda a, s: [copy.deepcopy(pr)]), \
+        current = copy.deepcopy(pr)
+        api.upsert_state.side_effect = lambda number, state, *args: current.update(controller_state=state)
+        with patch.object(main, 'load_histories', side_effect=lambda a, s: [copy.deepcopy(current)]), \
              patch.object(main, 'utc_now', return_value=now):
             main.publish(api, self.policy, pr, result, [pr], apply=True)
         return api

@@ -178,7 +178,7 @@ class Poster:
             if self.author_moves is None:
                 stages = self.json('/api/v1/stages')['stages']
                 self.author_moves = {s['stage'] for s in stages if s['in_flow'] and s['owner'] == 'author'}
-            return any(pr['stage'] in self.author_moves for pr in person['authored'])
+            return any(pr['stage'] in self.author_moves or pr['stage'] == 'queued' for pr in person['authored'])
         except (KeyError, TypeError):
             raise Failed('the service answered in a shape this script does not know') from None
 

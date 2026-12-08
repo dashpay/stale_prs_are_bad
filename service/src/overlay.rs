@@ -121,6 +121,7 @@ pub fn overlay(
             }
         }
     }
+    board::refresh_review_slots(&mut out.people, &out.prs);
     out
 }
 
@@ -141,11 +142,20 @@ fn apply(
     // Entered its stage after the snapshot: at the push that first showed
     // it there. Still in the snapshot's stage: when the snapshot says. Moved
     // since, but first seen there by this PR's first push: at that push.
-    let since = match v.stage_seen_at.filter(|at| *at > data_as_of) {
+    let recorded = match stage {
+        Stage::Review => board::review_started(state),
+        Stage::Queued => state
+            .ready_since
+            .as_ref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.with_timezone(&Utc)),
+        _ => None,
+    };
+    let since = recorded.or(match v.stage_seen_at.filter(|at| *at > data_as_of) {
         Some(at) => Some(at),
         None if stage == p.stage => None,
         None => Some(v.read_at),
-    };
+    });
     let out = stages.iter().find(|s| s.stage == stage);
     if let Some(since) = since {
         if out.is_some_and(|s| s.entry_recorded) {
@@ -164,6 +174,7 @@ fn apply(
     }
     p.stage = stage;
     p.engine_state = Some(state.state.clone());
+    p.slot_occupied = state.slot_occupied;
     p.draft = state.state == "draft";
     p.next_action = state.blockers.first().cloned();
     p.blockers = state.blockers.clone();
@@ -267,6 +278,58 @@ mod tests {
         };
         let out = overlay(&v, &[mergeable(as_of)], &[open], Utc::now());
         assert_eq!(out, v);
+    }
+
+    #[test]
+    fn pushed_occupancy_is_separate_from_wip_and_queue_wait() {
+        let v = view();
+        let mut pushed = mergeable(v.generated_at + chrono::Duration::hours(1));
+        pushed.verdict.state = "ready-for-human".into();
+        pushed.verdict.slot_occupied = Some(true);
+        pushed.verdict.ready_since =
+            Some((v.generated_at - chrono::Duration::days(2)).to_rfc3339());
+        pushed.verdict.admitted_at = Some(pushed.read_at.to_rfc3339());
+        let out = overlay(&v, &[pushed.clone()], &[], pushed.read_at);
+        let pr = out.prs.iter().find(|p| p.number == 3000).unwrap();
+        assert_eq!(pr.since, Some(pushed.read_at));
+        let author = out
+            .people
+            .iter()
+            .find(|p| Some(p.login.as_str()) == pr.author.as_deref())
+            .unwrap();
+        assert_eq!(author.review_slots[&pushed.repo].occupied, 1);
+        assert_eq!(
+            author.wip,
+            v.people
+                .iter()
+                .find(|p| p.login == author.login)
+                .unwrap()
+                .wip
+        );
+        pushed.verdict.state = "too-many-open-prs".into();
+        pushed.verdict.slot_occupied = Some(false);
+        pushed.verdict.admitted_at = None;
+        let out = overlay(&v, &[pushed.clone()], &[], pushed.read_at);
+        let author = out.people.iter().find(|p| p.login == author.login).unwrap();
+        assert_eq!(author.review_slots[&pushed.repo].occupied, 0);
+        assert_eq!(author.review_slots[&pushed.repo].queued, 1);
+    }
+
+    #[test]
+    fn legacy_and_exempt_pushes_preserve_the_known_human_review_start() {
+        let v = view();
+        let start = v.generated_at - chrono::Duration::hours(2);
+        for occupied in [None, Some(false)] {
+            let mut pushed = mergeable(v.generated_at + chrono::Duration::hours(1));
+            pushed.verdict.state = "ready-for-human".into();
+            pushed.verdict.ready_since = Some(start.to_rfc3339());
+            pushed.verdict.admitted_at = occupied
+                .is_none()
+                .then(|| (start - chrono::Duration::days(7)).to_rfc3339());
+            pushed.verdict.slot_occupied = occupied;
+            let out = overlay(&v, &[pushed.clone()], &[], pushed.read_at);
+            assert_eq!(out.pr("dashpay/platform#3000").unwrap().since, Some(start));
+        }
     }
 
     /// Thresholds come from the view's stages and time runs to `now`.

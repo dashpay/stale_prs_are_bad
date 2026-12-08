@@ -19,12 +19,14 @@ class ConfigurationIsolationTests(unittest.TestCase):
         self.other = dict(self.pr, number=2, head='b' * 40, author='another-author')
         self.api.open_prs.return_value = [self.pr, self.other]
         self.environment = {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': 'dashpay/platform',
-                            'PR_REVIEW_AUTOMATION_ENABLED': 'true', 'GITHUB_RUN_ID': '36384504598'}
+                            'PR_REVIEW_AUTOMATION_ENABLED': 'true', 'PR_REVIEW_SERIALIZED_AUTHOR': 'alice', 'GITHUB_RUN_ID': '36384504598'}
 
     def run_invalid(self, selection=('--pr', '1'), apply=True):
         with patch.dict(os.environ, self.environment), patch.object(main, 'GitHub', return_value=self.api):
             with broken_policies_root(self.policy) as root, self.assertRaises(ValueError):
-                main.run(['sync', '--policies-root', root, *selection] + (['--apply'] if apply else []))
+                failure_scope = 'event' if selection[:1] == ('--pr',) else 'bounded'
+                main.run(['sync', '--policies-root', root, *selection] + (['--apply', '--author', 'alice', '--numbers', '[1]',
+                           '--failure-scope', failure_scope] if apply else []))
 
     def test_unknown_schema_field_invalidates_only_the_explicit_current_head(self):
         self.run_invalid()

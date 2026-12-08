@@ -13,22 +13,139 @@ on:
 # request into it. The caller grants contents: read, pull-requests: write,
 # issues: write and statuses: write, plus id-token: write for the dashboard
 # post; a caller without id-token still reconciles, and its post only warns.
-concurrency:
-  # Per pull request, not per repository: one shared group meant every new event
-  # cancelled whichever run was already queued for a different pull request.
-  # Sweeps use the run id so they never cancel each other either.
-  group: pr-review-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.check_run.pull_requests[0].number || github.run_id }}
-  # A group holds one pending run by default and cancels it when the next event
-  # arrives, so three events on one pull request inside a run's duration turned
-  # it red: a cancelled run renders as a failed check. Queueing them instead
-  # keeps every event's work and cancels nothing. Runs for one pull request stay
-  # serialised, which is what lets each of them read current state and publish
-  # the current answer.
-  queue: max
-  cancel-in-progress: false
 jobs:
-  reconcile:
+  discover:
     if: >-
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (github.event_name != 'push' || github.ref_name == github.event.repository.default_branch)
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
+    outputs:
+      authors: ${{ steps.authors.outputs.authors }}
+    steps:
+      # Before anything runs python3. What `fromisoformat` accepts and which
+      # characters count as whitespace change between minor versions, so the
+      # engine runs on the one Python it is tested with. A runner whose own
+      # python3 is already 3.12 uses it: the short-job runners are single-use,
+      # so installing it would download the same interpreter on every run.
+      - name: Check the runner's Python
+        id: python
+        run: |
+          if python3 -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' 2>/dev/null; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            python3 --version
+          fi
+      - name: Set up Python 3.12
+        if: steps.python.outputs.present != 'true'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Resolve the engine pin, policy branch protection and target branch
+        id: target
+        env:
+          # job.workflow_* identifies this reusable job, not the caller or a
+          # pull request's base branch. github.job_workflow_sha does not exist.
+          # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
+          WORKFLOW_REVISION: ${{ job.workflow_sha }}
+          WORKFLOW_REFERENCE: ${{ job.workflow_ref }}
+          CALLER_REFERENCE: ${{ github.workflow_ref }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+
+          CENTRAL = 'dashpay/stale_prs_are_bad'
+          CALLER = '.github/workflows/pr-review-policy.yml'
+          REUSABLE = f'{CENTRAL}/.github/workflows/pr-review-reusable.yml'.casefold()
+          REF = re.compile(r'[A-Za-z0-9._/-]+')
+
+          def api(path):
+              result = subprocess.run(['gh', 'api', path], capture_output=True, text=True)
+              if result.returncode:
+                  raise SystemExit(f'gh api {path} failed: {result.stderr.strip()[:300]}')
+              return json.loads(result.stdout)
+
+          repo = os.environ['TARGET_REPOSITORY']
+          engine = os.environ.get('WORKFLOW_REVISION', '')
+          reference, _, pin = os.environ.get('WORKFLOW_REFERENCE', '').partition('@')
+          # A caller names the engine by a full commit SHA, or by master: the
+          # protected branch its policies are already read from live. Either
+          # way `engine` is the commit GitHub is running. For a pinned SHA the
+          # check below holds it to master; for a caller on master that check
+          # runs inside the commit it checks, and what protects the branch is
+          # its rulesets — including the one that forbids a `master` tag, which
+          # GitHub would resolve before the branch.
+          if (not re.fullmatch(r'[0-9a-f]{40}', engine)
+                  or reference.casefold() != REUSABLE or pin not in {engine, 'refs/heads/master'}):
+              raise SystemExit('The running reusable workflow must be named by its full commit SHA or by master')
+          caller, _, _ = os.environ.get('CALLER_REFERENCE', '').partition('@')
+          if caller.casefold() != f'{repo}/{CALLER}'.casefold():
+              raise SystemExit('Unexpected caller workflow path')
+
+          default_branch = api(f'repos/{repo}')['default_branch']
+          if not REF.fullmatch(default_branch):
+              raise SystemExit('Unsupported branch name')
+
+          # Never infer executable code from the PR's base branch. A stacked PR
+          # can target an old feature branch with a stale caller; the engine
+          # must still be the revision of the job GitHub is running.
+
+          # Only a reviewed, merged engine may run with a caller's write token.
+          comparison = api(f'repos/{CENTRAL}/compare/master...{engine}')
+          if comparison.get('status') not in {'identical', 'behind'}:
+              raise SystemExit('The pinned engine is not a commit merged to the central default branch; refusing to run it')
+
+          # Policies are read live from the central default branch, so that branch
+          # must be governed by a ruleset before any caller trusts it.
+          rules = api(f'repos/{CENTRAL}/rules/branches/master')
+          kinds = {rule['type'] for rule in rules}
+          reviews = [rule.get('parameters', {}) for rule in rules if rule['type'] == 'pull_request']
+          if not ({'pull_request', 'non_fast_forward', 'deletion'} <= kinds
+                  and any(review.get('required_approving_review_count', 0) >= 1
+                          and review.get('require_code_owner_review') is True for review in reviews)):
+              raise SystemExit('Central policy branch is not protected by the required ruleset; refusing to read policies')
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'branch={default_branch}\nengine={engine}\n')
+          PY
+      - name: Checkout pinned engine
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: dashpay/stale_prs_are_bad
+          ref: ${{ steps.target.outputs.engine }}
+          path: review-engine
+          persist-credentials: false
+      - name: Checkout live policies
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: dashpay/stale_prs_are_bad
+          ref: master
+          path: review-policies
+          sparse-checkout: policies
+          persist-credentials: false
+      - name: Discover bounded author work
+        id: authors
+        working-directory: review-engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_REVIEW_DISCOVER: 'true'
+          PR_REVIEW_AUTOMATION_ENABLED: ${{ vars.PR_REVIEW_AUTOMATION_ENABLED }}
+          PR_REVIEW_SCOPE: ${{ inputs.scope }}
+          PR_REVIEW_POLICIES_ROOT: ${{ github.workspace }}/review-policies/policies
+        run: python3 -m pr_review.event
+  reconcile:
+    needs: discover
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.authors) }}
+    concurrency:
+      group: pr-review-author-${{ github.repository }}-${{ matrix.author }}
+      queue: max
+      cancel-in-progress: false
+    if: >-
+      needs.discover.outputs.authors != '[]' &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
       (github.event_name != 'push' || github.ref_name == github.event.repository.default_branch)
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-latest' }}
@@ -179,6 +296,9 @@ jobs:
         working-directory: review-engine
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_REVIEW_SERIALIZED_AUTHOR: ${{ matrix.author }}
+          PR_REVIEW_TARGETS: ${{ toJSON(matrix.numbers) }}
+          PR_REVIEW_FAILURE_SCOPE: ${{ matrix.failure_scope }}
           PR_REVIEW_AUTOMATION_ENABLED: ${{ vars.PR_REVIEW_AUTOMATION_ENABLED }}
           PR_REVIEW_SCOPE: ${{ inputs.scope }}
           PR_REVIEW_POLICIES_ROOT: ${{ github.workspace }}/review-policies/policies

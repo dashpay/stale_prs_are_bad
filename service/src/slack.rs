@@ -13,7 +13,7 @@ use crate::digest::{
 };
 use crate::view::View;
 use chrono::{DateTime, Utc};
-use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, SinceBasis};
+use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, SinceBasis, Stage};
 
 /// The most items a DM section lists; the rest are on the board.
 const SECTION_ITEMS: usize = 3;
@@ -189,6 +189,17 @@ pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
     if !mine.is_empty() {
         sections.push((format!("*Your move on your PRs ({})*", mine.len()), mine));
     }
+    let queued: Vec<_> = authored(view, person)
+        .into_iter()
+        .filter(|p| p.stage == Stage::Queued)
+        .map(|p| format!("• {} {}", pr_link(p), short_title(&p.title)))
+        .collect();
+    if !queued.is_empty() {
+        sections.push((
+            format!("*Your PRs queued for review ({})*", queued.len()),
+            queued,
+        ));
+    }
     let mut out = head;
     if sections.is_empty() {
         out.push_str("\nNothing waits on you today.\n");
@@ -196,6 +207,20 @@ pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
     for (heading, items) in sections {
         out.push('\n');
         out.push_str(&section(&heading, &items));
+    }
+    for (repo, slots) in &person.review_slots {
+        let limit = view.repo(repo).map_or(5, |r| r.slot_limit);
+        let qualifier = if slots.complete {
+            ""
+        } else {
+            " (observed; partial evidence)"
+        };
+        out.push_str(&format!(
+            "\n{}: {} of {limit} review slots occupied; {} queued{qualifier}\n",
+            clean(repo),
+            slots.occupied,
+            slots.queued
+        ));
     }
     out.push_str(&foot);
     out
