@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from .event import BUILD_SCAN_CRON, SWEEP_CRON
+from .github import MANKI_APP
 from .policy import (ATTESTATION_TRIGGERS, RATE_LIMITED_MARKER, RECEIPT_MARKER, codeowners,
                      validate_policy)
 from .registry import CENTRAL_REPOSITORY, POLICIES, ROOT, entry_for, load_registry, policy_path
@@ -27,6 +28,10 @@ on:
     types: [created, edited]
   pull_request_review:
     types: [submitted, edited, dismissed]
+  check_run:
+    # Manki's verdict is its check, which finishes after the review event that
+    # would otherwise be the last one this controller hears.
+    types: [completed]
   workflow_dispatch:
     inputs:
       scope:
@@ -65,7 +70,9 @@ jobs:
     # the pull request when a run happens, not from the event that started it,
     # so a comment that starts no run is still seen by the next one.
     if: >-
-      github.event_name != 'issue_comment' ||
+      (github.event_name == 'check_run' && github.event.check_run.name == 'Manki' &&
+      github.event.check_run.app.slug == '{MANKI_APP}') ||
+      (github.event_name != 'issue_comment' && github.event_name != 'check_run') ||
 {ATTESTATION_CLAUSES}
       contains(github.event.comment.body, '/skip-bots') ||
       (contains(fromJSON('["coderabbitai", "coderabbitai[bot]"]'), github.event.comment.user.login) &&
