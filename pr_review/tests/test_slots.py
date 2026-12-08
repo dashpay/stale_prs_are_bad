@@ -220,7 +220,7 @@ class SlotReconciliationTests(unittest.TestCase):
             (root / 'platform.json').write_text(json.dumps(self.policy))
             env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY='dashpay/platform', PR_REVIEW_AUTOMATION_ENABLED='true',
                        PR_REVIEW_SERIALIZED_AUTHOR='alice', RUNNER_TEMP='')
-            with patch.dict(os.environ, env), patch.object(main, 'GitHub', return_value=self.api), \
+            with patch.dict(os.environ, env), patch.object(main, 'GitHub', return_value=self.api, state_comment_body=GitHub.state_comment_body), \
                     patch.object(main, 'utc_now', return_value=now), patch.object(main.telemetry, 'fetch', return_value=None), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return main.run(['sync', '--repo', 'dashpay/platform', '--author', 'alice', '--numbers', json.dumps(numbers),

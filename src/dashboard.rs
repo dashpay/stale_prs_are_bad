@@ -644,8 +644,12 @@ fn entered(
     inp: &Inputs<'_>,
 ) -> Option<DateTime<Utc>> {
     if let Some(state) = state.filter(|s| s.slot_occupied.is_some()) {
+        if stage == Stage::Review {
+            if let Some(at) = review_started(state) {
+                return Some(at);
+            }
+        }
         let stamp = match stage {
-            Stage::Review => return review_started(state),
             Stage::Queued => state.ready_since.as_ref(),
             _ => None,
         };
@@ -1537,6 +1541,30 @@ mod tests {
             }],
             comments_read: stages::Coverage::All,
         }
+    }
+
+    #[test]
+    fn stranded_review_retains_recorded_entry_when_optional_clocks_are_absent() {
+        let mut state = engine_state("ready-for-human");
+        state.slot_occupied = Some(false);
+        let engine = HashMap::from([(REPO.to_string(), HashMap::from([(1, state.clone())]))]);
+        let scored = vec![scored(1, "alice", "v5.0-dev", Some(state))];
+        let d = board_with(
+            &scored,
+            &engine,
+            vec![recorded(
+                1,
+                &[
+                    (100, "waiting-author"),
+                    (80, "ready-for-human"),
+                    (1, "ready-for-human"),
+                ],
+            )],
+        );
+        let pr = &d.prs[0];
+        assert_eq!(pr.since, Some(now() - chrono::Duration::hours(80)));
+        assert_eq!(pr.since_basis, Some(SinceBasis::Engine));
+        assert!(pr.lateness.is_some());
     }
 
     #[test]

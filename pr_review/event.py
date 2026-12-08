@@ -68,9 +68,9 @@ def selections(kind, event):
     return [['--pr', str(number)] for number in dict.fromkeys(numbers)]
 
 
-def discover(api, policy, kind, event):
+def discover(api, policy, kind, event, selected=None):
     """Freeze a bounded set of numbers; author identity always comes from GitHub."""
-    selected = selections(kind, event)
+    selected = selections(kind, event) if selected is None else selected
     if not selected:
         return []
     targets = []
@@ -80,6 +80,7 @@ def discover(api, policy, kind, event):
             targets.append(api.pull(int(selection[1])))
             continue
         if listing is None:
+            validate_policy(policy)
             listing = [p for p in api.open_prs() if governs(policy, trunk(p))
                        or set(p.get('labels') or []) & set(STATE_LABELS) or current_checklist(p.get('body'))]
         if selection[:1] == ["--batch-size"]:
@@ -109,10 +110,12 @@ def main():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     repository = os.environ["GITHUB_REPOSITORY"]
     if os.environ.get("PR_REVIEW_DISCOVER") == "true":
-        root = Path(os.environ.get("PR_REVIEW_POLICIES_ROOT", POLICIES))
-        policy = json.loads(policy_path(root, entry_for(load_registry(root), repository)).read_text())
-        validate_policy(policy)
-        matrix = discover(GitHub(repository), policy, os.environ["GITHUB_EVENT_NAME"], event)
+        selected = selections(os.environ['GITHUB_EVENT_NAME'], event)
+        policy = None
+        if any(selection[:1] != ['--pr'] for selection in selected):
+            root = Path(os.environ.get("PR_REVIEW_POLICIES_ROOT", POLICIES))
+            policy = json.loads(policy_path(root, entry_for(load_registry(root), repository)).read_text())
+        matrix = discover(GitHub(repository), policy, os.environ["GITHUB_EVENT_NAME"], event, selected)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             output.write("authors=" + json.dumps(matrix, separators=(",", ":")) + "\n")
         return 0

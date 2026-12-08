@@ -19,6 +19,13 @@ WORKFLOW = ROOT / '.github/workflows/pr-review-reusable.yml'
 
 
 class AuthorSerializationTests(unittest.TestCase):
+    def test_repository_diagnostics_run_once_without_removing_writer_tree_access(self):
+        jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+        diagnostic = 'Check policy paths and CODEOWNERS against the target tree'
+        self.assertEqual([name for name, job in jobs.items() if any(s.get('name') == diagnostic for s in job['steps'])], ['discover'])
+        for job in jobs.values():
+            self.assertTrue(any(s.get('name') == 'Checkout target default branch' for s in job['steps']))
+
     def test_all_mutation_paths_share_repository_author_concurrency(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         self.assertNotIn('concurrency', workflow)
@@ -54,7 +61,9 @@ class TargetCheckoutTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        steps = yaml.safe_load(WORKFLOW.read_text())['jobs']['reconcile']['steps']
+        jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+        steps = jobs['reconcile']['steps'] + [s for s in jobs['discover']['steps']
+                if s.get('name') == 'Check policy paths and CODEOWNERS against the target tree']
         cls.steps = {step['name']: step for step in steps if 'name' in step}
 
     def condition(self, text):

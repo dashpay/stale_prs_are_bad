@@ -123,6 +123,34 @@ jobs:
           path: review-policies
           sparse-checkout: policies
           persist-credentials: false
+      - name: Checkout target default branch
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.schedule == '17 * * * *'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ steps.target.outputs.branch }}
+          path: review-target
+          persist-credentials: false
+      - name: Check policy paths and CODEOWNERS against the target tree
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.schedule == '17 * * * *'
+        working-directory: review-engine
+        continue-on-error: true
+        env:
+          TARGET_REPOSITORY: ${{ github.repository }}
+          PR_REVIEW_POLICIES_ROOT: ${{ github.workspace }}/review-policies/policies
+          PR_REVIEW_REPOSITORY_ROOT: ${{ github.workspace }}/review-target
+        run: |
+          {
+            echo '### Policy configuration'
+            python3 -m pr_review.main validate --repo "$TARGET_REPOSITORY" \
+              --policies-root "$PR_REVIEW_POLICIES_ROOT" --repository-root "$PR_REVIEW_REPOSITORY_ROOT" 2>&1
+            if python3 -m pr_review.main codeowners --check --repo "$TARGET_REPOSITORY" \
+                 --policies-root "$PR_REVIEW_POLICIES_ROOT" --repository-root "$PR_REVIEW_REPOSITORY_ROOT" 2>&1; then
+              echo 'CODEOWNERS matches the policy.'
+            else
+              echo 'CODEOWNERS differs from the policy; regenerate it with pr_review.rollout.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Discover bounded author work
         id: authors
         working-directory: review-engine
@@ -272,26 +300,6 @@ jobs:
           ref: ${{ steps.target.outputs.branch }}
           path: review-target
           persist-credentials: false
-      - name: Check policy paths and CODEOWNERS against the target tree
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.schedule == '17 * * * *'
-        working-directory: review-engine
-        continue-on-error: true
-        env:
-          TARGET_REPOSITORY: ${{ github.repository }}
-          PR_REVIEW_POLICIES_ROOT: ${{ github.workspace }}/review-policies/policies
-          PR_REVIEW_REPOSITORY_ROOT: ${{ github.workspace }}/review-target
-        run: |
-          {
-            echo '### Policy configuration'
-            python3 -m pr_review.main validate --repo "$TARGET_REPOSITORY" \
-              --policies-root "$PR_REVIEW_POLICIES_ROOT" --repository-root "$PR_REVIEW_REPOSITORY_ROOT" 2>&1
-            if python3 -m pr_review.main codeowners --check --repo "$TARGET_REPOSITORY" \
-                 --policies-root "$PR_REVIEW_POLICIES_ROOT" --repository-root "$PR_REVIEW_REPOSITORY_ROOT" 2>&1; then
-              echo 'CODEOWNERS matches the policy.'
-            else
-              echo 'CODEOWNERS differs from the policy; regenerate it with pr_review.rollout.'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
       - name: Reconcile with repository-local credentials
         working-directory: review-engine
         env:

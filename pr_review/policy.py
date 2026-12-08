@@ -215,6 +215,7 @@ def recorded_reservation(pr):
 def admit(policy, prs, nowISO):
     validate_policy(policy)
     _time(nowISO)
+    uncertain_authors = {pr['author'].casefold() for pr in prs if pr.get('reservation_unknown')}
     grouped = defaultdict(list)
     for pr in prs:
         record = pr.get('slot_observation', pr.get('controller_state')) or {}
@@ -232,6 +233,8 @@ def admit(policy, prs, nowISO):
             return (0, _time(admitted), pr['number']) if admitted else (1, _time(since), pr['number'])
         for pr in sorted(candidates, key=order)[:policy['max_active_prs']]:
             record = pr.get('slot_observation', pr.get('controller_state')) or {}
+            if pr['author'].casefold() in uncertain_authors and not record.get('admitted_at'):
+                continue
             result[pr['number']] = record.get('admitted_at') or nowISO
     return result
 
@@ -1234,10 +1237,15 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None, *, slot_gat
         objections_since = list(objectors.values()) + [r['submitted_at'] for r in pr['reviews']
             if r['state'].upper() == 'CHANGES_REQUESTED' and r['user'].lower() not in BOTS | {author}
             and _may_object(permissions, r['user'].lower())]
+        objections_since += [voice['created_at'] for thread in pr['threads'] if thread['author'].lower() not in BOTS
+            for voice in thread.get('voices') or [dict(user=thread['author'], created_at=thread['created_at'])]
+            if voice['user'].lower() not in BOTS | {author} and _may_object(permissions, voice['user'].lower())]
         interrupted = bool(episode_start and any(_time(at) > _time(episode_start) for at in objections_since))
         continuous = (not interrupted and previous.get('state') in {'ready-for-human', 'configuration-error'} and effective_admission(pr)
                       and previous.get('head') in reviewed)
-        was_ready = bool((machine_author(policy, pr) and pr.get('ready_published')) or continuous)
+        machine_ready = machine_author(policy, pr) and (pr.get('ready_published') or
+            (previous.get('state') == 'ready-for-human' and previous.get('head') == pr['head']))
+        was_ready = bool(machine_ready or continuous)
         build = pr['build']
         if human:
             if not was_ready and build != 'green':

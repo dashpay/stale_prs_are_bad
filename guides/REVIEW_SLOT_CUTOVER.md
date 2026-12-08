@@ -48,6 +48,12 @@ discovery before writes; use bounded batches instead.
 
 Inside the lock the writer re-reads the full repository open list, its author's
 trusted histories, the frozen targets, and up to 12 indexed active/queued peers.
+Unmarked off-policy peers receive a separate batched history probe: visible marks
+can disappear while a reservation remains. Complete probes with no trusted record
+are excluded from the admission index. A failed probe is excluded only after a
+fresh complete open listing confirms absence; otherwise new admissions wait for
+evidence while existing reservations and independently satisfied merge gates remain
+valid. The uncertainty is reported explicitly, rather than as five occupied slots.
 Unknown PRs enter the readiness index only when successfully observed. Full
 snapshot reads are bounded by frozen targets plus those peers; pagination and
 history size can still add requests. A full dispatch is explicitly unbounded in
@@ -80,7 +86,9 @@ cutover; do not infer a production budget from developer-token quota.
 This PR does not deploy or change live settings. Before enabling its invitations:
 
 1. Inventory caller pins on every governed branch with
-   `.github/scripts/repo_checks.py pins --policies-root policies`. Validate the
+   `python3 .github/scripts/repo_checks.py pins --policies-root policies` using
+   Python 3.12 with PyYAML. On pasta, replace `python3` with
+   `uv run --python 3.12 --with pyyaml python`. Validate the
    proposed policies with each pinned engine and current master. Keep the policy
    files compatible with old readers. Deploy the service/site consumers before
    new report rows need to be displayed.
@@ -89,15 +97,23 @@ This PR does not deploy or change live settings. Before enabling its invitations
    already running jobs keep their old engine. Confirm that no older job can
    still invite under the old lock. Do not run old and new apply paths together.
 3. Shadow the new engine without `--apply` and compare representative author
-   queues. Revalidate already invited PRs in bounded batches per author. Confirmed
+   queues. Shadow runs do not withdraw requests or migrate stored reservations.
+   Plan the bounded author batches from those observations. Confirmed
    active human review retains priority; a legacy admission while waiting on bots
    or self-review is released after safe request cleanup. Legacy queued rows with
    no recoverable eligibility timestamp enter at first observation with a
    PR-number tie-break. Do not seed timestamps from PR creation or editable text.
-4. Repeat bounded sweeps over the complete inventory, including after an
-   interrupted batch. Unknown peers may conservatively delay invitations until
-   their reads succeed. Check every author before declaring migration complete.
-   Then resume the new serialized writers and confirm event, close/draft/retarget,
+4. After old writers drain, permit a controlled **apply** dispatch through the
+   new serialized workflow while normal event/scheduled writers remain quiesced.
+   Use a reviewed temporary dispatch-only condition in the caller for this
+   handover; enabling `PR_REVIEW_AUTOMATION_ENABLED` alone permits every trigger
+   and does not isolate the migration. Dispatch bounded batches with apply enabled
+   to revalidate active episodes, withdraw obsolete automatic requests and persist
+   releases/admissions under the same repository/author concurrency key. Repeat
+   over the complete inventory, including after an interrupted batch. Unknown
+   peers may conservatively delay invitations until their reads succeed. Check
+   every author and stored record before declaring migration complete.
+   Only then restore normal event/scheduled writers and confirm close/draft/retarget,
    build-scan and full-dispatch jobs use the same author key.
 5. Verify live reusable-job identity, token scopes, authenticated dashboard OIDC
    push, real empty/mixed-author matrices, request counts and remaining quota per

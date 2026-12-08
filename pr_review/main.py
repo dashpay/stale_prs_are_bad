@@ -49,9 +49,9 @@ def context_fingerprint(prs, author):
     return hashlib.sha256(json.dumps(sorted(values), sort_keys=True).encode()).hexdigest()
 
 
-def load_histories(api, selected):
+def load_histories(api, selected, histories=None):
     """Admission evidence for every candidate, in one query rather than two each."""
-    histories = api.histories([pr['number'] for pr in selected])
+    histories = api.histories([pr['number'] for pr in selected]) if histories is None else histories
     loaded = []
     for pr in selected:
         history = histories.get(pr['number'])
@@ -112,6 +112,49 @@ BUILD_SCAN_SECONDS = 900
 BUILD_SCAN_SIZE = 12
 
 
+def policy_indexed(policy, pr, known_numbers=()):
+    """Select evidence-bearing peers; visible marks locate records but do not grant admission."""
+    return (governs(policy, trunk(pr)) or pr['number'] in known_numbers
+            or bool(pr.get('controller_state')) or bool(recorded_reservation(pr)) or pr.get('reservation_unknown', False)
+            or bool(set(pr.get('labels') or []) & set(STATE_LABELS))
+            or current_checklist(pr.get('body')) is not None)
+
+
+def author_histories(api, policy, prs, known_numbers=()):
+    """Probe unmarked peers without making unrelated histories a publication dependency."""
+    required = [p for p in prs if policy_indexed(policy, p, known_numbers)]
+    probes = [p for p in prs if not policy_indexed(policy, p, known_numbers)]
+    loaded = load_histories(api, required)
+    if not probes:
+        return loaded
+    try:
+        histories = api.histories([p['number'] for p in probes])
+    except GitHubError:
+        histories = {}
+    uncertain = []
+    for pr in probes:
+        try:
+            found = load_histories(api, [pr], histories=histories)[0]
+        except GitHubError:
+            uncertain.append(pr)
+            continue
+        if found.get('controller_state'):
+            loaded.append(found)
+    if uncertain:
+        try:
+            present = {p['number'] for p in api.open_prs()}
+        except GitHubError:
+            present = {p['number'] for p in uncertain}
+        for pr in uncertain:
+            if pr['number'] in present:
+                # No visible marks does not prove that a reservation never
+                # committed. Only an authoritative absence can release it.
+                loaded.append(dict(pr, reservation_unknown=True, controller_state=None,
+                                   comments=[], lifecycle_at=None))
+                print(f"PR #{pr['number']}: peer reservation evidence unavailable; new admissions deferred", file=sys.stderr)
+    return loaded
+
+
 def collect(api, policy, number=None, apply=False, reconcile_author=False, batch_size=None,
             waiting_on_build=False, author=None, numbers=None, failure_scope='event'):
     """Load global admission history, then full evidence for requested PRs."""
@@ -131,7 +174,8 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
         principal = next((p for p in prs if p['number'] == number), None) or api.pull(number)
         selected = [p for p in selected if p['author'].lower() == principal['author'].lower()]
     try:
-        candidates = load_histories(api, selected)
+        candidates = (author_histories(api, policy, selected, numbers or ()) if author
+                      else load_histories(api, selected))
         requested = [p for p in candidates if number is None or p['number'] == number]
         if numbers is not None:
             # Frozen event targets are refreshed inside the author's lock. The
@@ -167,6 +211,7 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
                 return api.latest_state_from_status(p['head']) == 'waiting-build'
             waiting = [p for p in candidates if waiting_on(p)]
             requested = periodic_batch(waiting, BUILD_SCAN_SIZE, cadence=BUILD_SCAN_SECONDS)
+        requested = [p for p in requested if policy_indexed(policy, p)]
         if number is not None and not requested and not reconcile_author:
             raise GitHubError(f'PR #{number} is not open on a configured target branch')
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -795,7 +840,8 @@ def stale_requests(pr, result):
     return [login for login in pr.get('requested_reviewers') or [] if login.lower() not in keep]
 
 
-def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, confirmed=None):
+def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, confirmed=None,
+            reservation_writes=None):
     """Publish only after revalidating the PR and its policy evidence.
 
     When the evaluated status is posted on the head, or found already there,
@@ -806,15 +852,20 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         return
     candidates = context_prs if candidates is None else candidates
     actionable = result['state'] in {'ready-for-human', 'ready-to-merge'}
+    known_numbers = {p['number'] for p in candidates if p.get('controller_state')}
+
+    def indexed(prs):
+        return [p for p in prs if p['author'].lower() == pr['author'].lower()
+                and policy_indexed(policy, p, known_numbers)]
 
     def admission_valid(expected):
         current_prs = api.open_prs()
-        if context_fingerprint(current_prs, pr['author']) != context:
+        if context_fingerprint(indexed(current_prs), pr['author']) != context:
             return False
         # Only this author's histories can change this PR's admission decision.
         relevant = [p for p in current_prs if p['author'].lower() == pr['author'].lower()]
-        histories = load_histories(api, relevant)
-        baseline = [p for p in expected if p['author'].lower() == pr['author'].lower()]
+        histories = author_histories(api, policy, relevant, known_numbers)
+        baseline = indexed(expected)
         if admission_fingerprint(histories) != admission_fingerprint(baseline):
             return False
         return True
@@ -832,7 +883,10 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
 
     if not identity_matches():
         return
-    context = context_fingerprint(context_prs, pr['author'])
+    context = context_fingerprint(indexed(context_prs), pr['author'])
+    if actionable and not admission_valid(candidates):
+        api.post_status(pr['head'], 'pending', 'PR admission context changed; reconciliation required')
+        return
     if actionable:
         api.forget_cached_access()
         current = api.snapshot(pr['number'], policy)
@@ -843,11 +897,12 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
                 and evaluate(policy, current, result.get('admitted_at'), utc_now(), slot_gate=False)['state'] != 'ready-for-human'):
             api.post_status(pr['head'], 'pending', 'Review eligibility changed; reconciliation required')
             return
-    if actionable and not admission_valid(candidates):
-        api.post_status(pr['head'], 'pending', 'PR admission context changed; reconciliation required')
-        return
-
     desired = state_record(pr, result, context)
+
+    def write_record(text, comment_id):
+        if reservation_writes is not None and desired.get('admitted_at'):
+            reservation_writes[pr['number']] = dict(desired)
+        api.upsert_state(pr['number'], desired, text, comment_id, carried)
 
     def finish(expected):
         # Admission history reads can be slow. Read this PR's review evidence
@@ -979,7 +1034,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     carried = diff_record(pr, result)
     if move_body is not None and not move_correct:
         kept = target['id'] if target else None
-        api.upsert_state(pr['number'], desired, move_body, kept, carried)
+        write_record(move_body, kept)
         written = True
     elif holder is not None and (not record_correct or not standing_correct):
         # Same words, current record — carried by the announcement whose words
@@ -993,7 +1048,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         text = move_body if carrier is target and move_body is not None else (
             kept_words if MOVE_MARKER in carrier['body'] else POINTER)
         kept = carrier['id']
-        api.upsert_state(pr['number'], desired, text, kept, carried)
+        write_record(text, kept)
         written = True
     # Every standing comment that is not the record holder is noise, and goes:
     # once a move comment exists, all of them; before that, all but the one
@@ -1124,6 +1179,7 @@ def evaluate_snapshots(policy, context, candidates, snapshots, now, payload=None
         else:
             indexed.append(pr)
     admissions = admit(policy, indexed, now)
+    uncertain_authors = {p['author'].casefold() for p in candidates if p.get('reservation_unknown')}
     # More than five persisted admissions is a race between two runs for one
     # author. admit() keeps the five oldest, deterministically, and the surplus
     # returns to waiting for a slot on its next write — marking the whole
@@ -1133,6 +1189,10 @@ def evaluate_snapshots(policy, context, candidates, snapshots, now, payload=None
     rows = []
     for pr in snapshots:
         result = evaluate(policy, pr, admissions.get(pr['number']), now, states.get(pr['number']))
+        if result['state'] == 'too-many-open-prs' and pr['author'].casefold() in uncertain_authors:
+            result = dict(observations[pr['number']], state='configuration-error', status='error',
+                          admitted_at=None, slot_occupied=False, reviewers=[], objectors=[],
+                          blockers=['Cannot confirm review-slot reservations; retry when peer evidence is available'])
         if not governs(policy, trunk(pr)):
             result.update(state='not-governed', status='pending', admitted_at=None, ready_since=None,
                           reviewers=[], slot_occupied=False)
@@ -1257,6 +1317,7 @@ def run(argv=None):
     confirmed = set()
     checked_labels = []
     published_rows = []
+    reservation_writes = {}
     for pr in snapshots:
         result = next(row for row in evaluate_snapshots(policy, context, candidates, snapshots, now, payload)
                       if row['number'] == pr['number']) if apply else next(r for r in rows if r['number'] == pr['number'])
@@ -1276,7 +1337,7 @@ def run(argv=None):
                         checked_labels.append(True)
                     nudged += nudge(api, pr, result, NUDGES_PER_RUN - nudged)
                 written = publish(api, policy, pr, result, context, apply, candidates=candidates,
-                                  confirmed=confirmed)
+                                  confirmed=confirmed, reservation_writes=reservation_writes)
                 if written:
                     for candidate in candidates:
                         if candidate['number'] == pr['number']:
@@ -1294,7 +1355,10 @@ def run(argv=None):
                 failed.append(pr['number'])
                 for candidate in candidates:
                     if candidate['number'] == pr['number']:
-                        candidate['reservation_held'] = True
+                        if recorded_reservation(candidate) or pr['number'] in reservation_writes:
+                            candidate['reservation_held'] = True
+                            if pr['number'] in reservation_writes:
+                                candidate['controller_state'] = reservation_writes[pr['number']]
                 print(f"PR #{pr['number']}: {error}", file=sys.stderr)
                 if apply:
                     try:

@@ -151,11 +151,23 @@ fn apply(
             .map(|t| t.with_timezone(&Utc)),
         _ => None,
     };
-    let since = recorded.or(match v.stage_seen_at.filter(|at| *at > data_as_of) {
-        Some(at) => Some(at),
-        None if stage == p.stage => None,
-        None => Some(v.read_at),
-    });
+    let entry = v.stage_seen_at.filter(|at| *at > data_as_of);
+    let legacy = state.slot_occupied.is_none();
+    let keep_confirmed = legacy
+        && stage == p.stage
+        && entry.is_none()
+        && p.since.is_some()
+        && p.since_basis == Some(SinceBasis::Engine);
+    let since = if keep_confirmed {
+        None
+    } else {
+        let known = if legacy {
+            entry.or(recorded)
+        } else {
+            recorded.or(entry)
+        };
+        known.or_else(|| (stage != p.stage).then_some(v.read_at))
+    };
     let out = stages.iter().find(|s| s.stage == stage);
     if let Some(since) = since {
         if out.is_some_and(|s| s.entry_recorded) {
@@ -317,9 +329,12 @@ mod tests {
 
     #[test]
     fn legacy_and_exempt_pushes_preserve_the_known_human_review_start() {
-        let v = view();
-        let start = v.generated_at - chrono::Duration::hours(2);
         for occupied in [None, Some(false)] {
+            let mut v = view();
+            let start = v.generated_at - chrono::Duration::hours(2);
+            let pr = v.prs.iter_mut().find(|p| p.number == 3000).unwrap();
+            pr.since = None;
+            pr.since_basis = None;
             let mut pushed = mergeable(v.generated_at + chrono::Duration::hours(1));
             pushed.verdict.state = "ready-for-human".into();
             pushed.verdict.ready_since = Some(start.to_rfc3339());
@@ -330,6 +345,28 @@ mod tests {
             let out = overlay(&v, &[pushed.clone()], &[], pushed.read_at);
             assert_eq!(out.pr("dashpay/platform#3000").unwrap().since, Some(start));
         }
+    }
+
+    #[test]
+    fn legacy_evaluation_time_cannot_replace_a_confirmed_unchanged_review_entry() {
+        let mut v = view();
+        let start = v.generated_at - chrono::Duration::days(7);
+        let pr = v.prs.iter_mut().find(|p| p.number == 3000).unwrap();
+        pr.stage = Stage::Review;
+        pr.since = Some(start);
+        pr.since_basis = Some(SinceBasis::Engine);
+        let mut pushed = mergeable(v.generated_at + chrono::Duration::hours(1));
+        pushed.verdict.state = "ready-for-human".into();
+        pushed.verdict.ready_since = Some(pushed.read_at.to_rfc3339());
+        let out = overlay(&v, &[pushed.clone()], &[], pushed.read_at);
+        assert_eq!(out.pr("dashpay/platform#3000").unwrap().since, Some(start));
+        let new_entry = v.generated_at + chrono::Duration::minutes(30);
+        pushed.stage_seen_at = Some(new_entry);
+        let out = overlay(&v, &[pushed.clone()], &[], pushed.read_at);
+        assert_eq!(
+            out.pr("dashpay/platform#3000").unwrap().since,
+            Some(new_entry)
+        );
     }
 
     /// Thresholds come from the view's stages and time runs to `now`.

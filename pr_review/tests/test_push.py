@@ -207,6 +207,9 @@ class ReconciliationTests(unittest.TestCase):
                 dict(row, number=2, head=prs[2]['head'], title='PR 2', state='draft', status='pending')]
         api = Mock()
         api.pull.side_effect = lambda number: copy.deepcopy(prs[number])
+        api.open_prs.side_effect = lambda: copy.deepcopy(list(prs.values()))
+        api.histories.side_effect = lambda numbers: {n: dict(comments=copy.deepcopy(prs[n]['comments']), lifecycle_at=None)
+                                                   for n in numbers}
         api.snapshot.side_effect = lambda number, *args, **kwargs: (
             copy.deepcopy(dismissed) if number == 1 else copy.deepcopy(prs[number]))
         api.state_comment_body.side_effect = main.GitHub.state_comment_body
