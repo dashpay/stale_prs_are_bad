@@ -189,7 +189,7 @@ class SlotReconciliationTests(unittest.TestCase):
         self.api.pull.side_effect = lambda n: copy.deepcopy(self.prs[n])
         self.api.snapshot.side_effect = lambda n, policy, history=None: copy.deepcopy(self.prs[n])
         self.api.histories.side_effect = lambda ns: {n: dict(comments=copy.deepcopy(self.prs[n]['comments']), lifecycle_at=None) for n in ns}
-        self.api.review_requesters.side_effect = lambda n: {r.lower(): 'github-actions[bot]' for r in self.prs[n]['requested_reviewers']}
+        self.api.review_requesters.side_effect = lambda n, requested=None: {r.lower(): 'github-actions[bot]' for r in self.prs[n]['requested_reviewers']}
         self.api.state_comment_body.side_effect = GitHub.state_comment_body
         self.api.upsert_state.side_effect = self.record
         self.api.set_state_label.side_effect = lambda n, state, labels: self.prs[n].update(labels=[main.LABEL_FOR_STATE[state]] if state in main.LABEL_FOR_STATE else [])
@@ -333,7 +333,7 @@ class SlotReconciliationTests(unittest.TestCase):
 
     def test_manual_requests_survive_release(self):
         self.sync(list(self.prs))
-        self.api.review_requesters.side_effect = lambda n: {r.lower(): 'human' for r in self.prs[n]['requested_reviewers']}
+        self.api.review_requesters.side_effect = lambda n, requested=None: {r.lower(): 'human' for r in self.prs[n]['requested_reviewers']}
         self.prs[1]['comments'] = [c for c in self.prs[1]['comments'] if c['user'] != 'alice']
         self.sync([1])
         self.assertEqual(self.prs[1]['requested_reviewers'], ['owner', 'reviewer'])
@@ -403,7 +403,8 @@ class SlotReconciliationTests(unittest.TestCase):
         pr = self.prs[1]
         pr['permissions']['owner'] = None
         self.sync([1], '2026-09-11T13:00:00Z')
-        self.assertEqual(pr['controller_state']['state'], 'configuration-error')
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        self.assertEqual([c.args[1] for c in self.api.post_status.call_args_list if c.args[0] == pr['head']][-1], 'error')
         self.assertIsNotNone(pr['controller_state']['admitted_at'])
         pr['permissions']['owner'] = 'write'
         pr['build'] = 'running'
@@ -424,7 +425,7 @@ class SlotReconciliationTests(unittest.TestCase):
     def test_null_request_actor_is_unknown_ownership(self):
         self.sync(list(self.prs))
         self.prs[1]['comments'] = [c for c in self.prs[1]['comments'] if c['user'] != 'alice']
-        self.api.review_requesters.side_effect = lambda n: {r.lower(): None for r in self.prs[n]['requested_reviewers']}
+        self.api.review_requesters.side_effect = lambda n, requested=None: {r.lower(): None for r in self.prs[n]['requested_reviewers']}
         with self.assertRaises(GitHubError):
             self.sync([1])
         self.assertNotIn(6, self.invitations)

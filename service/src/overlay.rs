@@ -169,6 +169,10 @@ fn apply(
         known.or_else(|| (stage != p.stage).then_some(v.read_at))
     };
     let out = stages.iter().find(|s| s.stage == stage);
+    if keep_confirmed {
+        p.lateness =
+            board::lateness_at(p.since, p.since_basis, out.and_then(|s| s.late_hours), now);
+    }
     if let Some(since) = since {
         if out.is_some_and(|s| s.entry_recorded) {
             p.since = Some(since);
@@ -367,6 +371,24 @@ mod tests {
             out.pr("dashpay/platform#3000").unwrap().since,
             Some(new_entry)
         );
+    }
+
+    #[test]
+    fn preserving_a_legacy_review_start_still_refreshes_lateness() {
+        let mut v = view();
+        let start = v.generated_at - chrono::Duration::hours(23);
+        let pr = v.prs.iter_mut().find(|p| p.number == 3000).unwrap();
+        pr.stage = Stage::Review;
+        pr.since = Some(start);
+        pr.since_basis = Some(SinceBasis::Engine);
+        pr.lateness = Some(board::Lateness::Ok);
+        let mut pushed = mergeable(v.generated_at + chrono::Duration::hours(2));
+        pushed.verdict.state = "ready-for-human".into();
+        pushed.verdict.ready_since = Some(pushed.read_at.to_rfc3339());
+        let out = overlay(&v, &[pushed.clone()], &[], pushed.read_at);
+        let pr = out.pr("dashpay/platform#3000").unwrap();
+        assert_eq!(pr.since, Some(start));
+        assert_eq!(pr.lateness, Some(board::Lateness::Late));
     }
 
     /// Thresholds come from the view's stages and time runs to `now`.

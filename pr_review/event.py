@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from .github import MANKI_APP, GitHub, current_checklist
+from .github import MANKI_APP, GitHub, GitHubError, current_checklist
 from .main import periodic_batch, load_histories, BUILD_SCAN_SIZE, BUILD_SCAN_SECONDS
 from .policy import STATE_LABELS, governs, trunk, validate_policy
 from .registry import POLICIES, entry_for, load_registry, policy_path
@@ -81,12 +81,29 @@ def discover(api, policy, kind, event, selected=None):
             continue
         if listing is None:
             validate_policy(policy)
-            listing = [p for p in api.open_prs() if governs(policy, trunk(p))
+            opened = api.open_prs()
+            listing = [p for p in opened if governs(policy, trunk(p))
                        or set(p.get('labels') or []) & set(STATE_LABELS) or current_checklist(p.get('body'))]
+            if selection != ['--waiting-on-build']:
+                indexed = {p['number'] for p in listing}
+                unmarked = [p for p in opened if p['number'] not in indexed]
+                probes = periodic_batch(unmarked, int(selection[1])) if selection[:1] == ['--batch-size'] else unmarked
+                try:
+                    histories = api.histories([p['number'] for p in probes]) if probes else {}
+                except GitHubError:
+                    histories = {}
+                for pr in probes:
+                    try:
+                        known = load_histories(api, [pr], histories=histories)[0]
+                    except GitHubError:
+                        print(f"PR #{pr['number']}: cleanup discovery history unavailable; retry on a later sweep", file=sys.stderr)
+                        continue
+                    if known.get('controller_state'):
+                        targets.append(known)
         if selection[:1] == ["--batch-size"]:
             targets.extend(periodic_batch(listing, int(selection[1])))
         elif selection == ["--waiting-on-build"]:
-            histories = load_histories(api, listing)
+            histories = load_histories(api, [p for p in listing if governs(policy, trunk(p))])
             waiting = [p for p in histories if ((p.get("controller_state") or {}).get("state")
                        or api.latest_state_from_status(p["head"])) == "waiting-build"]
             targets.extend(periodic_batch(waiting, BUILD_SCAN_SIZE, cadence=BUILD_SCAN_SECONDS))

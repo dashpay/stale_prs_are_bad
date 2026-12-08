@@ -13,6 +13,14 @@ or no actionable eligible reviewer cannot consume a slot. A stranded approval
 still explains why nobody can approve. Human review already in progress survives
 a CI rerun on the same diff. Returning to the author ends that episode: a later
 response on the same SHA must pass the initial build check again.
+Unknown observations keep the record's last verified state, head and evidence,
+with the current error carried by the status/report.
+A legacy `configuration-error` record without verified active-review evidence
+must pass initial CI on recovery; a reservation alone is not an invitation.
+An objection sharing the episode's whole-second timestamp has the existing
+ordering ambiguity. Full snapshot hashes cannot prove the age of that particular
+objection after unrelated edits or an unchanged-diff rebase; no new ordering rule
+is introduced here. Later objections still end the episode as described above.
 
 `ready_since` is the engine's first observation of uninterrupted eligibility,
 including time queued. `admitted_at` starts actual human review. Existing admitted
@@ -46,6 +54,14 @@ bounded sweep to repair missed events. Queue eligibility, not Actions start orde
 decides PR admission. More than 256 authors in an explicit full dispatch fails
 discovery before writes; use bounded batches instead.
 
+Each bounded sweep selects up to six normal targets and separately probes up to
+six unmarked off-policy PRs, rotating both selections. A trusted hidden record
+adds its author to cleanup even when that author has no governed PR left. Failed
+optional probes wait for the next sweep and do not cancel normal discovery. Full
+dispatch probes all unmarked off-policy rows; its target count remains unbounded.
+The build scan reads only governed histories, leaving off-policy cleanup to the
+sweep/full paths.
+
 Inside the lock the writer re-reads the full repository open list, its author's
 trusted histories, the frozen targets, and up to 12 indexed active/queued peers.
 Unmarked off-policy peers receive a separate batched history probe: visible marks
@@ -62,7 +78,15 @@ before new reservations. Failed/ambiguous withdrawals preserve reservations, and
 unread peer snapshots preserve their last known reservation. Promotions revalidate
 evidence and identity before inviting. A crash after reservation retries missing
 requests on that same PR. Manual requests stay manual; a missing requester on an
-active reservation requires another read before recycling it.
+active reservation requires another read before recycling it. Request ownership
+can fall back through at most five pages of 100 request events. A null newest
+actor never inherits older ownership. Missing provenance after that bound retains
+capacity and names the unresolved reviewers in the workflow log; an operator can
+inspect the request history and explicitly change the outstanding request, but
+must not infer automatic ownership. Each publication replans releases before
+promotions after a failed withdrawal. Independently revalidated merge-ready gates
+still pass while cleanup is retried; their retained reservation remains occupied
+until withdrawal and the release record succeed.
 
 The dashboard push still includes **every open PR in the repository**, even though
 the writer only mutates one author. Cleanup and failures stay scoped to that

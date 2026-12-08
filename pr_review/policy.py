@@ -694,6 +694,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None, *, slot_gat
     # A waiver is reported wherever the pull request ends up, not only where it
     # was granted: whoever reads the status has to know a bot was given up on.
     notes = []
+    policy_valid = False
 
     def stop(state, *reasons, status='pending'):
         result.update(state=state, status=status, blockers=list(reasons) + notes)
@@ -706,11 +707,12 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None, *, slot_gat
             result['ready_since'] = previous.get('ready_since')
         if state not in {'ready-for-human', 'too-many-open-prs', 'configuration-error'}:
             result.update(admitted_at=None, ready_since=None)
-        result['slot_occupied'] = bool(result['admitted_at']) and not machine_author(policy, pr)
+        result['slot_occupied'] = bool(result['admitted_at']) and not (policy_valid and machine_author(policy, pr))
         return result
 
     try:
         validate_policy(policy)
+        policy_valid = True
         _time(nowISO)
         required = {'number','author','head','base','base_sha','created_at','draft','state','files','reviews','comments','threads','permissions','complete','build'}
         if required - set(pr) or not pr['complete']:
@@ -1100,7 +1102,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None, *, slot_gat
             for voice in thread.get('voices') or [dict(user=thread['author'], created_at=thread['created_at'])]
             if voice['user'].lower() not in BOTS | {author} and _may_object(permissions, voice['user'].lower())]
         interrupted = bool(episode_start and any(_time(at) > _time(episode_start) for at in objections_since))
-        continuous = (not interrupted and previous.get('state') in {'ready-for-human', 'configuration-error'} and effective_admission(pr)
+        continuous = (not interrupted and previous.get('state') == 'ready-for-human' and effective_admission(pr)
                       and previous.get('head') in reviewed)
         machine_ready = machine_author(policy, pr) and (pr.get('ready_published') or
             (previous.get('state') == 'ready-for-human' and previous.get('head') == pr['head']))

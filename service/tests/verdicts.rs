@@ -640,7 +640,16 @@ async fn a_pushed_pr_not_in_the_snapshot_is_ignored() {
 #[tokio::test]
 async fn a_push_in_the_snapshots_stage_keeps_its_since() {
     let app = app();
-    ingest(&app, &snapshot(30)).await;
+    let mut snap = snapshot(30);
+    let stored = snap
+        .prs
+        .iter_mut()
+        .find(|p| p.key == "dashpay/platform#3000")
+        .unwrap();
+    stored.since = Some(minutes_ago(24 * 60 + 10));
+    stored.since_basis = Some(pr_hygiene::dashboard::SinceBasis::Engine);
+    stored.lateness = Some(pr_hygiene::dashboard::Lateness::Ok);
+    ingest(&app, &snap).await;
     let before = pr(&dashboard(&app).await, "dashpay/platform#3000").clone();
     push_platform(
         &app,
@@ -653,9 +662,11 @@ async fn a_push_in_the_snapshots_stage_keeps_its_since() {
     )
     .await;
     let after = pr(&dashboard(&app).await, "dashpay/platform#3000").clone();
-    for field in ["since", "since_basis", "lateness"] {
+    for field in ["since", "since_basis"] {
         assert_eq!(after[field], before[field], "{field}");
     }
+    assert_eq!(before["lateness"], "ok");
+    assert_eq!(after["lateness"], "late");
 }
 
 /// Later pushes in the same stage keep the time the PR moved, not their own.

@@ -441,6 +441,10 @@ def state_record(pr, result, context):
         # An unknown observation must not move an existing episode to a new
         # head before complete evidence can establish diff continuity.
         record['head'] = pr['controller_state']['head']
+        # Preserve the last verified verdict through an unknown observation.
+        # A stored legacy reservation alone does not prove humans were invited.
+        record['state'] = pr['controller_state'].get('state') or record['state']
+        record['evidence'] = pr['controller_state'].get('evidence', record['evidence'])
     return record
 
 
@@ -994,10 +998,11 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
             # A request somebody made themselves stays theirs, whoever it
             # names: an author who asks a reviewer the day a pull request
             # opens has decided that, not this controller.
-            asked = api.review_requesters(pr['number'])
+            asked = api.review_requesters(pr['number'], stale)
             if (recorded_reservation(pr) and result.get('admitted_at') != recorded_reservation(pr)
                     and any(not asked.get(login.lower()) for login in stale)):
-                raise GitHubError('Unknown request ownership; reservation retained for a fresh read')
+                unknown = ', '.join(login for login in stale if not asked.get(login.lower()))
+                raise GitHubError(f'Unknown request ownership for {unknown}; reservation retained; inspect request history')
             stale = [login for login in stale if is_engine(asked.get(login.lower()))]
             if stale:
                 api.withdraw_reviewers(pr['number'], stale)
@@ -1006,7 +1011,11 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
             print(f"PR #{pr['number']}: review requests left as they are ({error}); the next run tries again",
                   file=sys.stderr)
             if recorded_reservation(pr) and result.get('admitted_at') != recorded_reservation(pr):
-                raise GitHubError('Reservation retained until automatic requests can be withdrawn') from error
+                if result['status'] != 'success':
+                    raise GitHubError('Reservation retained until automatic requests can be withdrawn') from error
+                desired.update(admitted_at=recorded_reservation(pr),
+                               ready_since=(pr.get('controller_state') or {}).get('ready_since'))
+                result['slot_occupied'] = not machine_author(policy, pr)
     missing = [u for u in result.get('reviewers', []) if u not in requested] if ready else []
     labels = pr.get('labels', [])
     wanted = ({LABEL_FOR_STATE[result['state']]} if result['state'] in LABEL_FOR_STATE else set()) \
@@ -1389,19 +1398,24 @@ def run(argv=None):
     # that runs twice per publication and must give the same answer both times.
     payload = telemetry.fetch() if policy.get('bot_timeouts') else None
     rows = evaluate_snapshots(policy, context, candidates, snapshots, now, payload)
-    if apply:
-        by_number = {row['number']: row for row in rows}
-        snapshots.sort(key=lambda pr: (not (recorded_reservation(pr)
-                                           and not by_number[pr['number']].get('admitted_at')), pr['number']))
     nudged = 0
     failed = []
     confirmed = set()
     checked_labels = []
     published_rows = []
     reservation_writes = {}
-    for pr in snapshots:
-        result = next(row for row in evaluate_snapshots(policy, context, candidates, snapshots, now, payload)
-                      if row['number'] == pr['number']) if apply else next(r for r in rows if r['number'] == pr['number'])
+    pending = list(snapshots)
+    while pending:
+        current_rows = {row['number']: row for row in (
+            evaluate_snapshots(policy, context, candidates, snapshots, now, payload) if apply else rows)}
+        # A failed release changes who must yield capacity. Replan before
+        # selecting the next writer, so every release precedes promotion.
+        pr = min(pending, key=lambda p: (
+            not (recorded_reservation(p) and not current_rows[p['number']].get('admitted_at')),
+            datetime.fromisoformat((current_rows[p['number']].get('ready_since') or now).replace('Z', '+00:00')),
+            p['number'])) if apply else pending[0]
+        pending.remove(pr)
+        result = current_rows[pr['number']]
         if args.command == 'sync':
             try:
                 if apply:
@@ -1423,6 +1437,7 @@ def run(argv=None):
                     for candidate in candidates:
                         if candidate['number'] == pr['number']:
                             candidate['controller_state'] = written
+                            candidate['reservation_held'] = bool(written.get('admitted_at') and not result.get('admitted_at'))
                     pr['controller_state'] = written
                 elif apply and recorded_reservation(pr) and not result.get('admitted_at'):
                     for candidate in candidates:
