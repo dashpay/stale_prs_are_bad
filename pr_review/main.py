@@ -953,7 +953,11 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     needs_holder = holder is not None or move_body is not None
     if quiet or move_body is None:
         target = holder or target
-        move_body = move_body if target in announced else POINTER
+        # A state with no move keeps this head's announcement marker, so the
+        # move returning after a build re-run is not announced a second time.
+        marker = [line for line in _visible(target['body']).split('\n')
+                  if line.startswith(MOVE_MARKER) and f'sha={pr["head"]} -->' in line] if target and move is None else []
+        move_body = move_body if target in announced else '\n'.join(marker[:1] + [POINTER])
     # Drafts acquire no conversation comment until there is something to say.
     carrier = target
     move_correct = not needs_holder or (carrier is not None and _same(_visible(carrier['body']), move_body))

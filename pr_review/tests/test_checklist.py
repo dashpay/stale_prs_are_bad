@@ -564,6 +564,15 @@ class PublishTests(unittest.TestCase):
         self.assertIn('ready-to-merge', api.upsert_state.call_args.args[2])
         self.assertIsNone(api.upsert_state.call_args.args[3])
         self.assert_converged(pr)
+        # A check re-run walks ready-to-merge, waiting-build, ready-to-merge
+        # without anybody doing anything: the merge is announced only once.
+        pr['build'] = 'running'
+        self.reconcile(pr)
+        pr['build'] = 'green'
+        api = self.reconcile(pr)
+        self.assertIn('ready-to-merge', api.upsert_state.call_args.args[2])
+        self.assertEqual(api.upsert_state.call_args.args[3], pr['controller_comment_id'])
+        self.assert_converged(pr)
         pr.update(head='b' * 40, head_seen_at=LATER)
         self.reconcile(pr)
         holder = next(c for c in pr['comments'] if c['id'] == pr['controller_comment_id'])
@@ -1035,7 +1044,8 @@ class PublishTests(unittest.TestCase):
         pr['controller_state'], pr['controller_comment_id'] = main.parse_controller_state(pr['comments'])
         api = self.run_publish(pr, evaluate(self.policy, pr, NOW, LATER))
         api.upsert_state.assert_called_once()
-        self.assertEqual(api.upsert_state.call_args.args[2], main.POINTER)
+        marker = main.move_text(announced).split('\n')[0]
+        self.assertEqual(api.upsert_state.call_args.args[2], f'{marker}\n{main.POINTER}')
 
     def test_a_record_line_somebody_truncated_does_not_wedge_the_pull_request(self):
         # Four characters deleted from the bot's own comment, on a pull
@@ -1210,28 +1220,6 @@ class PublishTests(unittest.TestCase):
         api = self.run_publish(moving, evaluate(self.policy, moving, NOW, LATER))
         self.assertIsNone(api.upsert_state.call_args.args[3])
         api.delete_comment.assert_called_once_with(7)
-
-    def test_a_state_nobody_acts_on_and_back_does_not_announce_again(self):
-        # A check re-run walks ready-to-merge → waiting-build → ready-to-merge
-        # without anybody doing anything. Announcing the merge a second and a
-        # third time is noise on a pull request that never changed hands.
-        policy, pr = self.policy, copy.deepcopy(self.pr)
-        pr['author'] = 'owner-of-everything'
-        pr['comments'] = pr['comments'] + [dict(id=9, user=pr['author'], body=f'/self-reviewed {HEAD}',
-                                                created_at='2026-09-11T12:00:00Z', updated_at='2026-09-11T12:00:00Z')]
-        pr['permissions'] = dict(pr['permissions'], **{pr['author']: 'write'})
-        result = evaluate(policy, pr, NOW, LATER)
-        move = main.MOVE_STATES.get(result['state'])
-        self.assertIsNotNone(move, result['state'])
-        announced = GitHub.state_comment_body(main.state_record(pr, result, 'c' * 64), main.move_text(result))
-        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', created_at=LATER, updated_at=LATER,
-                                                body=announced)]
-        # The build is re-run: a state the record keeps, that nobody is asked
-        # to act on. Then it passes again and the move is back where it was.
-        pr['controller_state'] = main.state_record(pr, dict(result, state='waiting-build'), 'c' * 64)
-        api = self.run_publish(pr, evaluate(policy, pr, NOW, LATER))
-        api.upsert_state.assert_called_once()
-        self.assertEqual(api.upsert_state.call_args.args[3], 50, 'edited: nobody is notified twice')
 
     def test_a_bot_reporting_with_nothing_to_answer_is_not_announced_again(self):
         # tenderdash#1489: a bot finished after the author was told their
@@ -1602,7 +1590,8 @@ class RecordTests(unittest.TestCase):
         record, text, comment_id = api.upsert_state.call_args.args[1:4]
         self.assertEqual(record['state'], 'waiting-build')
         self.assertEqual(comment_id, 50, 'the newest holder, edited')
-        self.assertEqual(text, main.POINTER)
+        marker = main.move_text(result).split('\n')[0]
+        self.assertEqual(text, f'{marker}\n{main.POINTER}', 'the announcement of this head is kept')
 
     def test_the_first_pass_converts_a_standing_record_of_this_move_rather_than_announcing_it(self):
         pr = dict(self.pr)
