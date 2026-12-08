@@ -357,9 +357,11 @@ def notification_evidence(pr):
     """Review evidence including the build that can release a merge notification.
 
     The ready status latch is left out. This controller sets it by posting the status, so it is not evidence.
+    Conversation comments are left out too. The commands they carry are met before a pull request waits for
+    approval, and counting the discussion would rewrite the record on every comment.
     """
     evidence = {key: value for key, value in pr.items() if key != 'ready_published'}
-    return fingerprint(dict(evidence, notification_build=pr.get('build')))
+    return fingerprint(dict(evidence, comments=[], notification_build=pr.get('build')))
 
 
 def state_record(pr, result, context):

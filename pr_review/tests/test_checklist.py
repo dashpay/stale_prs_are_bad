@@ -611,6 +611,7 @@ class PublishTests(unittest.TestCase):
         self.reconcile(pr)
         # The ready-for-human status that run posted is read back as published.
         pr['ready_published'] = True
+        waiting = copy.deepcopy(pr)
         pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
                                   submitted_at=LATER, body=''))
         api = self.reconcile(pr)
@@ -623,6 +624,17 @@ class PublishTests(unittest.TestCase):
         api = self.reconcile(pr)
         self.assertIn('state=ready-to-merge', api.upsert_state.call_args.args[2])
         self.assert_converged(pr)
+
+        # A discussion comment meets no requirement, so nothing is rewritten for it.
+        waiting['requested_reviewers'] = evaluate(self.policy, waiting, NOW, LATER)['reviewers']
+        self.reconcile(waiting)
+        waiting['comments'].append(dict(id=91, user='owner', body='Why this approach?',
+                                        created_at=LATER, updated_at=LATER))
+        self.assert_converged(waiting)
+        waiting['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                       submitted_at=LATER, body=''))
+        api = self.reconcile(waiting)
+        self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
 
     def test_green_decision_survives_interrupted_status_for_each_final_event(self):
         for event in ('approval', 'build', 'waiver', 'thread'):
