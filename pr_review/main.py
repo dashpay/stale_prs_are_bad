@@ -356,11 +356,11 @@ def _set_aside_record(api, pr):
 def notification_evidence(pr):
     """Review evidence including the build that can release a merge notification.
 
-    The ready status latch is left out. This controller sets it by posting the status, so it is not evidence.
+    The ready status latch and first status timestamp are effects of this controller's writes, not evidence.
     Conversation comments are left out too. The commands they carry are met before a pull request waits for
     approval, and counting the discussion would rewrite the record on every comment.
     """
-    evidence = {key: value for key, value in pr.items() if key != 'ready_published'}
+    evidence = {key: value for key, value in pr.items() if key not in {'ready_published', 'head_seen_at'}}
     return fingerprint(dict(evidence, comments=[], notification_build=pr.get('build')))
 
 
@@ -636,14 +636,24 @@ def announced_move(result, pr=None, policy=None):
             return False
         if pr and policy and previous.get('head') == result['head'] and previous.get('state') in APPROVAL_WAITS:
             counted = _approved(result.get('approvals') or [])
-            # Reconstruct the last evidence without each counted approval.
-            # A match proves that approval was the only new evidence. Thread
-            # resolution or an older approval cannot make that claim.
-            for review in pr['reviews']:
-                if review['user'].lower() not in counted or review['state'].upper() != 'APPROVED':
+            holder = next((c for c in bot_comments(pr, STATE_MARKER)
+                           if c['id'] == pr.get('controller_comment_id')), None)
+            # Remove the counted approvals submitted since the record was
+            # written together. Matching its evidence proves nothing else
+            # changed; approvals already recorded must stay in the comparison.
+            # Whole-second ties are safe only when that fingerprint matches.
+            since = _written_at(holder) if holder else None
+            approvals = [r for r in _latest_reviews(pr['reviews']).values()
+                         if r['user'].lower() in counted and r['state'].upper() == 'APPROVED']
+            boundary = datetime.fromisoformat(since.replace('Z', '+00:00')) if since else None
+            added = {r['id'] for r in approvals if boundary
+                     and datetime.fromisoformat(r['submitted_at'].replace('Z', '+00:00')) >= boundary}
+            # A review can arrive between the snapshot and the record write.
+            # Also try the whole counted set, without searching its subsets.
+            for removed in (added, {r['id'] for r in approvals}):
+                if not removed:
                     continue
-                before = copy.deepcopy(pr)
-                before['reviews'].remove(review)
+                before = dict(pr, reviews=[r for r in pr['reviews'] if r['id'] not in removed])
                 if notification_evidence(before) == previous.get('evidence') and evaluate(
                         policy, before, result.get('admitted_at'), utc_now())['state'] == previous['state']:
                     return False
@@ -943,7 +953,8 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     was = MOVE_STATES.get(recorded.get('state'))
     announcement_heads = result.get('reviewed_heads', [pr['head']]) if move == 'waiting-self-review' else [pr['head']]
     announced = [c for c in bot_comments(pr, MOVE_MARKER)
-                 if any(f'{MOVE_MARKER} state={move} sha={head} -->' in c['body'] for head in announcement_heads)]
+                 if any(f'{MOVE_MARKER} state={move} sha={head} -->' in c['body'] for head in announcement_heads)
+                 and (move != 'waiting-self-review' or 'Bots are done' in _visible(c['body']))]
     same_hand = was == move or was is None
     quiet = not announced_move(result, pr, policy)
     target = announced[-1] if announced and (quiet or same_hand) else None

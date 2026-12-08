@@ -644,6 +644,78 @@ class PublishTests(unittest.TestCase):
         api = self.reconcile(waiting)
         self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
 
+    def test_first_controller_status_does_not_make_an_approval_announce_green(self):
+        self.policy, pr = fixture()
+        pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        pr['head_seen_at'] = None
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        # The controller's first pending status supplies this on the next read.
+        pr.update(head_seen_at=LATER, ready_published=True)
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at='2026-09-11T14:01:00Z', body=''))
+        api = self.reconcile(pr)
+        self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
+        self.assert_converged(pr)
+
+    def test_multiple_approvals_only_are_quiet_but_other_changes_still_announce_green(self):
+        for event in ('approvals', 'existing-approval', 'build', 'waiver', 'discussion', 'thread'):
+            for interrupted in (False, True):
+                with self.subTest(event=event, interrupted=interrupted):
+                    self.policy, pr = fixture()
+                    pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+                    pr['head_seen_at'] = '2026-09-11T09:00:00Z'
+                    self.policy['areas'] += [dict(id='other', paths=['other/'], owners=['fallback'], reviewers=[])]
+                    pr['files'] += [dict(filename='other/a.rs')]
+                    approvals = [dict(id=i, user=user, state='APPROVED', commit_id=HEAD,
+                                      submitted_at='2026-09-11T14:01:00Z', body='')
+                                 for i, user in ((9, 'owner'), (10, 'fallback'))]
+                    if event == 'existing-approval':
+                        pr['reviews'].append(dict(approvals.pop(0), submitted_at=NOW))
+                    if event == 'build':
+                        pr.update(ready_published=True, build='running')
+                    if event == 'waiver':
+                        pr['reviews'] = [r for r in pr['reviews'] if r['user'] != 'coderabbitai[bot]']
+                    if event == 'thread':
+                        pr['threads'] = [dict(id=20, author='owner', is_resolved=False, created_at=NOW)]
+                    self.reconcile(pr)
+                    if event == 'build':
+                        pr['build'] = 'green'
+                    if event == 'waiver':
+                        pr['comments'].append(dict(id=90, user='reviewer', body='/skip-bots',
+                                                   created_at=LATER, updated_at=LATER))
+                    if event == 'discussion':
+                        pr['reviews'].append(dict(id=11, user='owner', state='COMMENTED', commit_id=HEAD,
+                                                  submitted_at='2026-09-11T14:01:00Z', body='Looks good overall'))
+                    if event == 'thread':
+                        pr['threads'] = []
+                    pr['reviews'] += approvals
+                    self.assertEqual(evaluate(self.policy, pr, NOW, LATER)['state'], 'ready-to-merge')
+                    api = self.reconcile(pr, interrupted=interrupted)
+                    announced = any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list)
+                    self.assertEqual(announced, event not in ('approvals', 'existing-approval'))
+                    self.assertEqual(self.assert_converged(pr).post_status.call_args.args[1], 'success')
+                    self.assert_converged(pr)
+
+    def test_legacy_finding_notice_does_not_replace_the_first_attestation_prompt(self):
+        for marked in (False, True):
+            for prompted in (False, True):
+                with self.subTest(marked=marked, prompted=prompted):
+                    pr = copy.deepcopy(self.pr)
+                    result = evaluate(self.policy, pr, NOW, LATER)
+                    record = main.state_record(pr, dict(result, state=result['state'] if prompted else 'waiting-author'), 'c' * 64)
+                    text = ('Bots are done — your move: tick Self-review or post `/self-reviewed`.' if prompted
+                            else 'Your move: coderabbitai left review threads unresolved; resolve them.')
+                    if marked:
+                        text = f'{MOVE_MARKER} state=waiting-self-review sha={HEAD} -->\n' + text
+                    pr['comments'].append(dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                               body=GitHub.state_comment_body(record, text)))
+                    pr.update(controller_state=record, controller_comment_id=50)
+                    api = self.reconcile(pr)
+                    self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+                    self.assertEqual(api.upsert_state.call_args.args[3], 50 if prompted else None)
+                    self.assert_converged(pr)
+
     def test_green_decision_survives_interrupted_status_for_each_final_event(self):
         for event in ('approval', 'build', 'waiver', 'thread'):
             with self.subTest(event=event):
