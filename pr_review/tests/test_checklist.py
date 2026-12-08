@@ -607,7 +607,10 @@ class PublishTests(unittest.TestCase):
     def test_only_a_new_counted_approval_suppresses_green(self):
         self.policy, pr = fixture()
         pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        pr['ready_published'] = False
         self.reconcile(pr)
+        # The ready-for-human status that run posted is read back as published.
+        pr['ready_published'] = True
         pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
                                   submitted_at=LATER, body=''))
         api = self.reconcile(pr)

@@ -354,8 +354,12 @@ def _set_aside_record(api, pr):
 
 
 def notification_evidence(pr):
-    """Review evidence including the build that can release a merge notification."""
-    return fingerprint(dict(pr, notification_build=pr.get('build')))
+    """Review evidence including the build that can release a merge notification.
+
+    The ready status latch is left out. This controller sets it by posting the status, so it is not evidence.
+    """
+    evidence = {key: value for key, value in pr.items() if key != 'ready_published'}
+    return fingerprint(dict(evidence, notification_build=pr.get('build')))
 
 
 def state_record(pr, result, context):
