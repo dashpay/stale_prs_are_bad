@@ -804,6 +804,9 @@ class GitHub:
         if len(revisions) >= DESCRIPTION_REVISIONS_KEPT:
             print(f"PR #{number}: GitHub keeps only the newest description edits, so an older Self-review click "
                   "may be missing", file=sys.stderr)
+            # The original may be separated from the oldest retained edit by
+            # missing revisions, so only pairs within the retained edits count.
+            revisions = revisions[1:]
         clicks = []
         for before, edit in zip(revisions, revisions[1:]):
             if (edit["user"] is None or is_engine(edit["user"])

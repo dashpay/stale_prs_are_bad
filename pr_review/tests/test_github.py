@@ -746,6 +746,27 @@ class GitHubTests(unittest.TestCase):
             self.assertEqual(self.api.self_review_clicks(1), [
                 {"user": "colleague", "at": "2026-09-01T02:00:00Z", "head": new, "ticked": True}])
 
+    def test_retention_gap_never_attributes_a_tick_to_the_oldest_retained_editor(self):
+        head = "a" * 40
+        for count in (99, 100):
+            with self.subTest(revisions=count):
+                # At the cap, edits between the original and the oldest retained
+                # edit may be missing. That editor may only have changed prose.
+                history = [("author", "2026-09-01T00:00:00Z", self.described(head, False)),
+                           ("colleague", "2026-09-01T01:00:00Z", self.described(head, True)),
+                           ("author", "2026-09-01T02:00:00Z", self.described(head, False)),
+                           ("author", "2026-09-01T03:00:00Z", self.described(head, True))]
+                history += [("github-actions[bot]", f"2026-09-02T{i // 60:02}:{i % 60:02}:00Z",
+                             self.described(head, True)) for i in range(count - len(history))]
+                adjacent = [dict(user="author", at="2026-09-01T02:00:00Z", head=head, ticked=False),
+                            dict(user="author", at="2026-09-01T03:00:00Z", head=head, ticked=True)]
+                expected = adjacent if count == 100 else [
+                    dict(user="colleague", at="2026-09-01T01:00:00Z", head=head, ticked=True), *adjacent]
+                with patch.object(self.api, "request", return_value=self.edits(history)), \
+                        redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(self.api.self_review_clicks(1), expected)
+                self.assertEqual("older Self-review click may be missing" in log.getvalue(), count == 100)
+
     def test_a_click_outside_the_checklist_or_on_a_box_that_names_no_full_head_says_nothing(self):
         unnamed = self.described("a" * 40, True).replace(CHECKLIST_HEAD.format("a" * 40) + "\n", "")
         history = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described("a" * 40, False)),
