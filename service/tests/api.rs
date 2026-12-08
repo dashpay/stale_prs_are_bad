@@ -371,7 +371,13 @@ async fn a_repository_that_failed_keeps_its_prs_and_what_people_owe_there() {
 #[tokio::test]
 async fn the_digest_says_what_is_owed_in_the_engines_words() {
     let app = app();
-    let d = snapshot(5);
+    let mut d = snapshot(5);
+    // A policy without `max_active_prs` has no limit to count against.
+    d.repos
+        .iter_mut()
+        .find(|r| r.repo == DASHCORE)
+        .unwrap()
+        .slot_limit = None;
     ingest(&app, &d).await;
     let res = get(&app, "/api/v1/people/Alice?format=text").await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -401,7 +407,7 @@ async fn the_digest_says_what_is_owed_in_the_engines_words() {
         "   Stage: self-review (your move). In it: not recorded.",
         "Open PRs against review slots:",
         "- dashpay/platform: 3 of 5",
-        "- dashpay/rust-dashcore: 1 of 5",
+        "- dashpay/rust-dashcore: 1, no limit",
     ];
     for line in expected_lines {
         assert!(

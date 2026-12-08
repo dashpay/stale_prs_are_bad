@@ -16,7 +16,7 @@ use crate::stages::{self, Recorded, RepoEvidence, Standing};
 /// Bumped on any change a page built for the previous shape would misread.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// The engine's limit when a policy predates `max_active_prs` (it requires 5).
+/// The limit shown for a repository the board has no policy for.
 const DEFAULT_SLOT_LIMIT: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,8 +146,9 @@ pub struct RepoOut {
     /// when nothing failed.
     pub stage_times_error: Option<String>,
     /// Open review slots per author in this repository (the policy's
-    /// `max_active_prs`); `wip` above it is over the limit.
-    pub slot_limit: u32,
+    /// `max_active_prs`); `wip` above it is over the limit. `null` when the
+    /// policy sets no limit.
+    pub slot_limit: Option<u32>,
     /// Why the PRs closed within the window could not be read; `closed` then
     /// holds none of this repository's. Absent when they were read, or when
     /// the repository's open PRs could not be read either (`fetch_error`).
@@ -422,7 +423,7 @@ pub fn build(inp: &Inputs<'_>) -> Dashboard {
                 slot_limit: inp
                     .policies
                     .get(&r.repo)
-                    .map_or(DEFAULT_SLOT_LIMIT, |p| p.max_active_prs()),
+                    .map_or(Some(DEFAULT_SLOT_LIMIT), Policy::max_active_prs),
                 closed_error: inp
                     .closed
                     .get(&r.repo)

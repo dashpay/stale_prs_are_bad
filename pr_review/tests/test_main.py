@@ -198,6 +198,8 @@ class PublicationTests(unittest.TestCase):
     def test_a_surplus_of_admissions_is_detected(self):
         candidates = [dict(self.pr,number=n,controller_state={'admitted_at':NOW}) for n in range(1,7)]
         self.assertEqual(main.admission_conflicts(self.policy,candidates), {'alice'})
+        del self.policy['max_active_prs']
+        self.assertEqual(main.admission_conflicts(self.policy,candidates), set())
 
     def test_changed_other_pr_admission_blocks_success(self):
         other = dict(self.pr,number=2,controller_state=None)

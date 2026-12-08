@@ -146,9 +146,11 @@ function stageBar(data, prs, max) {
 
 function wipChips(wip) {
   if (!wip.length) return h("span", { class: "muted" }, "—");
-  return h("span", { class: "chips" }, wip.map(([repo, n, limit]) =>
-    h("span", { class: `chip${n > limit ? " chip-over" : ""}`, title: `${n} of ${limit} review slots${n > limit ? ", over the limit" : ""}` },
-      `${shortRepo(repo)} ${n}${n > limit ? " ▲" : ""}`)));
+  return h("span", { class: "chips" }, wip.map(([repo, n, limit]) => {
+    const over = limit !== null && n > limit;
+    const title = limit === null ? `${n} open, no review-slot limit` : `${n} of ${limit} review slots${over ? ", over the limit" : ""}`;
+    return h("span", { class: `chip${over ? " chip-over" : ""}`, title }, `${shortRepo(repo)} ${n}${over ? " ▲" : ""}`);
+  }));
 }
 
 /**
@@ -231,12 +233,14 @@ function wipList(wip) {
   if (!wip.length) return h("p", { class: "muted" }, "No open PRs on governed branches.");
   return h("ul", { class: "wip" }, wip.map(([repo, n, limit]) => {
     const meter = h("span", { class: "meter", "aria-hidden": "true" });
+    const over = limit !== null && n > limit;
     // Capped so a huge count cannot widen the page; the text says the number.
-    for (let i = 0; i < Math.min(Math.max(limit, n), limit + 10); i++) {
-      meter.append(h("span", { class: `slot${i < n ? " slot-used" : ""}${i >= limit ? " slot-over" : ""}` }));
+    const shown = limit === null ? Math.min(n, 10) : Math.min(Math.max(limit, n), limit + 10);
+    for (let i = 0; i < shown; i++) {
+      meter.append(h("span", { class: `slot${i < n ? " slot-used" : ""}${limit !== null && i >= limit ? " slot-over" : ""}` }));
     }
-    const text = n > limit ? `${n} of ${limit}, over the limit` : `${n} of ${limit}`;
-    return h("li", {}, h("span", { class: "wip-repo" }, shortRepo(repo)), meter, h("span", { class: n > limit ? "over" : "" }, text));
+    const text = limit === null ? `${n}, no limit` : over ? `${n} of ${limit}, over the limit` : `${n} of ${limit}`;
+    return h("li", {}, h("span", { class: "wip-repo" }, shortRepo(repo)), meter, h("span", { class: over ? "over" : "" }, text));
   }));
 }
 

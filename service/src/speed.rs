@@ -1192,7 +1192,7 @@ mod tests {
             engine_state_available: true,
             fetch_error: None,
             stage_times_error: None,
-            slot_limit: 5,
+            slot_limit: Some(5),
             closed_error: None,
         }
     }

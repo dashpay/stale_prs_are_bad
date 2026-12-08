@@ -96,8 +96,8 @@ def missing_paths(policy, root: Path):
 
 
 def validate_policy(policy, root: Path | None = None):
-    keys = {'version', 'repository', 'fallback', 'max_active_prs', 'target_branches', 'areas'}
-    _fields(policy, keys | {'required_bots', 'bot_timeouts', 'bot_authors', 'owner_exemption'}, keys)
+    keys = {'version', 'repository', 'fallback', 'target_branches', 'areas'}
+    _fields(policy, keys | {'max_active_prs', 'required_bots', 'bot_timeouts', 'bot_authors', 'owner_exemption'}, keys)
     if type(policy.get('owner_exemption', True)) is not bool:
         raise ValueError('owner_exemption must be true or false')
     _handles(policy.get('bot_authors', []))
@@ -114,7 +114,8 @@ def validate_policy(policy, root: Path | None = None):
         raise ValueError('Unsupported policy version')
     if not isinstance(policy['repository'], str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', policy['repository']):
         raise ValueError('Invalid repository')
-    if type(policy['max_active_prs']) is not int or policy['max_active_prs'] != 5:
+    # Leaving the limit out turns review slots off: every pull request is admitted.
+    if 'max_active_prs' in policy and (type(policy['max_active_prs']) is not int or policy['max_active_prs'] != 5):
         raise ValueError('Expected five active slots')
     branches = policy['target_branches']
     if not isinstance(branches, list) or not branches or any(not isinstance(x, str) or not x.strip() for x in branches) or len(set(branches)) != len(branches):
@@ -219,7 +220,7 @@ def admit(policy, prs, nowISO):
         def order(pr):
             admitted = effective_admission(pr)
             return (0, _time(admitted), pr['number']) if admitted else (1, _time(pr['created_at']), pr['number'])
-        for pr in sorted(candidates, key=order)[:policy['max_active_prs']]:
+        for pr in sorted(candidates, key=order)[:policy.get('max_active_prs')]:
             result[pr['number']] = effective_admission(pr) or nowISO
     return result
 
@@ -1270,7 +1271,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                              address=[line for line in objection_lines
                                       if line.split(' ', 1)[0].lower() in unanswered or self_time is None]),
             slot=dict(done=not human or bool(admitted_at) or machine_author(policy, pr),
-                      limit=policy['max_active_prs']),
+                      limit=policy.get('max_active_prs')),
             build=dict(done=build == 'green', state=build, latched=was_ready and human),
             approvals=dict(done=not human, areas=approvals,
                            awaiting=[line for line in objection_lines

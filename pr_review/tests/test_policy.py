@@ -1594,6 +1594,13 @@ class PolicyTests(unittest.TestCase):
         sixth = evaluate(p,prs[4],slots.get(5),NOW)
         self.assertEqual(sixth['state'], 'too-many-open-prs')
         self.assertEqual(sixth['reviewers'], [], 'nobody is asked while it waits')
+        # Without a limit every pull request holds a slot, so none waits for one.
+        del p['max_active_prs']
+        slots = admit(p,prs,NOW)
+        self.assertEqual(set(slots), {1,2,3,4,5,6})
+        sixth = evaluate(p,prs[4],slots.get(5),NOW)
+        self.assertEqual(sixth['state'], 'ready-for-human')
+        self.assertTrue(next(i for i in sixth['checklist'] if i['item'] == 'slot')['done'])
 
     def test_incomplete_or_unresolved_never_succeeds(self):
         p, pr = fixture()

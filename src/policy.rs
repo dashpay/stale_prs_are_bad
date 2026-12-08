@@ -63,7 +63,7 @@ pub struct Policy {
     fallback: Roster,
     areas: Vec<Area>,
     bot_authors: Vec<String>,
-    max_active_prs: u32,
+    max_active_prs: Option<u32>,
 }
 
 impl Policy {
@@ -121,8 +121,9 @@ impl Policy {
         &self.bot_authors
     }
 
-    /// Open PRs per author that hold a review slot.
-    pub fn max_active_prs(&self) -> u32 {
+    /// Open PRs per author that hold a review slot, or `None` when the
+    /// policy sets no limit and every PR holds one.
+    pub fn max_active_prs(&self) -> Option<u32> {
         self.max_active_prs
     }
 }
@@ -136,7 +137,7 @@ struct Typed {
     areas: Vec<TypedArea>,
     #[serde(default)]
     bot_authors: Vec<String>,
-    max_active_prs: u32,
+    max_active_prs: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -195,11 +196,10 @@ fn segment_matches(pattern: &str, text: &str) -> bool {
 /// find, with its message. The board refuses at least what the engine
 /// refuses.
 fn validate_policy(policy: &Value) -> Result<()> {
-    const KEYS: [&str; 6] = [
+    const KEYS: [&str; 5] = [
         "version",
         "repository",
         "fallback",
-        "max_active_prs",
         "target_branches",
         "areas",
     ];
@@ -259,7 +259,10 @@ fn validate_policy(policy: &Value) -> Result<()> {
     if !policy["repository"].as_str().is_some_and(is_repository) {
         bail!("Invalid repository");
     }
-    if !is_int(&policy["max_active_prs"], 5..=5) {
+    if policy
+        .get("max_active_prs")
+        .is_some_and(|slots| !is_int(slots, 5..=5))
+    {
         bail!("Expected five active slots");
     }
 
@@ -1007,7 +1010,16 @@ mod tests {
         assert_eq!(p.areas()[0].id, "core");
         assert!(!p.areas()[0].unresolved);
         assert!(p.bot_authors().is_empty());
-        assert_eq!(p.max_active_prs(), 5);
+        assert_eq!(p.max_active_prs(), Some(5));
+
+        let unlimited = parse(json!({
+            "version": 1,
+            "repository": "dashpay/x",
+            "target_branches": ["dev"],
+            "fallback": {"owners": ["a"], "reviewers": []},
+            "areas": []
+        }));
+        assert_eq!(unlimited.max_active_prs(), None);
     }
 
     #[test]

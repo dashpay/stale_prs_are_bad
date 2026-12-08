@@ -176,7 +176,7 @@ pub struct RepoView {
     pub engine_state_available: bool,
     /// Why some stage entry times in the data shown could not be read.
     pub stage_times_error: Option<String>,
-    pub slot_limit: u32,
+    pub slot_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

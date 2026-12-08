@@ -68,13 +68,16 @@ def load_histories(api, selected):
 
 
 def admission_conflicts(policy, candidates):
+    limit = policy.get('max_active_prs')
+    if limit is None:
+        return set()
     counts = {}
     for pr in candidates:
         if (pr['state'] == 'open' and not pr['draft'] and governs(policy, trunk(pr))
                 and effective_admission(pr)):
             author = pr['author'].lower()
             counts[author] = counts.get(author, 0) + 1
-    return {author for author, count in counts.items() if count > policy['max_active_prs']}
+    return {author for author, count in counts.items() if count > limit}
 
 
 def admission_fingerprint(candidates):

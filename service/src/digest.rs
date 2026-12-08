@@ -301,9 +301,15 @@ pub fn person(view: &View, person: &PersonOut) -> String {
         let _ = writeln!(out);
         let _ = writeln!(out, "Open PRs against review slots:");
         for (repo, wip) in &person.wip {
-            let limit = view.repo(repo).map_or(5, |r| r.slot_limit);
-            let over = if *wip > limit { ", over the limit" } else { "" };
-            let _ = writeln!(out, "- {repo}: {wip} of {limit}{over}");
+            match view.repo(repo).map_or(Some(5), |r| r.slot_limit) {
+                Some(limit) => {
+                    let over = if *wip > limit { ", over the limit" } else { "" };
+                    let _ = writeln!(out, "- {repo}: {wip} of {limit}{over}");
+                }
+                None => {
+                    let _ = writeln!(out, "- {repo}: {wip}, no limit");
+                }
+            }
         }
     }
     out

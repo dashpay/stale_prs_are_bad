@@ -176,7 +176,9 @@ export function prepare(raw) {
     fetch_error: optStr(r.fetch_error),
     stage_times_error: optStr(r.stage_times_error),
     engine_state_available: r.engine_state_available !== false,
-    slotLimit: Number.isSafeInteger(r.slot_limit) && r.slot_limit > 0 ? r.slot_limit : DEFAULT_SLOT_LIMIT,
+    // `null` is a policy with no limit, not a missing value.
+    slotLimit: r.slot_limit === null ? null
+      : Number.isSafeInteger(r.slot_limit) && r.slot_limit > 0 ? r.slot_limit : DEFAULT_SLOT_LIMIT,
   }));
   const repoSet = new Set(repos.map((r) => r.repo).filter(Boolean));
   const slotLimits = new Map(repos.map((r) => [r.repo, r.slotLimit]));
@@ -193,7 +195,7 @@ export function prepare(raw) {
     idleDays: Number.isSafeInteger(raw.idle_days) && raw.idle_days > 0 ? raw.idle_days : null,
     repoSet, repos, stages, owners,
     stage: Object.fromEntries(stages.map((s) => [s.key, s])),
-    slotLimit: (repo) => slotLimits.get(repo) ?? DEFAULT_SLOT_LIMIT,
+    slotLimit: (repo) => (slotLimits.has(repo) ? slotLimits.get(repo) : DEFAULT_SLOT_LIMIT),
   };
 
   data.prs = raw.prs.filter(isObj).map((p) => {
