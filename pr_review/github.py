@@ -1145,6 +1145,8 @@ class GitHub:
                 users.update(group.get("reviewers", []))
             users.update(review["user"] for review in reviews)
             users.update(thread["author"] for thread in result["threads"])
+            users.update(voice["user"] for thread in result["threads"]
+                         for voice in thread.get("voices") or [])
             # Whoever tells this controller to stop waiting for the bots has to
             # be someone it can vouch for, so their access is read like a
             # reviewer's. Anyone else's comment is nobody's business here.

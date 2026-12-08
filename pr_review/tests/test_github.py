@@ -1121,6 +1121,73 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual([v.get('commit_id') for v in only['voices']], [older, current])
         self.assertIn('pullRequestReview { commit { oid } }', request.call_args.args[2]['query'])
 
+    def test_resolved_reply_permissions_preserve_confirmed_review_across_ci_reruns(self):
+        from pr_review import main
+        start = '2026-09-01T02:00:00Z'
+        policy = dict(version=1, repository='dashpay/platform', max_active_prs=5,
+                      target_branches=['v4.2-dev'], required_bots=[], areas=[],
+                      fallback=dict(owners=['owner'], reviewers=[]))
+        for level, reply_at, expected in (
+                ('read', '2026-09-01T03:00:00Z', 'ready-for-human'),
+                ('none', '2026-09-01T03:00:00Z', 'ready-for-human'),
+                ('triage', '2026-09-01T03:00:00Z', 'ready-for-human'),
+                ('write', '2026-09-01T03:00:00Z', 'waiting-build'),
+                ('maintain', '2026-09-01T03:00:00Z', 'waiting-build'),
+                ('admin', '2026-09-01T03:00:00Z', 'waiting-build'),
+                ('unknown', '2026-09-01T03:00:00Z', 'waiting-build'),
+                ('write', '2026-09-01T01:30:00Z', 'ready-for-human')):
+            with self.subTest(level=level, reply_at=reply_at):
+                self.api = GitHub('dashpay/platform')
+                history = dict(comments=[dict(id=7, user='author', body='/self-reviewed ' + 'a' * 40,
+                    created_at='2026-09-01T01:00:00Z', updated_at='2026-09-01T01:00:00Z')], lifecycle_at=None)
+                graph = self.graph()
+                checks = rollup(nodes=[dict(__typename='StatusContext', context='build', state='SUCCESS', createdAt=start)])
+                request, pages = self.snapshot_fixture(graph=graph, checks=checks)
+                with request as http, pages:
+                    original = http.side_effect
+                    current_level = [level]
+                    def response(method, path, payload=None):
+                        if path.endswith('/collaborators/unlisted-reply/permission'):
+                            if current_level[0] == 'unknown':
+                                raise GitHubError('permission API unavailable')
+                            flag = {'read': 'pull', 'write': 'push'}.get(current_level[0], current_level[0])
+                            return dict(permission=current_level[0], user=dict(permissions={
+                                name: name == flag for name in ('admin', 'maintain', 'push', 'triage', 'pull')}))
+                        raw = original(method, path, payload)
+                        if path == self.api.root + '/pulls/1':
+                            raw['requested_reviewers'] = [dict(login='owner')]
+                        return raw
+                    http.side_effect = response
+                    snapshot = self.api.snapshot(1, policy, history=history)
+                    active = evaluate(policy, snapshot, start, start)
+                    self.assertEqual(active['state'], 'ready-for-human')
+                    record = main.state_record(snapshot, active, 'c' * 64)
+                    history['comments'].append(dict(id=8, user='github-actions[bot]', created_at=start,
+                        updated_at=start, body=GitHub.state_comment_body(record, main.POINTER)))
+                    voice = dict(author=dict(login='unlisted-reply'), createdAt=reply_at,
+                                 pullRequestReview=dict(commit=dict(oid='a' * 40)))
+                    thread = dict(id='T1', isResolved=True, opening=dict(nodes=[dict(body='Discussion')]),
+                        comments=dict(nodes=[dict(author=dict(login='author'), createdAt='2026-09-01T00:30:00Z'),
+                                             voice, dict(voice)]))
+                    graph.update(self.graph([thread]))
+                    checks.update(rollup(nodes=[dict(__typename='StatusContext', context='build',
+                                                     state='FAILURE', createdAt=reply_at)]))
+                    self.api.forget_cached_access()
+                    for hour in (4, 5):
+                        snapshot = self.api.snapshot(1, policy, history=history)
+                        result = evaluate(policy, snapshot, start, f'2026-09-01T0{hour}:00:00Z')
+                        self.assertEqual(result['state'], expected)
+                        self.assertEqual(result['admitted_at'], start if expected == 'ready-for-human' else None)
+                    self.assertEqual(snapshot['permissions']['unlisted-reply'], None if level == 'unknown' else level)
+                    looked_up = [c for c in http.call_args_list if c.args[1].endswith('/unlisted-reply/permission')]
+                    self.assertEqual(len(looked_up), 1, 'duplicate voices and replay share one permission read')
+                    if level == 'read':
+                        current_level[0] = 'unknown'
+                        self.api.forget_cached_access()
+                        snapshot = self.api.snapshot(1, policy, history=history)
+                        self.assertIsNone(snapshot['permissions']['unlisted-reply'])
+                        self.assertEqual(evaluate(policy, snapshot, start, '2026-09-01T06:00:00Z')['state'], 'waiting-build')
+
     def test_a_thread_carries_the_severity_of_its_findings_not_their_text(self):
         # Whether a bot's thread holds the pull request depends on how it
         # labelled its findings. The text is not kept: CodeRabbit appends to
