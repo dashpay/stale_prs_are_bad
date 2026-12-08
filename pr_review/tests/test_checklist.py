@@ -1082,6 +1082,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(result['state'], 'ready-for-human')
         api = self.reconcile(pr)
         self.assertEqual(api.upsert_state.call_args.args[2], main.POINTER)
+        pr['requested_reviewers'] = result['reviewers']
         self.reconcile(pr)
         self.assert_converged(pr)
 
