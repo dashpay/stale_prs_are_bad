@@ -771,7 +771,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # is no evidence the bot has reviewed this head.
         bot_threads = [t for t in pr['threads']
                        if not t['is_resolved'] and t['author'].lower() in BOTS and finding_blocks(t)]
-        pasta, rabbit = [], []
+        pasta, rabbit, rabbit_posted = [], [], []
         for review in pr['reviews']:
             user, state = review['user'].lower(), review['state'].upper()
             if (review['commit_id'] or '').lower() not in heads:
@@ -782,10 +782,12 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 pasta.append(review['submitted_at'])
             if user in {'coderabbitai','coderabbitai[bot]'} and state == 'APPROVED':
                 rabbit.append(review['submitted_at'])
+                rabbit_posted.append(review['submitted_at'])
         for comment in pr['comments']:
             if comment['user'].lower() in {'coderabbitai','coderabbitai[bot]'} and any(
                     _rabbit_receipt(comment['body'], h) for h in reviewed):
                 rabbit.append(comment['updated_at'])
+                rabbit_posted.append(comment['created_at'])
         # A bot that requested changes on an earlier head has not reported on
         # this one: that is the shape a nudge and a waiver exist for. An
         # objection raised against the current head is a report, and blocks.
@@ -896,7 +898,10 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         # the code takes it back. A bot reporting on the same code afterwards
         # does not: what it found is answered in its own threads, and a
         # blocker there holds the pull request on its own.
-        instants = pasta + rabbit + receipts['manki-review'] + list(waived.values())
+        # An editable completion comment cannot prove the author answered a
+        # later objection. Without a diff boundary, keep its posting time as
+        # the conservative stand-in, while still counting its current receipt.
+        instants = pasta + rabbit_posted + receipts['manki-review'] + list(waived.values())
         completed = max(instants, key=_time) if instants else pr['created_at']
         # `/self-reviewed <sha>` names the commit it covers. Bare `/self-reviewed`
         # means "everything pushed so far", which is only safe once this head has

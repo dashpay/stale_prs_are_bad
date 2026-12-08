@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 from pathlib import Path
 import unittest
@@ -1091,6 +1092,30 @@ class PolicyTests(unittest.TestCase):
         result = evaluate(p, pr, NOW, NOW)
         self.assertNotEqual(result['state'], 'waiting-author',
                             "the objection predates the bots finishing; a bot author cannot post an answer")
+
+    def test_a_cosmetic_receipt_edit_does_not_answer_a_bot_authors_human_objection(self):
+        p, pr = fixture()
+        pr.update(author='Copilot', author_is_bot=True, head_seen_at=None)
+        pr['reviews'] = [r for r in pr['reviews'] if r['user'] != 'coderabbitai[bot]']
+        pr['reviews'].append(dict(id=9, user='owner', state='CHANGES_REQUESTED', commit_id=HEAD,
+                                  submitted_at='2026-09-11T11:00:00Z', body=''))
+        receipt = ('<!-- final_review_risk_start -->\n'
+                   f'<!-- final_review_risk_coverage:{{"kind":"reviewed","coveredCommitId":"{HEAD}"}} -->\n'
+                   'No findings.\n<!-- final_review_risk_end -->\n')
+        pr['comments'] = [dict(id=8, user='coderabbitai[bot]', body=receipt,
+                               created_at='2026-09-11T10:00:00Z', updated_at='2026-09-11T10:00:00Z')]
+        # An older record kept this unchanged report's first completion time.
+        receipt_key = hashlib.sha256(f"8\n{' '.join(receipt.split())}".encode()).hexdigest()
+        pr['controller_diff'] = dict(number=1, receipts={receipt_key: '2026-09-11T10:00:00Z'})
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'waiting-author')
+        pr['comments'][0].update(updated_at=NOW, body=receipt + '<!-- walkthrough_start -->\n'
+                                 'Reworded summary.\n<!-- walkthrough_end -->\n')
+        result = evaluate(p, pr, NOW, NOW)
+        self.assertEqual(result['state'], 'waiting-author')
+        self.assertTrue(next(i for i in result['checklist'] if i['item'] == 'bots')['done'])
+        # A reliable diff boundary can supply the stand-in on the next read.
+        pr['head_seen_at'] = NOW
+        self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'ready-for-human')
 
     def test_waiting_for_the_bots_means_a_bot_has_not_reported(self):
         # Forty-five pull requests sat in waiting-bots across the governed
