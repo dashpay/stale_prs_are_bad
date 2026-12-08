@@ -1082,6 +1082,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(result['state'], 'ready-for-human')
         api = self.reconcile(pr)
         self.assertEqual(api.upsert_state.call_args.args[2], main.POINTER)
+        self.reconcile(pr)
         self.assert_converged(pr)
 
     def test_an_author_reply_on_this_diff_does_not_make_an_older_human_objection_fresh(self):
