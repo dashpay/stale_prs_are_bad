@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 from pr_review import main
@@ -455,8 +456,8 @@ class DescriptionWriteTests(unittest.TestCase):
 class PublishTests(unittest.TestCase):
     """What publish writes, and what it leaves alone."""
 
-    def reconcile(self, pr, interrupted=False, cleanup_failed=False):
-        result = evaluate(self.policy, pr, NOW, LATER)
+    def reconcile(self, pr, interrupted=False, cleanup_failed=False, admitted_at=NOW):
+        result = evaluate(self.policy, pr, admitted_at, LATER)
         api = Mock()
         if interrupted:
             api.post_status.side_effect = lambda head, status, text: (
@@ -464,7 +465,8 @@ class PublishTests(unittest.TestCase):
         if cleanup_failed:
             api.delete_comment.side_effect = main.GitHubError('temporary failure')
         try:
-            self.run_publish(pr, result, api)
+            with patch.object(main, 'admit', return_value={}) if admitted_at is None else nullcontext():
+                self.run_publish(pr, result, api)
         except InterruptedError:
             self.assertTrue(interrupted)
         for call in api.upsert_state.call_args_list:
@@ -881,11 +883,17 @@ class PublishTests(unittest.TestCase):
     def test_approval_allows_success_without_a_review_slot(self):
         self.policy, pr = fixture()
         pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        self.reconcile(pr, admitted_at=None)
+        self.assertEqual(pr['controller_state']['state'], 'too-many-open-prs')
         pr['reviews'].append(dict(id=4, user='owner', state='APPROVED', commit_id=HEAD,
                                   submitted_at=NOW, body=''))
         result = evaluate(self.policy, pr, None, NOW)
         self.assertEqual((result['state'], result['status']), ('ready-to-merge', 'success'))
         self.assertEqual(main.status_description(result), 'ready-to-merge')
+        # The approval notified the author, so leaving the slot wait for green is not announced.
+        api = self.reconcile(pr, admitted_at=None)
+        self.assertEqual(pr['controller_state']['state'], 'ready-to-merge')
+        self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
         result = evaluate(self.policy, fixture()[1], None, NOW)
         self.assertEqual(main.status_description(result), 'ready-to-merge')
 

@@ -402,6 +402,8 @@ SAFE_PATH = re.compile(r'[A-Za-z0-9._/@+-]+')
 MOVE_STATES = {'waiting-self-review': 'waiting-self-review', 'waiting-author': 'waiting-self-review',
                'waiting-bots': 'waiting-bots', 'too-many-open-prs': 'too-many-open-prs',
                'ready-for-human': 'ready-for-human', 'ready-to-merge': 'ready-to-merge'}
+# The states that wait only on a human approval, with or without a review slot.
+APPROVAL_WAITS = ('ready-for-human', 'too-many-open-prs')
 POINTER = 'PR Hygiene: the checklist is in the description.'
 
 
@@ -632,7 +634,7 @@ def announced_move(result, pr=None, policy=None):
         previous = (pr or {}).get('controller_state') or {}
         if previous.get('head') == result['head'] and previous.get('state') == 'ready-to-merge':
             return False
-        if pr and policy and previous.get('head') == result['head'] and previous.get('state') == 'ready-for-human':
+        if pr and policy and previous.get('head') == result['head'] and previous.get('state') in APPROVAL_WAITS:
             counted = _approved(result.get('approvals') or [])
             # Reconstruct the last evidence without each counted approval.
             # A match proves that approval was the only new evidence. Thread
@@ -643,7 +645,7 @@ def announced_move(result, pr=None, policy=None):
                 before = copy.deepcopy(pr)
                 before['reviews'].remove(review)
                 if notification_evidence(before) == previous.get('evidence') and evaluate(
-                        policy, before, result.get('admitted_at'), utc_now())['state'] == 'ready-for-human':
+                        policy, before, result.get('admitted_at'), utc_now())['state'] == previous['state']:
                     return False
         return True
     if move == 'too-many-open-prs':
@@ -916,7 +918,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     recorded = pr.get('controller_state') or {}
     record_fields = ('state', 'head', 'admitted_at', 'ready_since')
     record_correct = holder is None or all(recorded.get(k) == desired.get(k) for k in record_fields)
-    if result['state'] == 'ready-for-human':
+    if result['state'] in APPROVAL_WAITS:
         record_correct = record_correct and recorded.get('evidence') == desired.get('evidence')
     # The diff beside the record is what tells the next run whether a push was
     # new work. A run that leaves it behind teaches the next one nothing.
