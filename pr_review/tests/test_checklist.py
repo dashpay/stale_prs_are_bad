@@ -467,6 +467,7 @@ class PublishTests(unittest.TestCase):
         try:
             with patch.object(main, 'admit', return_value={}) if admitted_at is None else nullcontext():
                 self.run_publish(pr, result, api)
+            self.assertFalse(interrupted, 'the final status was never attempted')
         except InterruptedError:
             self.assertTrue(interrupted)
         for call in api.upsert_state.call_args_list:
@@ -491,6 +492,7 @@ class PublishTests(unittest.TestCase):
         api.upsert_state.assert_not_called()
         api.delete_comment.assert_not_called()
         self.assertFalse(any(c.args[2] == 'Evaluating current review policy' for c in api.post_status.call_args_list))
+        return api
 
     def test_old_objections_after_a_push_need_an_author_handoff(self):
         # The diff was first seen at 09:00. A review on this head already notified the author, whenever it came.
@@ -674,7 +676,7 @@ class PublishTests(unittest.TestCase):
                 api = self.reconcile(pr, interrupted=True)
                 announced = any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list)
                 self.assertEqual(announced, event != 'approval')
-                self.assert_converged(pr)
+                self.assertEqual(self.assert_converged(pr).post_status.call_args.args[1], 'success')
                 self.assert_converged(pr)
 
     def test_failed_legacy_cleanup_retries_without_reposting(self):
