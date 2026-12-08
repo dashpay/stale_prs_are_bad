@@ -183,7 +183,8 @@ class RepositoryConfigurationTests(unittest.TestCase):
     def test_slack_roster_preserves_selected_people(self):
         handles = set()
         for policy in self.policies.values():
-            self.assertEqual(policy['max_active_prs'], 5)
+            unlimited = policy['repository'] == 'dashpay/rust-dashcore'
+            self.assertEqual(policy.get('max_active_prs'), None if unlimited else 5)
             for area in [policy['fallback']] + policy['areas']:
                 handles.update(area['owners'] + area['reviewers'])
         self.assertFalse({'strophy', 'silvanassss'} & {handle.lower() for handle in handles})
