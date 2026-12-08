@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 from pr_review import main
@@ -455,6 +456,337 @@ class DescriptionWriteTests(unittest.TestCase):
 class PublishTests(unittest.TestCase):
     """What publish writes, and what it leaves alone."""
 
+    def reconcile(self, pr, interrupted=False, cleanup_failed=False, admitted_at=NOW):
+        result = evaluate(self.policy, pr, admitted_at, LATER)
+        api = Mock()
+        if interrupted:
+            api.post_status.side_effect = lambda head, status, text: (
+                None if text == 'Evaluating current review policy' else (_ for _ in ()).throw(InterruptedError()))
+        if cleanup_failed:
+            api.delete_comment.side_effect = main.GitHubError('temporary failure')
+        try:
+            with patch.object(main, 'admit', return_value={}) if admitted_at is None else nullcontext():
+                self.run_publish(pr, result, api)
+            self.assertFalse(interrupted, 'the final status was never attempted')
+        except InterruptedError:
+            self.assertTrue(interrupted)
+        for call in api.upsert_state.call_args_list:
+            _, record, text, comment_id, diff = call.args
+            previous = next((c for c in pr['comments'] if c['id'] == comment_id), None)
+            comment_id = comment_id or max([c['id'] for c in pr['comments']] + [50]) + 1
+            pr['comments'] = [c for c in pr['comments'] if c['id'] != comment_id] + [dict(
+                id=comment_id, user='github-actions[bot]', created_at=previous['created_at'] if previous else LATER,
+                updated_at=LATER, edited_at=LATER, edited_by='github-actions[bot]',
+                body=GitHub.state_comment_body(record, text, diff))]
+        deleted = set() if cleanup_failed else {call.args[0] for call in api.delete_comment.call_args_list}
+        pr['comments'] = [c for c in pr['comments'] if c['id'] not in deleted]
+        pr['controller_state'], pr['controller_comment_id'] = main.parse_controller_state(pr['comments'])
+        pr['controller_diff'] = main.parse_controller_diff(pr['comments'], pr['number'])
+        pr['body'] = main.checklist_block(result) or ''
+        pr['labels'] = ([main.LABEL_FOR_STATE[result['state']]] if result['state'] in main.LABEL_FOR_STATE else []) + (
+            ['bot-review-skipped'] if result.get('waived') else [])
+        return api
+
+    def assert_converged(self, pr):
+        api = self.reconcile(pr)
+        api.upsert_state.assert_not_called()
+        api.delete_comment.assert_not_called()
+        self.assertFalse(any(c.args[2] == 'Evaluating current review policy' for c in api.post_status.call_args_list))
+        return api
+
+    def test_old_objections_after_a_push_need_an_author_handoff(self):
+        # The diff was first seen at 09:00. A review on this head already notified the author, whenever it came.
+        earlier = 'b' * 40
+        for stamp, commit, seen, announce in [('2026-09-11T08:00:00Z', earlier, '2026-09-11T09:00:00Z', True),
+                                              ('2026-09-11T08:00:00Z', HEAD, '2026-09-11T09:00:00Z', False),
+                                              ('2026-09-11T09:00:00Z', earlier, '2026-09-11T09:00:00Z', False),
+                                              ('2026-09-11T11:00:00Z', HEAD, '2026-09-11T09:00:00Z', False)]:
+            with self.subTest(stamp=stamp, commit=commit, seen=seen):
+                pr = copy.deepcopy(self.pr)
+                pr['head_seen_at'] = seen
+                pr['reviews'].append(dict(id=9, user='QuantumExplorer', state='CHANGES_REQUESTED',
+                                          commit_id=commit, submitted_at=stamp, body=''))
+                api = self.reconcile(pr)
+                text = api.upsert_state.call_args.args[2]
+                self.assertEqual('address QuantumExplorer' in text, announce)
+                self.assert_converged(pr)
+
+    def test_unchanged_diff_push_does_not_repeat_the_prompt(self):
+        pr = copy.deepcopy(self.pr)
+        pr['files'] = [dict(filename='packages/swift-sdk/Sources/a.swift', status='modified',
+                            content='c' * 40, shape='a' * 64)]
+        self.reconcile(pr)
+        pr['head'] = 'b' * 40
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[3], pr['controller_comment_id'])
+        self.assert_converged(pr)
+
+    def test_latched_review_with_running_ci_announces_when_approval_and_ci_finish_together(self):
+        self.policy, pr = fixture()
+        pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        pr.update(ready_published=True, build='running')
+        self.reconcile(pr)
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at=LATER, body=''))
+        pr['build'] = 'green'
+        api = self.reconcile(pr)
+        self.assertIn('state=ready-to-merge', api.upsert_state.call_args.args[2])
+        self.assertIsNone(api.upsert_state.call_args.args[3])
+        self.assert_converged(pr)
+
+    def test_comment_order_uses_the_parsers_edit_clock(self):
+        result = evaluate(self.policy, self.pr, NOW, LATER)
+        record = main.state_record(self.pr, result, 'c' * 64)
+        body = GitHub.state_comment_body(record, main.POINTER)
+        comments = [dict(id=50, user='github-actions[bot]', body=body, created_at=NOW,
+                         edited_at=NOW, edited_by='github-actions[bot]', updated_at='2026-09-12T00:00:00Z'),
+                    dict(id=51, user='github-actions[bot]', body=body, created_at=LATER,
+                         edited_at=LATER, edited_by='github-actions[bot]', updated_at=LATER)]
+        self.assertEqual(main.bot_comments(dict(self.pr, comments=comments), main.STATE_MARKER)[-1]['id'],
+                         main.parse_controller_state(comments)[1])
+
+    def test_selected_carrier_is_persisted_before_the_fast_path(self):
+        self.policy, pr = fixture()
+        pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        self.reconcile(pr)
+        self.reconcile(pr)
+        result = evaluate(self.policy, pr, NOW, LATER)
+        record = main.state_record(pr, result, 'c' * 64)
+        pr['comments'] = [c for c in pr['comments'] if c['user'] != 'github-actions[bot]'] + [
+            dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                 body=GitHub.state_comment_body(record, main.move_text(result))),
+            dict(id=60, user='github-actions[bot]', created_at=LATER, updated_at=LATER,
+                 body=GitHub.state_comment_body(record, main.move_text(dict(result, state='ready-to-merge'))))]
+        pr.update(controller_state=record, controller_comment_id=60, requested_reviewers=result['reviewers'])
+        api = self.reconcile(pr)
+        api.upsert_state.assert_called_once()
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, 60))
+        self.assert_converged(pr)
+
+    def test_ci_releases_green_once_and_repairs_stale_holder_on_push(self):
+        self.policy, pr = fixture()
+        pr['build'] = 'running'
+        self.reconcile(pr)
+        pr['build'] = 'green'
+        api = self.reconcile(pr)
+        self.assertIn('ready-to-merge', api.upsert_state.call_args.args[2])
+        self.assertIsNone(api.upsert_state.call_args.args[3])
+        self.assert_converged(pr)
+        # A check re-run walks ready-to-merge, waiting-build, ready-to-merge
+        # without anybody doing anything: the merge is announced only once.
+        pr['build'] = 'running'
+        self.reconcile(pr)
+        pr['build'] = 'green'
+        api = self.reconcile(pr)
+        self.assertIn('ready-to-merge', api.upsert_state.call_args.args[2])
+        self.assertEqual(api.upsert_state.call_args.args[3], pr['controller_comment_id'])
+        self.assert_converged(pr)
+        pr.update(head='b' * 40, head_seen_at=LATER)
+        self.reconcile(pr)
+        holder = next(c for c in pr['comments'] if c['id'] == pr['controller_comment_id'])
+        self.assertEqual(main._visible(holder['body']), main.POINTER)
+        self.assert_converged(pr)
+
+    def test_neutral_holder_beside_an_older_announcement_converges(self):
+        pr = copy.deepcopy(self.pr)
+        self.reconcile(pr)
+        pr['comments'] = [c for c in pr['comments'] if c['user'] != 'llbartekll']
+        result = evaluate(self.policy, pr, NOW, LATER)
+        record = main.state_record(pr, result, 'c' * 64)
+        pr['comments'].append(dict(id=70, user='github-actions[bot]', created_at=LATER, updated_at=LATER,
+                                   body=GitHub.state_comment_body(record, main.POINTER)))
+        pr.update(controller_state=record, controller_comment_id=70)
+        pr.update(body=main.checklist_block(result), labels=['waiting-bots'])
+        self.assert_converged(pr)
+
+    def test_a_push_clears_the_current_holders_stale_merge_claim(self):
+        pr = copy.deepcopy(self.pr)
+        pr['comments'] = []
+        result = evaluate(self.policy, pr, NOW, LATER)
+        record = main.state_record(pr, dict(result, state='ready-to-merge', head='b' * 40), 'c' * 64)
+        text = main.move_text(dict(result, state='ready-to-merge', head='b' * 40))
+        pr['comments'].append(dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                   body=GitHub.state_comment_body(record, text)))
+        pr.update(controller_state=record, controller_comment_id=50)
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, 50))
+        self.assert_converged(pr)
+
+    def test_only_a_new_counted_approval_suppresses_green(self):
+        self.policy, pr = fixture()
+        pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        pr['ready_published'] = False
+        self.reconcile(pr)
+        # The ready-for-human status that run posted is read back as published.
+        pr['ready_published'] = True
+        waiting = copy.deepcopy(pr)
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at=LATER, body=''))
+        api = self.reconcile(pr)
+        self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
+        self.assert_converged(pr)
+
+        pr['build'] = 'running'
+        self.reconcile(pr)
+        pr['build'] = 'green'
+        api = self.reconcile(pr)
+        self.assertIn('state=ready-to-merge', api.upsert_state.call_args.args[2])
+        self.assert_converged(pr)
+
+        # A discussion comment meets no requirement, so nothing is rewritten for it.
+        waiting['requested_reviewers'] = evaluate(self.policy, waiting, NOW, LATER)['reviewers']
+        self.reconcile(waiting)
+        waiting['comments'].append(dict(id=91, user='owner', body='Why this approach?',
+                                        created_at=LATER, updated_at=LATER))
+        self.assert_converged(waiting)
+        waiting['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                       submitted_at=LATER, body=''))
+        api = self.reconcile(waiting)
+        self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
+
+    def test_first_controller_status_does_not_make_an_approval_announce_green(self):
+        self.policy, pr = fixture()
+        pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        pr['head_seen_at'] = None
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        # The controller's first pending status supplies this on the next read.
+        pr.update(head_seen_at=LATER, ready_published=True)
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at='2026-09-11T14:01:00Z', body=''))
+        api = self.reconcile(pr)
+        self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
+        self.assert_converged(pr)
+
+    def test_multiple_approvals_only_are_quiet_but_other_changes_still_announce_green(self):
+        quiet_events = ('approvals', 'existing-approval', 'record-second-approval', 'repeated-approval',
+                        'same-second-approvals', 'before-record-write')
+        for event in quiet_events + ('build', 'waiver', 'discussion', 'thread'):
+            for interrupted in (False, True):
+                with self.subTest(event=event, interrupted=interrupted):
+                    self.policy, pr = fixture()
+                    pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+                    pr['head_seen_at'] = '2026-09-11T09:00:00Z'
+                    self.policy['areas'] += [dict(id='other', paths=['other/'], owners=['fallback'], reviewers=[])]
+                    pr['files'] += [dict(filename='other/a.rs')]
+                    approvals = [dict(id=i, user=user, state='APPROVED', commit_id=HEAD,
+                                      submitted_at='2026-09-11T14:01:00Z', body='')
+                                 for i, user in ((9, 'owner'), (10, 'fallback'))]
+                    if event in ('existing-approval', 'record-second-approval'):
+                        pr['reviews'].append(dict(approvals.pop(0), submitted_at=(
+                            NOW if event == 'existing-approval' else LATER)))
+                    if event == 'repeated-approval':
+                        approvals.append(dict(approvals[0], id=11, submitted_at='2026-09-11T14:02:00Z'))
+                    if event in ('same-second-approvals', 'before-record-write'):
+                        for approval in approvals:
+                            approval['submitted_at'] = (LATER if event == 'same-second-approvals'
+                                                        else '2026-09-11T13:59:00Z')
+                    if event == 'build':
+                        pr.update(ready_published=True, build='running')
+                    if event == 'waiver':
+                        pr['reviews'] = [r for r in pr['reviews'] if r['user'] != 'coderabbitai[bot]']
+                    if event == 'thread':
+                        pr['threads'] = [dict(id=20, author='owner', is_resolved=False, created_at=NOW)]
+                    self.reconcile(pr)
+                    if event == 'build':
+                        pr['build'] = 'green'
+                    if event == 'waiver':
+                        pr['comments'].append(dict(id=90, user='reviewer', body='/skip-bots',
+                                                   created_at=LATER, updated_at=LATER))
+                    if event == 'discussion':
+                        pr['reviews'].append(dict(id=11, user='owner', state='COMMENTED', commit_id=HEAD,
+                                                  submitted_at='2026-09-11T14:01:00Z', body='Looks good overall'))
+                    if event == 'thread':
+                        pr['threads'] = []
+                    pr['reviews'] += approvals
+                    self.assertEqual(evaluate(self.policy, pr, NOW, LATER)['state'], 'ready-to-merge')
+                    api = self.reconcile(pr, interrupted=interrupted)
+                    announced = any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list)
+                    self.assertEqual(announced, event not in quiet_events)
+                    self.assertEqual(self.assert_converged(pr).post_status.call_args.args[1], 'success')
+                    self.assert_converged(pr)
+
+    def test_legacy_finding_notice_does_not_replace_the_first_attestation_prompt(self):
+        for marked in (False, True):
+            for prompted in (False, True):
+                with self.subTest(marked=marked, prompted=prompted):
+                    pr = copy.deepcopy(self.pr)
+                    result = evaluate(self.policy, pr, NOW, LATER)
+                    record = main.state_record(pr, dict(result, state=result['state'] if prompted else 'waiting-author'), 'c' * 64)
+                    text = ('Bots are done — your move: tick Self-review or post `/self-reviewed`.' if prompted
+                            else 'Your move: coderabbitai left review threads unresolved; resolve them.')
+                    if marked:
+                        text = f'{MOVE_MARKER} state=waiting-self-review sha={HEAD} -->\n' + text
+                    pr['comments'].append(dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                               body=GitHub.state_comment_body(record, text)))
+                    pr.update(controller_state=record, controller_comment_id=50)
+                    api = self.reconcile(pr)
+                    self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+                    self.assertEqual(api.upsert_state.call_args.args[3], 50 if prompted else None)
+                    self.assert_converged(pr)
+
+    def test_empty_diff_notice_still_converges_without_an_attestation_prompt(self):
+        pr = copy.deepcopy(self.pr)
+        pr['files'] = []
+        self.reconcile(pr)
+        self.assert_converged(pr)
+
+    def test_green_decision_survives_interrupted_status_for_each_final_event(self):
+        for event in ('approval', 'build', 'waiver', 'thread'):
+            with self.subTest(event=event):
+                self.policy, pr = fixture()
+                pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+                pr['permissions']['reviewer'] = 'write'
+                pr['head_seen_at'] = '2026-09-11T09:00:00Z'
+                approval = dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                submitted_at=LATER, body='')
+                if event != 'approval':
+                    pr['reviews'].append(approval)
+                if event == 'build':
+                    pr['build'] = 'running'
+                if event == 'waiver':
+                    pr['reviews'] = [r for r in pr['reviews'] if r['user'] != 'coderabbitai[bot]']
+                if event == 'thread':
+                    pr['threads'] = [dict(id=7, author='owner', is_resolved=False,
+                                          created_at='2026-09-11T08:00:00Z')]
+                self.reconcile(pr)
+                if event == 'approval':
+                    pr['reviews'].append(approval)
+                elif event == 'build':
+                    pr['build'] = 'green'
+                elif event == 'waiver':
+                    pr['comments'].append(dict(id=90, user='reviewer', body=f'/skip-bots',
+                                               created_at=LATER, updated_at=LATER))
+                else:
+                    pr['threads'] = []
+                self.assertEqual(evaluate(self.policy, pr, NOW, LATER)['state'], 'ready-to-merge')
+                api = self.reconcile(pr, interrupted=True)
+                announced = any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list)
+                self.assertEqual(announced, event != 'approval')
+                self.assertEqual(self.assert_converged(pr).post_status.call_args.args[1], 'success')
+                self.assert_converged(pr)
+
+    def test_failed_legacy_cleanup_retries_without_reposting(self):
+        pr = copy.deepcopy(self.pr)
+        result = evaluate(self.policy, pr, NOW, LATER)
+        record = main.state_record(pr, dict(result, state='waiting-bots'), 'c' * 64)
+        pr['comments'].append(dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                   body=GitHub.state_comment_body(record, main.POINTER)))
+        pr.update(controller_state=record, controller_comment_id=50)
+        self.reconcile(pr, cleanup_failed=True)
+        api = self.reconcile(pr)
+        api.upsert_state.assert_not_called()
+        api.delete_comment.assert_called_once_with(50)
+        self.assert_converged(pr)
+
+    def test_mixed_objections_do_not_duplicate_a_fresh_review(self):
+        pr = copy.deepcopy(self.pr)
+        pr['threads'] = [dict(id=i, author=user, is_resolved=False, created_at=stamp) for i, user, stamp in (
+            (1, 'QuantumExplorer', '2026-09-11T08:00:00Z'), (2, 'ktechmidas', LATER))]
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2], main.POINTER)
+        self.assert_converged(pr)
+
     def run_publish(self, pr, result, api=None):
         api = api or Mock()
         api.state_comment_body.side_effect = GitHub.state_comment_body
@@ -644,13 +976,150 @@ class PublishTests(unittest.TestCase):
     def test_approval_allows_success_without_a_review_slot(self):
         self.policy, pr = fixture()
         pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+        self.reconcile(pr, admitted_at=None)
+        self.assertEqual(pr['controller_state']['state'], 'too-many-open-prs')
         pr['reviews'].append(dict(id=4, user='owner', state='APPROVED', commit_id=HEAD,
                                   submitted_at=NOW, body=''))
         result = evaluate(self.policy, pr, None, NOW)
         self.assertEqual((result['state'], result['status']), ('ready-to-merge', 'success'))
         self.assertEqual(main.status_description(result), 'ready-to-merge')
+        # The approval notified the author, so leaving the slot wait for green is not announced.
+        api = self.reconcile(pr, admitted_at=None)
+        self.assertEqual(pr['controller_state']['state'], 'ready-to-merge')
+        self.assertFalse(any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list))
         result = evaluate(self.policy, fixture()[1], None, NOW)
         self.assertEqual(main.status_description(result), 'ready-to-merge')
+
+    def test_approval_is_quiet_when_another_pull_request_also_frees_a_slot(self):
+        for build_changed in (False, True):
+            with self.subTest(build_changed=build_changed):
+                self.policy, pr = fixture()
+                pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+                if build_changed:
+                    pr['build'] = 'running'
+                self.reconcile(pr, admitted_at=None)
+                self.assertEqual(pr['controller_state']['state'], 'too-many-open-prs')
+                pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                          submitted_at=LATER, body=''))
+                pr['build'] = 'green'
+                api = self.reconcile(pr, admitted_at=NOW)
+                announced = any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list)
+                self.assertEqual(announced, build_changed)
+                self.assert_converged(pr)
+
+    def test_a_temporary_bot_finding_does_not_erase_the_same_diff_author_prompt(self):
+        for objection, push in ((objection, push) for objection in (False, True)
+                                for push in ('none', 'same-diff', 'new-diff')):
+            with self.subTest(objection=objection, push=push):
+                pr = copy.deepcopy(self.pr)
+                pr['files'] = [dict(f, content='c' * 40, shape='a' * 64) for f in pr['files']]
+                if objection:
+                    pr['reviews'].append(dict(id=9, user='QuantumExplorer', state='CHANGES_REQUESTED',
+                                              commit_id='d' * 40, submitted_at='2026-09-11T08:00:00Z', body=''))
+                self.reconcile(pr)
+                holder = pr['controller_comment_id']
+                pr['threads'] = [dict(id=20, author='coderabbitai[bot]', is_resolved=False,
+                                      created_at=NOW, severities=['🟠 Major'])]
+                api = self.reconcile(pr)
+                self.assertFalse(any(c.args[3] is None for c in api.upsert_state.call_args_list))
+                self.assert_converged(pr)
+                if push != 'none':
+                    pr.update(head='b' * 40, head_seen_at='2026-09-11T13:00:00Z')
+                    if push == 'new-diff':
+                        pr['files'][0]['content'] = 'd' * 40
+                        pr['comments'].append(dict(id=90, user=pr['author'], body='/skip-bots',
+                                                   created_at=LATER, updated_at=LATER))
+                    self.reconcile(pr)
+                pr['threads'] = []
+                api = self.reconcile(pr)
+                self.assertEqual(api.upsert_state.call_args.args[3], None if push == 'new-diff' else holder)
+                self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+                self.assert_converged(pr)
+
+    def test_a_current_diff_thread_or_reply_before_first_status_is_not_an_old_objection(self):
+        for commit, seen, reply, announce in ((HEAD, '2026-09-11T09:00:00Z', False, False),
+                                             (HEAD, '2026-09-11T09:00:00Z', True, False),
+                                             ('b' * 40, '2026-09-11T09:00:00Z', False, True),
+                                             (None, '2026-09-11T09:00:00Z', False, True),
+                                             (None, None, False, False)):
+            with self.subTest(commit=commit, seen=seen, reply=reply):
+                pr = copy.deepcopy(self.pr)
+                pr['head_seen_at'] = seen
+                voices = [dict(user='QuantumExplorer', created_at='2026-09-11T08:00:00Z', commit_id=commit)]
+                if reply:
+                    voices.insert(0, dict(user=pr['author'], created_at='2026-09-11T07:00:00Z', commit_id='b' * 40))
+                pr['threads'] = [dict(id=20, author=voices[0]['user'], is_resolved=False,
+                                      created_at=voices[0]['created_at'], voices=voices)]
+                api = self.reconcile(pr)
+                self.assertEqual('Bots are done' in api.upsert_state.call_args.args[2], announce)
+                self.assert_converged(pr)
+
+    def test_bot_author_ci_releases_green_after_the_counted_approval(self):
+        self.policy, pr = fixture()
+        pr.update(author='Copilot', author_is_bot=True, comments=[])
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        pr.update(build='running', ready_published=True)
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at=LATER, body=''))
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'waiting-build')
+        pr['build'] = 'green'
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.move_text(evaluate(
+            self.policy, pr, NOW, LATER)), None))
+        self.assert_converged(pr)
+
+    def test_an_answered_thread_does_not_trigger_an_author_handoff(self):
+        pr = copy.deepcopy(self.pr)
+        pr['threads'] = [dict(id=20, author='QuantumExplorer', is_resolved=False,
+                              created_at='2026-09-11T08:00:00Z', voices=[dict(
+                                  user='QuantumExplorer', created_at='2026-09-11T08:00:00Z', commit_id=HEAD)])]
+        pr['comments'].append(dict(id=90, user=pr['author'], body=f'/self-reviewed {HEAD}',
+                                   created_at=NOW, updated_at=NOW))
+        result = evaluate(self.policy, pr, NOW, LATER)
+        self.assertFalse(main._items(result)['self_review']['address'])
+        self.assertEqual(result['state'], 'ready-for-human')
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2], main.POINTER)
+        pr['requested_reviewers'] = result['reviewers']
+        self.reconcile(pr)
+        self.assert_converged(pr)
+
+    def test_an_author_reply_on_this_diff_does_not_make_an_older_human_objection_fresh(self):
+        pr = copy.deepcopy(self.pr)
+        pr['threads'] = [dict(id=20, author='QuantumExplorer', is_resolved=False,
+                              created_at='2026-09-11T07:00:00Z', voices=[
+                                  dict(user='QuantumExplorer', created_at='2026-09-11T07:00:00Z', commit_id='b' * 40),
+                                  dict(user=pr['author'], created_at='2026-09-11T08:00:00Z', commit_id=HEAD)])]
+        api = self.reconcile(pr)
+        self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+        self.assert_converged(pr)
+
+    def test_bot_author_final_approval_updates_the_record_without_notifying(self):
+        self.policy, pr = fixture()
+        pr.update(author='Copilot', author_is_bot=True, comments=[])
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        holder = pr['controller_comment_id']
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at=LATER, body=''))
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, holder))
+        self.assert_converged(pr)
+
+    def test_an_author_prompt_returns_after_a_real_handoff_to_human_review(self):
+        pr = copy.deepcopy(self.pr)
+        self.reconcile(pr)
+        pr['comments'].append(dict(id=90, user=pr['author'], body=f'/self-reviewed {HEAD}',
+                                   created_at=LATER, updated_at=LATER))
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        pr['comments'] = [c for c in pr['comments'] if c['id'] != 90]
+        api = self.reconcile(pr)
+        self.assertIsNone(api.upsert_state.call_args.args[3])
+        self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+        self.assert_converged(pr)
 
     def test_queued_ci_still_has_to_pass_after_approval(self):
         self.policy, pr = fixture()
@@ -666,18 +1135,29 @@ class PublishTests(unittest.TestCase):
                                                 submitted_at=NOW, body=''))
                 self.assertEqual(evaluate(self.policy, approved, None, NOW)['state'], 'waiting-build')
 
-    def test_platform_5014_bot_wait_replaces_obsolete_author_instructions(self):
+    def test_a_wait_for_the_bots_is_not_announced_even_after_a_push(self):
+        # The wait is in the status and the checklist, and a comment for it
+        # was posted again after every push. The record moves silently under
+        # the words of the comment holding it.
         old = evaluate(self.policy, self.pr, NOW, LATER)
-        record = main.state_record(self.pr, old, 'c' * 64)
-        pr = dict(self.pr, comments=[dict(id=50, user='github-actions[bot]', created_at=NOW,
-                  updated_at=NOW, body=GitHub.state_comment_body(record, main.move_text(old)))],
-                  controller_state=record, controller_comment_id=50)
-        result = evaluate(self.policy, pr, NOW, LATER)
-        self.assertEqual(result['state'], 'waiting-bots')
-        api = self.run_publish(pr, result)
-        api.upsert_state.assert_called_once()
-        self.assertIn('Waiting for bot review', api.upsert_state.call_args.args[2])
-        self.assertIsNone(api.upsert_state.call_args.args[3])
+        for head in (HEAD, 'b' * 40):
+            with self.subTest(head=head):
+                record = main.state_record(self.pr, dict(old, head=head), 'c' * 64)
+                told = GitHub.state_comment_body(record, main.move_text(dict(old, head=head)))
+                pr = dict(self.pr, comments=[dict(id=50, user='github-actions[bot]', created_at=NOW,
+                          updated_at=NOW, body=told)], controller_state=record, controller_comment_id=50)
+                result = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(result['state'], 'waiting-bots')
+                api = self.run_publish(pr, result)
+                api.upsert_state.assert_called_once()
+                written, text, comment_id = api.upsert_state.call_args.args[1:4]
+                self.assertEqual((written['state'], written['head'], comment_id), ('waiting-bots', HEAD, 50))
+                self.assertNotIn('Waiting for bot review', text)
+                self.assertTrue(api.post_status.call_args.args[2].startswith('waiting-bots: Waiting for bot review'))
+        # A pull request just opened has no comment to hold its record: only a pointer is posted.
+        opened = dict(self.pr, comments=[])
+        api = self.run_publish(opened, evaluate(self.policy, opened, NOW, LATER))
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, None))
 
     def test_admission_wait_explains_how_to_free_a_slot(self):
         policy, pr = fixture()
@@ -740,25 +1220,6 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(body.startswith(f'{MOVE_MARKER} state=waiting-self-review sha={HEAD} -->'))
         self.assertIsNone(comment_id, 'a new comment: that is what notifies')
 
-    def test_what_the_bot_said_is_written_down_so_an_edit_can_be_told_from_a_report(self):
-        # Without it there is nothing to compare the next read against, and
-        # every rewrite of the bot's comment reads as a new report — which is
-        # what made two people post `/self-reviewed` twice.
-        import json as _json
-        covered = _json.dumps({'sourceCommitId': HEAD, 'coveredCommitId': HEAD, 'kind': 'reviewed'},
-                              separators=(',', ':'))
-        pr = copy.deepcopy(self.pr)
-        pr['comments'] = pr['comments'] + [dict(
-            id=21, user='coderabbitai[bot]', created_at=NOW, updated_at=NOW,
-            body='<!-- final_review_risk_start -->\n**Merge Risk:** Minimal\n'
-                 f'<!-- final_review_risk_coverage:{covered} -->\n<!-- final_review_risk_end -->')]
-        result = evaluate(self.policy, pr, NOW, LATER)
-        self.assertTrue(result['receipts'], 'the bot reported; what it said is known')
-        api = self.run_publish(pr, result)
-        api.upsert_state.assert_called_once()
-        written = api.upsert_state.call_args.args[4]
-        self.assertEqual(written['receipts'], result['receipts'])
-
     def test_the_diff_is_written_beside_the_record_not_inside_it(self):
         # The next run reads it to tell a push that only moved the base from
         # one that changed the work. It rides in its own marker because the
@@ -781,6 +1242,13 @@ class PublishTests(unittest.TestCase):
         comments = [dict(id=1, user='github-actions[bot]', body=body, created_at=NOW, updated_at=NOW)]
         self.assertEqual(parse_controller_state(comments)[0], record, 'an older engine still reads the record')
         self.assertEqual(parse_controller_diff(comments, pr['number']), diff)
+        self.assertNotIn('receipts', diff)
+        # An earlier engine wrote what each bot said beside it. That record
+        # still parses, and the receipts in it are not read.
+        old = dict(diff, receipts={'e' * 64: '2026-09-11T09:00:00Z'})
+        comments[0]['body'] = GitHub.state_comment_body(record, 'text', old)
+        self.assertEqual(parse_controller_diff(comments, pr['number']), old)
+        self.assertEqual(evaluate(self.policy, dict(pr, controller_diff=old), NOW, LATER)['reviewed_heads'], [pr['head']])
 
     def test_a_comment_carrying_both_records_is_left_alone_when_it_agrees(self):
         # The words are read back with the records stripped off. Stripping
@@ -823,7 +1291,8 @@ class PublishTests(unittest.TestCase):
         pr['controller_state'], pr['controller_comment_id'] = main.parse_controller_state(pr['comments'])
         api = self.run_publish(pr, evaluate(self.policy, pr, NOW, LATER))
         api.upsert_state.assert_called_once()
-        self.assertEqual(api.upsert_state.call_args.args[2], main.POINTER)
+        marker = main.move_text(announced).split('\n')[0]
+        self.assertEqual(api.upsert_state.call_args.args[2], f'{marker}\n{main.SELF_REVIEW_PROMPT}\n{main.POINTER}')
 
     def test_a_record_line_somebody_truncated_does_not_wedge_the_pull_request(self):
         # Four characters deleted from the bot's own comment, on a pull
@@ -985,13 +1454,13 @@ class PublishTests(unittest.TestCase):
         old_record = main.state_record(self.pr, dict(result, state='waiting-bots'), 'c' * 64)
         standing = dict(id=7, user='github-actions[bot]', created_at='2026-09-10T00:00:00Z', updated_at='2026-09-10T00:00:00Z',
                         body=GitHub.state_comment_body(old_record, '### PR Hygiene\nState: **waiting-bots**'))
-        # A legacy record for this same wait becomes the announcement in place.
+        # A legacy record for a wait nobody is told about points at the description.
         quiet = dict(self.pr, comments=[standing], controller_state=old_record, controller_comment_id=7)
         quiet_result = evaluate(self.policy, quiet, NOW, LATER)
         self.assertEqual(quiet_result['state'], 'waiting-bots')
         api = self.run_publish(quiet, quiet_result)
         api.upsert_state.assert_called_once()
-        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.move_text(quiet_result), 7))
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, 7))
         api.delete_comment.assert_not_called()
         # A move: the announcement carries the record, the old comment is removed.
         moving = dict(self.pr); moving['comments'] = self.pr['comments'] + [standing]
@@ -999,34 +1468,11 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(api.upsert_state.call_args.args[3])
         api.delete_comment.assert_called_once_with(7)
 
-    def test_a_state_nobody_acts_on_and_back_does_not_announce_again(self):
-        # A check re-run walks ready-to-merge → waiting-build → ready-to-merge
-        # without anybody doing anything. Announcing the merge a second and a
-        # third time is noise on a pull request that never changed hands.
-        policy, pr = self.policy, copy.deepcopy(self.pr)
-        pr['author'] = 'owner-of-everything'
-        pr['comments'] = pr['comments'] + [dict(id=9, user=pr['author'], body=f'/self-reviewed {HEAD}',
-                                                created_at='2026-09-11T12:00:00Z', updated_at='2026-09-11T12:00:00Z')]
-        pr['permissions'] = dict(pr['permissions'], **{pr['author']: 'write'})
-        result = evaluate(policy, pr, NOW, LATER)
-        move = main.MOVE_STATES.get(result['state'])
-        self.assertIsNotNone(move, result['state'])
-        announced = GitHub.state_comment_body(main.state_record(pr, result, 'c' * 64), main.move_text(result))
-        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', created_at=LATER, updated_at=LATER,
-                                                body=announced)]
-        # The build is re-run: a state the record keeps, that nobody is asked
-        # to act on. Then it passes again and the move is back where it was.
-        pr['controller_state'] = main.state_record(pr, dict(result, state='waiting-build'), 'c' * 64)
-        api = self.run_publish(pr, evaluate(policy, pr, NOW, LATER))
-        api.upsert_state.assert_called_once()
-        self.assertEqual(api.upsert_state.call_args.args[3], 50, 'edited: nobody is notified twice')
-
     def test_a_bot_reporting_with_nothing_to_answer_is_not_announced_again(self):
         # tenderdash#1489: a bot finished after the author was told their
         # move, and the state passed through the build on the way back. A
-        # report with nothing to answer takes nothing back: the move is the
-        # same one, kept current in place, and a repost would notify the author
-        # for nothing — and on a ready pull request, every reviewer it asks.
+        # report takes nothing back: the move is the same one, kept current in
+        # place, and a repost would notify the author for nothing.
         for attested in (False, True):
             with self.subTest(attested=attested):
                 policy, pr = self.policy, copy.deepcopy(self.pr)
@@ -1042,66 +1488,58 @@ class PublishTests(unittest.TestCase):
                                                         updated_at='2026-09-11T09:30:00Z')]
                 pr['controller_state'] = main.state_record(pr, dict(result, state='waiting-build'), 'c' * 64)
                 again = evaluate(policy, pr, NOW, LATER)
-                self.assertGreater(again['bot_completed_at'], '2026-09-11T09:30:00Z', 'a bot reported after they were told')
                 api = self.run_publish(pr, again)
                 api.upsert_state.assert_called_once()
                 self.assertEqual(api.upsert_state.call_args.args[3], 50, 'edited in place')
 
-    def rabbit_receipt(self, risk='Minimal', finding='', banner=''):
-        import json as _json
-        covered = _json.dumps({'sourceCommitId': HEAD, 'coveredCommitId': HEAD, 'kind': 'reviewed'},
-                              separators=(',', ':'))
-        return ((f'<!-- review_stack_entry_start -->\n{banner}<!-- review_stack_entry_end -->\n' if banner else '')
-                + f'<!-- final_review_risk_start -->\n**Merge Risk:** {risk}\n'
-                + f'<!-- final_review_risk_coverage:{covered} -->\n{finding}<!-- final_review_risk_end -->')
+    def test_an_objection_to_address_is_not_announced_and_its_answer_is(self):
+        # With the bots done, what the author has to address is a person's
+        # objection, and that person's review told them. A bot reporting
+        # meanwhile tells nobody anything either. Once the objection is
+        # answered on the same head, the plain prompt to attest is news.
+        older = 'b' * 40
+        prompt = evaluate(self.policy, self.pr, NOW, LATER)
+        for held in (True, False):
+            with self.subTest(held=held):
+                pr = copy.deepcopy(self.pr)
+                if held:
+                    record = main.state_record(pr, dict(prompt, head=older), 'c' * 64)
+                    pr['comments'].append(dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                               body=GitHub.state_comment_body(record, main.move_text(dict(prompt, head=older)))))
+                    pr.update(controller_state=record, controller_comment_id=50)
 
-    def test_only_a_bot_saying_something_new_tells_the_author_again(self):
-        # The author was told to answer a blocker. CodeRabbit then rewrote its
-        # comment: a banner is not a report and must not notify anyone again,
-        # while a new finding about the code is, and must.
-        policy, pr = self.policy, copy.deepcopy(self.pr)
-        pr['threads'] = [dict(author='coderabbitai', is_resolved=False, created_at='2026-09-11T11:00:00Z',
-                              severities=['🟠 Major'])]
-        pr['comments'] = pr['comments'] + [dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
-                                                created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
-        first = evaluate(policy, pr, NOW, LATER)
-        self.assertEqual(first['state'], 'waiting-author')
-        told = GitHub.state_comment_body(main.state_record(pr, first, 'c' * 64), main.move_text(first))
-        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
-                                                created_at='2026-09-11T11:30:00Z', updated_at='2026-09-11T11:30:00Z')]
-        pr['controller_state'] = main.state_record(pr, dict(first, state='waiting-build'), 'c' * 64)
-        pr['controller_diff'] = {'number': pr['number'], 'receipts': first['receipts']}
-        for body, target in [(self.rabbit_receipt(banner='<a href="#">Review in Change Stack</a>\n'), 50),
-                             (self.rabbit_receipt(risk='High', finding='Add signer support before merging.\n'), None)]:
-            with self.subTest(target=target):
-                pr['comments'][-2] = dict(pr['comments'][-2], body=body, updated_at='2026-09-11T12:30:00Z')
-                again = evaluate(policy, pr, NOW, LATER)
-                self.assertEqual(again['state'], 'waiting-author')
-                api = self.run_publish(pr, again)
+                def run(at):
+                    api = self.run_publish(pr, evaluate(self.policy, pr, NOW, LATER))
+                    if api.upsert_state.called:
+                        _, record, text, comment_id, diff = api.upsert_state.call_args.args
+                        comment_id = comment_id or 60
+                        body = GitHub.state_comment_body(record, text, diff)
+                        pr['comments'] = [c for c in pr['comments'] if c['id'] != comment_id] + [dict(
+                            id=comment_id, user='github-actions[bot]', created_at=at, updated_at=at, body=body)]
+                        pr.update(controller_state=record, controller_comment_id=comment_id, controller_diff=diff)
+                    return api
+                pr['reviews'] = pr['reviews'] + [dict(id=9, user='romchornyi', state='CHANGES_REQUESTED', commit_id=HEAD,
+                                                      submitted_at='2026-09-11T11:00:00Z', body='')]
+                objected = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(objected['state'], 'waiting-self-review')
+                api = run('2026-09-11T11:30:00Z')
                 api.upsert_state.assert_called_once()
-                self.assertEqual(api.upsert_state.call_args.args[3], target)
-
-    def test_a_bot_reporting_while_an_objection_waits_tells_the_author_again(self):
-        # The move is the author's — a reviewer objected after they attested —
-        # and a bot then says something new about the code. That is something
-        # more for them to read, so it is announced, not edited in.
-        policy, pr = self.policy, copy.deepcopy(self.pr)
-        pr['comments'] = pr['comments'] + [dict(id=9, user='llbartekll', body=f'/self-reviewed {HEAD}',
-                                                created_at='2026-09-11T11:00:00Z', updated_at='2026-09-11T11:00:00Z')]
-        pr['reviews'] = [dict(pr['reviews'][0], state='CHANGES_REQUESTED', submitted_at='2026-09-11T12:00:00Z')]
-        result = evaluate(policy, pr, NOW, LATER)
-        self.assertEqual(result['blockers'][0], 'Author response is required after the latest human objection')
-        told = GitHub.state_comment_body(main.state_record(pr, result, 'c' * 64), main.move_text(result))
-        pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
-                                                created_at='2026-09-11T12:30:00Z', updated_at='2026-09-11T12:30:00Z')]
-        pr['controller_state'] = main.state_record(pr, dict(result, state='waiting-build'), 'c' * 64)
-        pr['comments'] = pr['comments'] + [dict(id=21, user='coderabbitai[bot]', body=self.rabbit_receipt(),
-                                                created_at='2026-09-11T13:00:00Z', updated_at='2026-09-11T13:00:00Z')]
-        again = evaluate(policy, pr, NOW, LATER)
-        self.assertEqual(again['state'], 'waiting-author')
-        api = self.run_publish(pr, again)
-        api.upsert_state.assert_called_once()
-        self.assertIsNone(api.upsert_state.call_args.args[3], 'a new comment: that is the notification')
+                self.assertEqual(api.upsert_state.call_args.args[2:4],
+                                 (main._visible(pr['comments'][-1]['body']), 50) if held else (main.POINTER, None))
+                self.assertIn('address romchornyi requested changes', api.post_status.call_args.args[2])
+                receipt = '<!-- final_review_risk_coverage:{"kind":"reviewed","coveredCommitId":"' + HEAD + '"} -->\n'
+                pr['comments'].append(dict(id=21, user='coderabbitai[bot]', body=receipt,
+                                           created_at='2026-09-11T12:00:00Z', updated_at='2026-09-11T12:00:00Z'))
+                api = run('2026-09-11T12:30:00Z')
+                self.assertNotIn(None, [c.args[3] for c in api.upsert_state.call_args_list], 'a report posts nothing')
+                pr['reviews'] = pr['reviews'][:-1]
+                api = run(LATER)
+                api.upsert_state.assert_called_once()
+                text, comment_id = api.upsert_state.call_args.args[2:4]
+                self.assertIsNone(comment_id, 'a new comment: that is the notification')
+                self.assertIn('Bots are done', text)
+                self.assertNotIn('address', text)
+                self.assertEqual([c.args[0] for c in api.delete_comment.call_args_list], [50] if held else [60])
 
     def test_a_human_objection_does_not_make_the_bots_done(self):
         # An objection to answer and a bot finding open at once. The objection
@@ -1123,11 +1561,9 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn('Bots are done', text)
         self.assertIn('coderabbitai', text)
 
-    def test_a_second_bot_speaking_after_the_author_was_told_tells_them_again(self):
+    def test_a_second_bot_speaking_after_the_author_was_told_is_not_announced(self):
         # The author was told to answer one bot's finding; a second bot then
-        # opened a thread. This move is reached with a bot gating, where the
-        # completion time used to be left unset — so the announcement looked
-        # current and was edited, and the author heard nothing.
+        # opened a thread. Its own review notified them, so nothing is posted.
         policy, pr = self.policy, copy.deepcopy(self.pr)
         pr['threads'] = [dict(author='coderabbitai[bot]', is_resolved=False, created_at='2026-09-11T10:00:00Z',
                               severities=['🟠 Major'])]
@@ -1135,14 +1571,16 @@ class PublishTests(unittest.TestCase):
                                                 created_at='2026-09-11T12:00:00Z', updated_at='2026-09-11T12:00:00Z')]
         result = evaluate(policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'waiting-author')
-        self.assertIsNotNone(result['bot_completed_at'], 'a bot spoke; when is on the record')
         told = GitHub.state_comment_body(main.state_record(pr, result, 'c' * 64), main.move_text(result))
         pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', body=told,
                                                 created_at='2026-09-11T09:00:00Z', updated_at='2026-09-11T09:00:00Z')]
         pr['controller_state'] = main.state_record(pr, result, 'c' * 64)
-        api = self.run_publish(pr, evaluate(policy, pr, NOW, LATER))
-        api.upsert_state.assert_called_once()
-        self.assertIsNone(api.upsert_state.call_args.args[3], 'a new comment: that is the notification')
+        pr['threads'] = pr['threads'] + [dict(author='thepastaclaw', is_resolved=False,
+                                              created_at='2026-09-11T13:00:00Z', severities=['🔴 Blocking'])]
+        again = evaluate(policy, pr, NOW, LATER)
+        self.assertIn('thepastaclaw left review threads unresolved; resolve them', again['blockers'])
+        api = self.run_publish(pr, again)
+        self.assertNotIn(None, [c.args[3] for c in api.upsert_state.call_args_list], 'no new comment')
 
     def test_a_finding_is_the_move_it_names_not_post_slash_self_reviewed(self):
         # The bots are done and one of them asked for a change. "Bots are done
@@ -1160,6 +1598,63 @@ class PublishTests(unittest.TestCase):
         self.assertIn('coderabbitai', text)
         self.assertNotIn('/self-reviewed', text)
 
+    def test_a_bots_finding_is_not_announced_and_its_record_rides_along(self):
+        # The bot's own review notified the author and carries the findings,
+        # and so did any person's review beside it. A comment repeating them,
+        # again after every push, is noise. The status
+        # still names the move, and the record still reaches the comment that
+        # holds it, under that comment's own words.
+        older = 'b' * 40
+        waiting = f'{MOVE_MARKER} state=waiting-bots sha={older} -->\nWaiting for bot review — coderabbitai not yet.'
+        findings = {
+            'changes requested on this head': dict(reviews=self.pr['reviews'] + [dict(
+                id=8, user='coderabbitai[bot]', state='CHANGES_REQUESTED', commit_id=HEAD,
+                submitted_at='2026-09-11T11:00:00Z', body='')]),
+            'threads left open across a push': dict(threads=[dict(
+                author='coderabbitai[bot]', is_resolved=False, created_at='2026-09-11T08:00:00Z',
+                severities=['🟠 Major'])]),
+            'beside a reviewer who requested changes': dict(reviews=self.pr['reviews'] + [dict(
+                id=8, user='coderabbitai[bot]', state='CHANGES_REQUESTED', commit_id=HEAD,
+                submitted_at='2026-09-11T11:00:00Z', body=''), dict(
+                id=9, user='romchornyi', state='CHANGES_REQUESTED', commit_id=HEAD,
+                submitted_at='2026-09-11T11:00:00Z', body='')]),
+        }
+        for name, finding in findings.items():
+            with self.subTest(name):
+                pr = dict(copy.deepcopy(self.pr), **copy.deepcopy(finding))
+                result = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(result['state'], 'waiting-author')
+                record = main.state_record(pr, dict(result, state='waiting-bots', head=older), 'c' * 64)
+                pr['comments'] = pr['comments'] + [dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                                        body=GitHub.state_comment_body(record, waiting))]
+                pr['controller_state'], pr['controller_comment_id'] = record, 50
+                api = self.run_publish(pr, result)
+                api.upsert_state.assert_called_once()
+                _, written, text, comment_id, diff = api.upsert_state.call_args.args
+                self.assertEqual(comment_id, 50, 'edited in place: nobody is notified')
+                self.assertEqual(text, main.POINTER, "the current holder must not show stale instructions")
+                self.assertEqual((written['state'], written['head']), ('waiting-author', HEAD))
+                said = api.post_status.call_args.args[1:]
+                self.assertEqual(said, ('pending', main.status_description(result)))
+                self.assertTrue(said[1].startswith('waiting-self-review: Your move: coderabbitai'), said)
+                # Answered on this head: the self-review prompt is still news.
+                pr['comments'][-1] = dict(pr['comments'][-1], updated_at=LATER,
+                                          body=GitHub.state_comment_body(written, text, diff))
+                pr['controller_state'] = written
+                pr.update(reviews=self.pr['reviews'], threads=[])
+                done = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(done['state'], 'waiting-self-review')
+                api = self.run_publish(pr, done)
+                self.assertIsNone(api.upsert_state.call_args.args[3], 'a new comment: that is the notification')
+                self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+        # With no comment of this controller's yet, the record needs a home,
+        # and only a pointer is posted for it.
+        pr = dict(copy.deepcopy(self.pr), **copy.deepcopy(findings['changes requested on this head']))
+        api = self.run_publish(pr, evaluate(self.policy, pr, NOW, LATER))
+        api.upsert_state.assert_called_once()
+        _, written, text, comment_id, _ = api.upsert_state.call_args.args
+        self.assertEqual((text, comment_id, written['state']), (main.POINTER, None, 'waiting-author'))
+
     def test_a_bot_author_is_not_told_its_move(self):
         pr = dict(self.pr, author_is_bot=True, comments=[])
         result = evaluate(self.policy, pr, NOW, LATER)
@@ -1168,7 +1663,8 @@ class PublishTests(unittest.TestCase):
         result = evaluate(self.policy, pr, NOW, LATER)
         self.assertEqual(result['state'], 'ready-for-human', 'a bot author skips the attestation')
         api = self.run_publish(pr, result)
-        self.assertTrue(api.upsert_state.called, 'the reviewer is told; that is not the bot')
+        api.request_reviewers.assert_called_once()
+        self.assertTrue(api.upsert_state.called, 'the record is kept for the reviewers')
 
     def test_a_named_machine_author_is_not_told_its_move(self):
         policy, pr = self.policy, copy.deepcopy(self.pr)
@@ -1345,41 +1841,47 @@ class RecordTests(unittest.TestCase):
         record, text, comment_id = api.upsert_state.call_args.args[1:4]
         self.assertEqual(record['state'], 'waiting-build')
         self.assertEqual(comment_id, 50, 'the newest holder, edited')
-        self.assertIn('Bots are done', text, 'its words unchanged')
+        marker = main.move_text(result).split('\n')[0]
+        self.assertEqual(text, f'{marker}\n{main.SELF_REVIEW_PROMPT}\n{main.POINTER}',
+                         'the announcement of this head is kept')
 
     def test_the_first_pass_converts_a_standing_record_of_this_move_rather_than_announcing_it(self):
         pr = dict(self.pr)
-        pr['comments'] = pr['comments'] + [dict(id=2, user='llbartekll', body='/self-reviewed', created_at=LATER, updated_at=LATER)]
         result = evaluate(self.policy, pr, NOW, '2026-09-11T15:00:00Z')
-        self.assertEqual(result['state'], 'ready-for-human')
+        self.assertEqual(result['state'], 'waiting-self-review')
         record = main.state_record(pr, result, 'c' * 64)
         standing = dict(id=7, user='github-actions[bot]', created_at='2026-09-10T00:00:00Z', updated_at='2026-09-10T00:00:00Z',
-                        body=GitHub.state_comment_body(record, '### PR Hygiene\nState: **ready-for-human**'))
+                        body=GitHub.state_comment_body(record, '### PR Hygiene\nState: **waiting-self-review**'))
         pr['comments'] = pr['comments'] + [standing]
         pr['controller_state'] = record
         api = self.publish(pr, evaluate(self.policy, pr, NOW, '2026-09-11T15:00:00Z'), now='2026-09-11T15:00:00Z')
         api.upsert_state.assert_called_once()
         self.assertEqual(api.upsert_state.call_args.args[3], 7, 'the standing comment becomes the announcement in place')
-        self.assertIn('Ready for review', api.upsert_state.call_args.args[2])
+        self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
         api.delete_comment.assert_not_called()
 
-    def test_ready_since_does_not_drift_between_announcements(self):
-        # Two announcements exist. The record is read from whichever was
-        # written last, so a refresh of the older one is still the truth.
+    def test_ready_is_not_announced_and_ready_since_does_not_drift(self):
+        # The review requests tell each reviewer, so nothing is posted. The
+        # record goes into the comment holding it, and the next run reads the
+        # same ready_since back.
         result = evaluate(self.policy, self.pr, NOW, LATER)
         pr = self.settled(self.pr, result)                                 # waiting-self-review, id 50
         pr['comments'].append(dict(id=2, user='llbartekll', body='/self-reviewed', created_at=LATER, updated_at=LATER))
         ready = evaluate(self.policy, pr, NOW, '2026-09-11T15:00:00Z')
         self.assertEqual(ready['state'], 'ready-for-human')
         api = self.publish(pr, ready, now='2026-09-11T15:00:00Z')
-        record = api.upsert_state.call_args.args[1]
-        self.assertEqual(record['ready_since'], '2026-09-11T15:00:00Z')
-        # That announcement exists now, written after the first.
-        pr['comments'].append(dict(id=51, user='github-actions[bot]', created_at='2026-09-11T15:00:00Z', updated_at='2026-09-11T15:00:00Z',
-                                   body=GitHub.state_comment_body(record, main.move_text(ready))))
+        api.upsert_state.assert_called_once()
+        _, record, text, comment_id, diff = api.upsert_state.call_args.args
+        self.assertEqual((record['state'], record['ready_since'], comment_id), ('ready-for-human', '2026-09-11T15:00:00Z', 50))
+        self.assertEqual(text, main.POINTER)
+        api.request_reviewers.assert_called_once_with(pr['number'], ready['reviewers'])
+        self.assertTrue(api.post_status.call_args.args[2].startswith('ready-for-human: Ready for review'))
+        pr['comments'][-2] = dict(pr['comments'][-2], updated_at='2026-09-11T15:00:00Z',
+                                  body=GitHub.state_comment_body(record, text, diff))
         parsed, holder = main.parse_controller_state(pr['comments'])
-        self.assertEqual((parsed['ready_since'], holder), ('2026-09-11T15:00:00Z', 51))
+        self.assertEqual((parsed['ready_since'], holder), ('2026-09-11T15:00:00Z', 50))
         pr['controller_state'] = parsed
+        pr['controller_diff'] = main.parse_controller_diff(pr['comments'], pr['number'])
         pr['body'] = 'text\n\n' + main.checklist_block(ready); pr['labels'] = ['ready-for-human', 'bot-review-skipped']
         pr['requested_reviewers'] = ready['reviewers']
         api = self.publish(pr, evaluate(self.policy, pr, NOW, '2026-09-11T16:00:00Z'), now='2026-09-11T16:00:00Z')
@@ -1448,16 +1950,25 @@ class SecondReviewTests(unittest.TestCase):
             main.publish(api, self.policy, pr, result, [pr], apply=True)
         return api
 
-    def test_a_bot_author_still_gets_the_merge_announcement_and_its_record(self):
-        # Only the author-directed move is withheld from a bot: "you can merge"
-        # is for the humans, and it carries the record.
-        pr = dict(self.pr, author_is_bot=True)
-        pr['reviews'].append(dict(id=6, user='shumkov', state='APPROVED', commit_id=HEAD, submitted_at=LATER, body=''))
-        result = evaluate(self.policy, pr, NOW, LATER)
-        self.assertEqual(result['state'], 'ready-to-merge')
-        api = self.publish(pr, result)
-        api.upsert_state.assert_called_once()
-        self.assertIn('state=ready-to-merge', api.upsert_state.call_args.args[2])
+    def test_a_bot_author_final_approval_is_quiet_only_with_a_recorded_review_wait(self):
+        for held in (True, False):
+            with self.subTest(held=held):
+                pr = dict(copy.deepcopy(self.pr), author_is_bot=True)
+                if held:
+                    told = evaluate(self.policy, pr, NOW, LATER)
+                    self.assertEqual(told['state'], 'ready-for-human')
+                    record = main.state_record(pr, told, 'c' * 64)
+                    holder = dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                  body=GitHub.state_comment_body(record, main.POINTER))
+                    pr.update(comments=pr['comments'] + [holder], controller_state=record, controller_comment_id=50)
+                pr['reviews'].append(dict(id=6, user='shumkov', state='APPROVED', commit_id=HEAD, submitted_at=LATER, body=''))
+                result = evaluate(self.policy, pr, NOW, LATER)
+                self.assertEqual(result['state'], 'ready-to-merge')
+                api = self.publish(pr, result)
+                api.upsert_state.assert_called_once()
+                written, text, comment_id = api.upsert_state.call_args.args[1:4]
+                self.assertEqual(written['state'], 'ready-to-merge')
+                self.assertEqual((text, comment_id), (main.POINTER, 50) if held else (main.move_text(result), None))
 
     def test_a_first_waiting_build_with_no_comment_is_found_by_the_scan_through_its_status(self):
         # An attestation naming the commit, posted before the bots finish,

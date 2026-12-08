@@ -276,7 +276,8 @@ def _validate_diff(diff):
     # What is there is checked; what is not there is simply not read. A field
     # added later must not make this refuse the whole marker, or every pull
     # request loses what the controller remembered about it the moment one
-    # repository runs a newer engine than another.
+    # repository runs a newer engine than another. `receipts` is what an
+    # earlier engine wrote, and is no longer read.
     if not isinstance(diff, dict) or "number" not in diff or set(diff) - {
             "number", "diff", "diff_heads", "diff_seen", "receipts", "areas"}:
         raise GitHubError("Unknown or incomplete controller diff schema")
@@ -303,15 +304,6 @@ def _validate_diff(diff):
                    or any(not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{40}", h) for h in v["heads"])
                    for k, v in areas.items())):
         raise GitHubError("Invalid controller area record")
-    # What each producer said, and when it first said it: a print of its own
-    # words against the moment they were first read.
-    said = diff.get("receipts", {})
-    if (not isinstance(said, dict) or len(said) > 8
-            or any(not re.fullmatch(r"[0-9a-f]{64}", k)
-                   or not isinstance(v, str)
-                   or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", v)
-                   for k, v in said.items())):
-        raise GitHubError("Invalid controller receipt record")
     # A timestamp, checked as one: it is read back as a time, and a string
     # that is not one raised out of the verdict, which catches no such error,
     # and took the whole repository's run down with it.
@@ -881,7 +873,7 @@ class GitHub:
                 pageInfo { hasNextPage endCursor }
                 nodes { id isResolved
                   opening: comments(first:1) { nodes { body } }
-                  comments(first:100) { nodes { author { login } createdAt } }
+                  comments(first:100) { nodes { author { login } createdAt pullRequestReview { commit { oid } } } }
                 }
               }
             }
@@ -930,7 +922,9 @@ class GitHub:
                                     "author": author,
                                     "created_at": _text(comments[0]["createdAt"], "thread creation time"),
                                     "voices": [{"user": _login(c["author"]),
-                                                "created_at": _text(c["createdAt"], "thread comment time")}
+                                                "created_at": _text(c["createdAt"], "thread comment time"),
+                                                "commit_id": ((c.get("pullRequestReview") or {}).get("commit")
+                                                               or {}).get("oid")}
                                                for c in comments],
                                     "severities": finding_severities(author, opening[0]["body"])})
                 info = connection["pageInfo"]
