@@ -131,10 +131,12 @@ suggestion taken requests changes or opens their own thread.
 Notification decisions use the reconciled state and outstanding review
 evidence relative to the diff boundary. Receipt timing and receipt prints
 are no longer tracked; existing diff records containing receipts still parse.
-Fresh objections rely on the review's own notification. Outstanding objections
-older than the diff prompt the author once when the bots are finished.
-Ready-to-merge transitions announce once unless a newly counted approval
-provably supplied the last requirement. A later build or waiver announces.
+Fresh objections rely on the review's own notification, and a changes request
+on the current diff is always fresh. Outstanding objections older than the diff
+prompt the author once when the bots are finished. Ready-to-merge transitions
+announce once unless a newly counted approval provably supplied the last
+requirement, from ready-for-human or from the slot wait. A later build or
+waiver announces, once per head.
 
 ### 6. Docs and comments
 
