@@ -1,8 +1,10 @@
 """GitHub evidence must be complete before the policy can make a decision."""
 
+import io
 import json
 import subprocess
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
 from pr_review.github import GitHub, GitHubError, build_verdict, parse_controller_state
@@ -671,11 +673,22 @@ class GitHubTests(unittest.TestCase):
                    # An editor GitHub cannot name is nobody.
                    ("github-actions[bot]", "2026-09-01T12:00:00Z", self.described(new, False)),
                    (None, "2026-09-01T13:00:00Z", self.described(new, True))]
-        with patch.object(self.api, "request", return_value=self.edits(history)):
+        with patch.object(self.api, "request", return_value=self.edits(history)), redirect_stderr(io.StringIO()) as log:
             self.assertEqual(self.api.self_review_clicks(1), [
                 {"user": "author", "at": "2026-09-01T02:00:00Z", "head": old, "ticked": True},
                 {"user": "colleague", "at": "2026-09-01T06:00:00Z", "head": new, "ticked": True},
                 {"user": "author", "at": "2026-09-01T09:00:00Z", "head": new, "ticked": False}])
+        self.assertEqual(log.getvalue(), "")
+        # GitHub keeps the original and only the newest 99 edits. What is kept
+        # still counts, and the log says an older click may be missing.
+        trimmed = ([("author", "2026-09-01T00:00:00Z", "Why.")]
+                   + [("github-actions[bot]", f"2026-09-02T{i // 60:02}:{i % 60:02}:00Z", self.described(new, False))
+                      for i in range(98)]
+                   + [("author", "2026-09-03T00:00:00Z", self.described(new, True))])
+        with patch.object(self.api, "request", return_value=self.edits(trimmed)), redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(self.api.self_review_clicks(1), [
+                {"user": "author", "at": "2026-09-03T00:00:00Z", "head": new, "ticked": True}])
+        self.assertIn("older Self-review click may be missing", log.getvalue())
         # A revision deleted after a tick may have been its untick: that
         # editor's earlier clicks no longer stand, anybody else's do.
         withdrawn = [("github-actions[bot]", "2026-09-01T01:00:00Z", self.described(new, False)),

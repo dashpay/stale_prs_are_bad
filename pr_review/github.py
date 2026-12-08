@@ -28,6 +28,8 @@ DIFF_MARKER = "<!-- pr-hygiene-diff-v1"
 DIFF_PATTERN = re.compile(r"<!-- pr-hygiene-diff-v1 (\{[^\r\n]*\}) -->")
 # The most areas a diff record keeps.
 AREAS_KEPT = 32
+# GitHub keeps a description's original text and only its newest edits, this many revisions in all.
+DESCRIPTION_REVISIONS_KEPT = 100
 BOT_LOGINS = {"coderabbitai[bot]", "coderabbitai", "thepastaclaw"} | ENGINE_LOGINS
 # The editor of a comment read from the REST listing, which names none. Not
 # None, which says nobody edited it, and nothing a login can spell, so no
@@ -754,6 +756,9 @@ class GitHub:
             print(f"PR #{number}: description history unreadable ({error!r}); no Self-review clicks counted",
                   file=sys.stderr)
             return []
+        if len(revisions) >= DESCRIPTION_REVISIONS_KEPT:
+            print(f"PR #{number}: GitHub keeps only the newest description edits, so an older Self-review click "
+                  "may be missing", file=sys.stderr)
         clicks = []
         for before, edit in zip(revisions, revisions[1:]):
             if (edit["user"] is None or is_engine(edit["user"])
