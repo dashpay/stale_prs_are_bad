@@ -493,13 +493,17 @@ class PublishTests(unittest.TestCase):
         self.assertFalse(any(c.args[2] == 'Evaluating current review policy' for c in api.post_status.call_args_list))
 
     def test_old_objections_after_a_push_need_an_author_handoff(self):
-        for stamp, announce in [('2026-09-11T08:00:00Z', True),
-                                ('2026-09-11T09:00:00Z', False),
-                                ('2026-09-11T11:00:00Z', False)]:
-            with self.subTest(stamp=stamp):
+        # The diff was first seen at 09:00. A review on this head already notified the author, whenever it came.
+        earlier = 'b' * 40
+        for stamp, commit, seen, announce in [('2026-09-11T08:00:00Z', earlier, '2026-09-11T09:00:00Z', True),
+                                              ('2026-09-11T08:00:00Z', HEAD, '2026-09-11T09:00:00Z', False),
+                                              ('2026-09-11T09:00:00Z', earlier, '2026-09-11T09:00:00Z', False),
+                                              ('2026-09-11T11:00:00Z', HEAD, '2026-09-11T09:00:00Z', False)]:
+            with self.subTest(stamp=stamp, commit=commit, seen=seen):
                 pr = copy.deepcopy(self.pr)
+                pr['head_seen_at'] = seen
                 pr['reviews'].append(dict(id=9, user='QuantumExplorer', state='CHANGES_REQUESTED',
-                                          commit_id=HEAD, submitted_at=stamp, body=''))
+                                          commit_id=commit, submitted_at=stamp, body=''))
                 api = self.reconcile(pr)
                 text = api.upsert_state.call_args.args[2]
                 self.assertEqual('address QuantumExplorer' in text, announce)

@@ -970,10 +970,11 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
         self_time = max(attestations, key=_time) if attestations else None
         if first is None:
             result['self_reviewed_at'] = self_time
-        objectors, objection_lines = {}, []
+        objectors, objection_lines, on_this_diff = {}, [], False
         for user, review in latest.items():
             if user not in BOTS and _may_object(permissions, user) and review['state'].upper() == 'CHANGES_REQUESTED':
                 objectors[user] = review['submitted_at']
+                on_this_diff = on_this_diff or (review.get('commit_id') or '').lower() in heads
                 objection_lines.append(f'{review["user"]} requested changes')
         for thread in pr['threads']:
             # A bot's thread is answered, not objected in: the replies under
@@ -1000,8 +1001,10 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 objectors[user] = max(objectors.get(user, voice['created_at']), voice['created_at'], key=_time)
         if first is None:
             result['objections'] = objection_lines
-        result['objections_predate_diff'] = bool(objectors) and (
-            seen is None or all(_time(at) < _time(seen) for at in objectors.values()))
+        # A review on this diff is never older than it, whenever this controller first saw the diff.
+        # Without that first sighting the age is unknown, and the next run decides.
+        result['objections_predate_diff'] = bool(objectors) and not on_this_diff and seen is not None and all(
+            _time(at) < _time(seen) for at in objectors.values())
         author = pr['author'].lower()
         owner_exemption = policy.get('owner_exemption', True)
         needed, stranded = set(), []
