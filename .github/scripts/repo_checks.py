@@ -17,12 +17,11 @@ import yaml
 # The engine beside this script decides which branches a policy governs, so
 # the gate reads "governed" exactly as the engine will.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from pr_review.policy import governs  # noqa: E402
+from pr_review.policy import DEFAULT_REQUIRED_BOTS, governs  # noqa: E402
 
 CENTRAL = 'dashpay/stale_prs_are_bad'
 REUSABLE = f'{CENTRAL}/.github/workflows/pr-review-reusable.yml'.casefold()
 CALLER = '.github/workflows/pr-review-policy.yml'
-DEFAULT_BOTS = ('thepastaclaw', 'coderabbitai')
 
 
 def governed(policies_root):
@@ -48,7 +47,7 @@ def bot_problems(policies_root, trees_root):
     errors, warnings = [], []
     for repository, policy in governed(policies_root):
         name = repository.split('/')[1]
-        required = 'coderabbitai' in policy.get('required_bots', DEFAULT_BOTS)
+        required = 'coderabbitai' in policy.get('required_bots', DEFAULT_REQUIRED_BOTS)
         disabled = auto_review_disabled(Path(trees_root) / name)
         if disabled and required:
             errors.append(f'{repository}: {disabled} disables automatic CodeRabbit reviews, so requiring '

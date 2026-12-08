@@ -269,6 +269,11 @@ class BuildVerdictTests(unittest.TestCase):
         with patch.object(api, "request", return_value=partial):
             with self.assertRaises(GitHubError):
                 api.build_state(1, "a" * 40)
+        # An unreadable app beside it does not excuse the rest.
+        partial["errors"].append({"type": "FORBIDDEN", "message": "no", "path": ["checkSuite", "app"]})
+        with patch.object(api, "request", return_value=partial):
+            with self.assertRaises(GitHubError):
+                api.build_state(1, "a" * 40)
 
     def test_the_answer_is_read_once_per_head(self):
         api = GitHub("dashpay/platform")
@@ -563,6 +568,47 @@ class GitHubTests(unittest.TestCase):
         with patch.object(self.api, 'pages', return_value=[dict(limit, created_at='bad'), limit]):
             with self.assertRaises(GitHubError):
                 self.api.coderabbit_rate_limited_at(head)
+
+    def test_the_snapshot_carries_mankis_own_newest_check(self):
+        def manki(conclusion, id, title, slug="manki-review"):
+            return dict(bot_check("Manki", conclusion), databaseId=id, title=title,
+                        completedAt="2026-09-01T10:05:00Z", checkSuite={"app": {"slug": slug}, "workflowRun": None})
+        approved = {"conclusion": "SUCCESS", "title": "Approved", "at": "2026-09-01T10:05:00Z"}
+        for nodes, expected in [
+                ([check("Test Suite", "SUCCESS", "1"), manki("FAILURE", 2, "Changes requested"),
+                  manki("SUCCESS", 3, "Approved")], approved),
+                # The service cancels its queue check once the run reports in its own.
+                ([manki("SUCCESS", 3, "Approved"), manki("CANCELLED", 4, "Review run started")], approved),
+                # A check of that name from another app says nothing about Manki.
+                ([manki("SUCCESS", 5, "Approved", slug="someone-else")], None),
+                ([], None)]:
+            with self.subTest(nodes=nodes):
+                self.api.forget_cached_access()
+                request, pages = self.snapshot_fixture(checks=self.checks(nodes=nodes))
+                with request, pages:
+                    self.assertEqual(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"],
+                                     expected)
+        # A token that cannot read an app still evaluates the pull request. An
+        # older approval does not stand in for a newer `Manki` check whose app
+        # is unread, but an unread app on any other check changes nothing.
+        def unread(node):
+            return dict(node, checkSuite={"app": None, "workflowRun": None})
+        failed = {"conclusion": "FAILURE", "title": "Changes requested", "at": "2026-09-01T10:05:00Z"}
+        for nodes, expected in [
+                ([manki("SUCCESS", 2, "Approved"), unread(manki("NEUTRAL", 3, "Approval held"))], None),
+                ([unread(manki("NEUTRAL", 1, "Approval held")), manki("SUCCESS", 2, "Approved")], approved),
+                ([manki("FAILURE", 2, "Changes requested"), unread(bot_check("PastaClaw review", "SUCCESS"))],
+                 failed)]:
+            with self.subTest(nodes=nodes):
+                answer = dict(self.checks(nodes=nodes), errors=[
+                    {"type": "FORBIDDEN", "message": "Resource not accessible by integration",
+                     "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup",
+                              "contexts", "nodes", 1, "checkSuite", "app"]}])
+                self.api.forget_cached_access()
+                request, pages = self.snapshot_fixture(checks=answer)
+                with request, pages, patch("sys.stderr"):
+                    self.assertEqual(self.api.snapshot(1, {"fallback": ["owner"], "areas": []})["manki_check"],
+                                     expected)
 
     def test_status_limit_enters_snapshot_and_disappears_after_refresh(self):
         head = self.pr()['head']['sha']

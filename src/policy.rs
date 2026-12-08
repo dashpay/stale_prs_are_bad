@@ -24,15 +24,17 @@ pub const REGISTRY_FILE: &str = "repositories.json";
 
 /// The review bots, by every login they write under: the engine's `BOTS`.
 /// A policy may not name them, and the board never counts them as people.
-pub const BOTS: [&str; 4] = [
+pub const BOTS: [&str; 6] = [
     "thepastaclaw",
     "coderabbitai",
     "coderabbitai[bot]",
     "claudbot[bot]",
+    "manki-review",
+    "manki-review[bot]",
 ];
 
 /// The review bots a policy may require: the engine's `REVIEW_BOTS`.
-const REVIEW_BOTS: [&str; 2] = ["thepastaclaw", "coderabbitai"];
+const REVIEW_BOTS: [&str; 3] = ["thepastaclaw", "coderabbitai", "manki-review"];
 
 /// Handles no policy may name besides the bots: two people, and machines.
 const EXCLUDED: [&str; 4] = ["strophy", "silvanassss", "copilot", "dependabot"];
@@ -1349,7 +1351,7 @@ mod tests {
             (
                 "required-unknown-bot",
                 |p| p["required_bots"] = serde_json::json!(["claudbot[bot]"]),
-                "required_bots must be a subset of thepastaclaw, coderabbitai",
+                "required_bots must be a subset of thepastaclaw, coderabbitai, manki-review",
             ),
             (
                 "required-twice",
