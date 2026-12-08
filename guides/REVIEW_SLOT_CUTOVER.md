@@ -119,12 +119,16 @@ slot allocator uses controller state and current policy evidence, not move-comme
 wording or receipt fields. Both changes keep v1 state records readable. They touch
 some of the same Python functions. There is also a semantic integration change:
 in #145's `announced_move`, reconstruct the pre-approval verdict with
-`evaluate(policy, before, result.get('admitted_at'), utc_now(), slot_gate=False)`.
+`evaluate(policy, before, result.get('admitted_at'), utc_now(), slot_gate=False)`
+and compare its state to `'ready-for-human'`, retaining the existing prior-state
+guard and notification-evidence equality check. A queued prior state also
+normalizes to eligible human review when the slot gate is omitted.
 The merge-ready result correctly releases its admission here; using that released
 value as a slot gate in the reconstruction otherwise announces an approval twice.
-The second PR merged must carry this adjustment and its regression. Check that
-the approval-only transition stays quiet while CI or a waiver supplying the last
-requirement still announces once. Resolve textual conflicts and rerun both suites.
+The second PR merged must carry both adjustments and their regression. Check that
+admitted and queued approval-only transitions stay quiet while CI, a waiver, or
+simultaneous approval/CI supplying the last requirement still announces once.
+Resolve textual conflicts and rerun both suites.
 #153 and #155 are outside this change.
 
 ## Verification boundary
