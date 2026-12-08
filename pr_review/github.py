@@ -873,7 +873,7 @@ class GitHub:
                 pageInfo { hasNextPage endCursor }
                 nodes { id isResolved
                   opening: comments(first:1) { nodes { body } }
-                  comments(first:100) { nodes { author { login } createdAt } }
+                  comments(first:100) { nodes { author { login } createdAt pullRequestReview { commit { oid } } } }
                 }
               }
             }
@@ -922,7 +922,9 @@ class GitHub:
                                     "author": author,
                                     "created_at": _text(comments[0]["createdAt"], "thread creation time"),
                                     "voices": [{"user": _login(c["author"]),
-                                                "created_at": _text(c["createdAt"], "thread comment time")}
+                                                "created_at": _text(c["createdAt"], "thread comment time"),
+                                                "commit_id": ((c.get("pullRequestReview") or {}).get("commit")
+                                                               or {}).get("oid")}
                                                for c in comments],
                                     "severities": finding_severities(author, opening[0]["body"])})
                 info = connection["pageInfo"]

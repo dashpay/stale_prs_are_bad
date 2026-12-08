@@ -405,6 +405,7 @@ MOVE_STATES = {'waiting-self-review': 'waiting-self-review', 'waiting-author': '
 # The states that wait only on a human approval, with or without a review slot.
 APPROVAL_WAITS = ('ready-for-human', 'too-many-open-prs')
 POINTER = 'PR Hygiene: the checklist is in the description.'
+SELF_REVIEW_PROMPT = '<!-- pr-hygiene:self-review-prompt -->'
 
 
 def _files(files):
@@ -661,7 +662,7 @@ def announced_move(result, pr=None, policy=None):
                     continue
                 before = dict(pr, reviews=[r for r in pr['reviews'] if r['id'] not in removed])
                 if notification_evidence(before) == previous.get('evidence') and evaluate(
-                        policy, before, result.get('admitted_at'), utc_now())['state'] == previous['state']:
+                        policy, before, previous.get('admitted_at'), utc_now())['state'] == previous['state']:
                     return False
         return True
     if move == 'too-many-open-prs':
@@ -960,8 +961,12 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     announcement_heads = result.get('reviewed_heads', [pr['head']]) if move == 'waiting-self-review' else [pr['head']]
     announced = [c for c in bot_comments(pr, MOVE_MARKER)
                  if any(f'{MOVE_MARKER} state={move} sha={head} -->' in c['body'] for head in announcement_heads)
-                 and (result['state'] != 'waiting-self-review' or 'Bots are done' in _visible(c['body']))]
+                 and (result['state'] != 'waiting-self-review' or 'Bots are done' in _visible(c['body'])
+                      or SELF_REVIEW_PROMPT in c['body'])]
     same_hand = was == move or was is None
+    if move == 'waiting-self-review' and holder and any(
+            c['id'] == holder['id'] and SELF_REVIEW_PROMPT in c['body'] for c in announced):
+        same_hand = True
     quiet = not announced_move(result, pr, policy)
     target = announced[-1] if announced and (quiet or same_hand) else None
     # A standing comment of the earlier engine that already recorded this move
@@ -983,6 +988,16 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         marker = [line for line in _visible(target['body']).split('\n')
                   if line.startswith(MOVE_MARKER) and f'sha={pr["head"]} -->' in line] if target and move is None else []
         move_body = move_body if target in announced else '\n'.join(marker[:1] + [POINTER])
+        # A bot's temporary block does not take a same-diff prompt back.
+        # Keep its notification marker apart from the visible words, and drop it when
+        # the move passes to human reviewers or the diff changes.
+        if target and move in {None, 'waiting-bots', 'waiting-self-review'} and (
+                'Bots are done' in _visible(target['body']) or SELF_REVIEW_PROMPT in target['body']):
+            prompt = next((line for line in _visible(target['body']).splitlines()
+                           if any(line == f'{MOVE_MARKER} state=waiting-self-review sha={head} -->'
+                                  for head in result.get('reviewed_heads', [pr['head']]))), None)
+            if prompt:
+                move_body = '\n'.join([prompt, SELF_REVIEW_PROMPT, POINTER])
     # Drafts acquire no conversation comment until there is something to say.
     carrier = target
     move_correct = not needs_holder or (carrier is not None and _same(_visible(carrier['body']), move_body))

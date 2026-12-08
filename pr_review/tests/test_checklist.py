@@ -990,6 +990,135 @@ class PublishTests(unittest.TestCase):
         result = evaluate(self.policy, fixture()[1], None, NOW)
         self.assertEqual(main.status_description(result), 'ready-to-merge')
 
+    def test_approval_is_quiet_when_another_pull_request_also_frees_a_slot(self):
+        for build_changed in (False, True):
+            with self.subTest(build_changed=build_changed):
+                self.policy, pr = fixture()
+                pr['author'] = pr['comments'][0]['user'] = 'reviewer'
+                if build_changed:
+                    pr['build'] = 'running'
+                self.reconcile(pr, admitted_at=None)
+                self.assertEqual(pr['controller_state']['state'], 'too-many-open-prs')
+                pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                          submitted_at=LATER, body=''))
+                pr['build'] = 'green'
+                api = self.reconcile(pr, admitted_at=NOW)
+                announced = any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list)
+                self.assertEqual(announced, build_changed)
+                self.assert_converged(pr)
+
+    def test_a_temporary_bot_finding_does_not_erase_the_same_diff_author_prompt(self):
+        for objection, push in ((objection, push) for objection in (False, True)
+                                for push in ('none', 'same-diff', 'new-diff')):
+            with self.subTest(objection=objection, push=push):
+                pr = copy.deepcopy(self.pr)
+                pr['files'] = [dict(f, content='c' * 40, shape='a' * 64) for f in pr['files']]
+                if objection:
+                    pr['reviews'].append(dict(id=9, user='QuantumExplorer', state='CHANGES_REQUESTED',
+                                              commit_id='d' * 40, submitted_at='2026-09-11T08:00:00Z', body=''))
+                self.reconcile(pr)
+                holder = pr['controller_comment_id']
+                pr['threads'] = [dict(id=20, author='coderabbitai[bot]', is_resolved=False,
+                                      created_at=NOW, severities=['🟠 Major'])]
+                api = self.reconcile(pr)
+                self.assertFalse(any(c.args[3] is None for c in api.upsert_state.call_args_list))
+                self.assert_converged(pr)
+                if push != 'none':
+                    pr.update(head='b' * 40, head_seen_at='2026-09-11T13:00:00Z')
+                    if push == 'new-diff':
+                        pr['files'][0]['content'] = 'd' * 40
+                        pr['comments'].append(dict(id=90, user=pr['author'], body='/skip-bots',
+                                                   created_at=LATER, updated_at=LATER))
+                    self.reconcile(pr)
+                pr['threads'] = []
+                api = self.reconcile(pr)
+                self.assertEqual(api.upsert_state.call_args.args[3], None if push == 'new-diff' else holder)
+                self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+                self.assert_converged(pr)
+
+    def test_a_current_diff_thread_or_reply_before_first_status_is_not_an_old_objection(self):
+        for commit, seen, reply, announce in ((HEAD, '2026-09-11T09:00:00Z', False, False),
+                                             (HEAD, '2026-09-11T09:00:00Z', True, False),
+                                             ('b' * 40, '2026-09-11T09:00:00Z', False, True),
+                                             (None, '2026-09-11T09:00:00Z', False, True),
+                                             (None, None, False, False)):
+            with self.subTest(commit=commit, seen=seen, reply=reply):
+                pr = copy.deepcopy(self.pr)
+                pr['head_seen_at'] = seen
+                voices = [dict(user='QuantumExplorer', created_at='2026-09-11T08:00:00Z', commit_id=commit)]
+                if reply:
+                    voices.insert(0, dict(user=pr['author'], created_at='2026-09-11T07:00:00Z', commit_id='b' * 40))
+                pr['threads'] = [dict(id=20, author=voices[0]['user'], is_resolved=False,
+                                      created_at=voices[0]['created_at'], voices=voices)]
+                api = self.reconcile(pr)
+                self.assertEqual('Bots are done' in api.upsert_state.call_args.args[2], announce)
+                self.assert_converged(pr)
+
+    def test_bot_author_ci_releases_green_after_the_counted_approval(self):
+        self.policy, pr = fixture()
+        pr.update(author='Copilot', author_is_bot=True, comments=[])
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        pr.update(build='running', ready_published=True)
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at=LATER, body=''))
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'waiting-build')
+        pr['build'] = 'green'
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.move_text(evaluate(
+            self.policy, pr, NOW, LATER)), None))
+        self.assert_converged(pr)
+
+    def test_an_answered_thread_does_not_trigger_an_author_handoff(self):
+        pr = copy.deepcopy(self.pr)
+        pr['threads'] = [dict(id=20, author='QuantumExplorer', is_resolved=False,
+                              created_at='2026-09-11T08:00:00Z', voices=[dict(
+                                  user='QuantumExplorer', created_at='2026-09-11T08:00:00Z', commit_id=HEAD)])]
+        pr['comments'].append(dict(id=90, user=pr['author'], body=f'/self-reviewed {HEAD}',
+                                   created_at=NOW, updated_at=NOW))
+        result = evaluate(self.policy, pr, NOW, LATER)
+        self.assertFalse(main._items(result)['self_review']['address'])
+        self.assertEqual(result['state'], 'ready-for-human')
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2], main.POINTER)
+        self.assert_converged(pr)
+
+    def test_an_author_reply_on_this_diff_does_not_make_an_older_human_objection_fresh(self):
+        pr = copy.deepcopy(self.pr)
+        pr['threads'] = [dict(id=20, author='QuantumExplorer', is_resolved=False,
+                              created_at='2026-09-11T07:00:00Z', voices=[
+                                  dict(user='QuantumExplorer', created_at='2026-09-11T07:00:00Z', commit_id='b' * 40),
+                                  dict(user=pr['author'], created_at='2026-09-11T08:00:00Z', commit_id=HEAD)])]
+        api = self.reconcile(pr)
+        self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+        self.assert_converged(pr)
+
+    def test_bot_author_final_approval_updates_the_record_without_notifying(self):
+        self.policy, pr = fixture()
+        pr.update(author='Copilot', author_is_bot=True, comments=[])
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        holder = pr['controller_comment_id']
+        pr['reviews'].append(dict(id=9, user='owner', state='APPROVED', commit_id=HEAD,
+                                  submitted_at=LATER, body=''))
+        api = self.reconcile(pr)
+        self.assertEqual(api.upsert_state.call_args.args[2:4], (main.POINTER, holder))
+        self.assert_converged(pr)
+
+    def test_an_author_prompt_returns_after_a_real_handoff_to_human_review(self):
+        pr = copy.deepcopy(self.pr)
+        self.reconcile(pr)
+        pr['comments'].append(dict(id=90, user=pr['author'], body=f'/self-reviewed {HEAD}',
+                                   created_at=LATER, updated_at=LATER))
+        self.reconcile(pr)
+        self.assertEqual(pr['controller_state']['state'], 'ready-for-human')
+        pr['comments'] = [c for c in pr['comments'] if c['id'] != 90]
+        api = self.reconcile(pr)
+        self.assertIsNone(api.upsert_state.call_args.args[3])
+        self.assertIn('Bots are done', api.upsert_state.call_args.args[2])
+        self.assert_converged(pr)
+
     def test_queued_ci_still_has_to_pass_after_approval(self):
         self.policy, pr = fixture()
         pr['author'] = pr['comments'][0]['user'] = 'reviewer'
@@ -1161,7 +1290,7 @@ class PublishTests(unittest.TestCase):
         api = self.run_publish(pr, evaluate(self.policy, pr, NOW, LATER))
         api.upsert_state.assert_called_once()
         marker = main.move_text(announced).split('\n')[0]
-        self.assertEqual(api.upsert_state.call_args.args[2], f'{marker}\n{main.POINTER}')
+        self.assertEqual(api.upsert_state.call_args.args[2], f'{marker}\n{main.SELF_REVIEW_PROMPT}\n{main.POINTER}')
 
     def test_a_record_line_somebody_truncated_does_not_wedge_the_pull_request(self):
         # Four characters deleted from the bot's own comment, on a pull
@@ -1711,7 +1840,8 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(record['state'], 'waiting-build')
         self.assertEqual(comment_id, 50, 'the newest holder, edited')
         marker = main.move_text(result).split('\n')[0]
-        self.assertEqual(text, f'{marker}\n{main.POINTER}', 'the announcement of this head is kept')
+        self.assertEqual(text, f'{marker}\n{main.SELF_REVIEW_PROMPT}\n{main.POINTER}',
+                         'the announcement of this head is kept')
 
     def test_the_first_pass_converts_a_standing_record_of_this_move_rather_than_announcing_it(self):
         pr = dict(self.pr)
@@ -1818,27 +1948,25 @@ class SecondReviewTests(unittest.TestCase):
             main.publish(api, self.policy, pr, result, [pr], apply=True)
         return api
 
-    def test_a_merge_is_not_announced_and_its_record_is_kept(self):
-        # The green status already says it can merge. The record still goes
-        # where it lives, and a pull request with no comment of this
-        # controller's yet gets only a pointer to hold it.
-        told = evaluate(self.policy, self.pr, NOW, LATER)
-        record = main.state_record(self.pr, told, 'c' * 64)
-        holder = dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
-                      body=GitHub.state_comment_body(record, main.move_text(told)))
+    def test_a_bot_author_final_approval_is_quiet_only_with_a_recorded_review_wait(self):
         for held in (True, False):
             with self.subTest(held=held):
                 pr = dict(copy.deepcopy(self.pr), author_is_bot=True)
-                pr['reviews'].append(dict(id=6, user='shumkov', state='APPROVED', commit_id=HEAD, submitted_at=LATER, body=''))
                 if held:
+                    told = evaluate(self.policy, pr, NOW, LATER)
+                    self.assertEqual(told['state'], 'ready-for-human')
+                    record = main.state_record(pr, told, 'c' * 64)
+                    holder = dict(id=50, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
+                                  body=GitHub.state_comment_body(record, main.POINTER))
                     pr.update(comments=pr['comments'] + [holder], controller_state=record, controller_comment_id=50)
+                pr['reviews'].append(dict(id=6, user='shumkov', state='APPROVED', commit_id=HEAD, submitted_at=LATER, body=''))
                 result = evaluate(self.policy, pr, NOW, LATER)
                 self.assertEqual(result['state'], 'ready-to-merge')
                 api = self.publish(pr, result)
                 api.upsert_state.assert_called_once()
                 written, text, comment_id = api.upsert_state.call_args.args[1:4]
                 self.assertEqual(written['state'], 'ready-to-merge')
-                self.assertEqual((text, comment_id), (main.move_text(result), None))
+                self.assertEqual((text, comment_id), (main.POINTER, 50) if held else (main.move_text(result), None))
 
     def test_a_first_waiting_build_with_no_comment_is_found_by_the_scan_through_its_status(self):
         # An attestation naming the commit, posted before the bots finish,

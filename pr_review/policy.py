@@ -1004,6 +1004,7 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None):
                 if user not in objectors:
                     objection_lines.append(f"{voice['user']}{THREAD_LEFT_OPEN}")
                 objectors[user] = max(objectors.get(user, voice['created_at']), voice['created_at'], key=_time)
+                on_this_diff = on_this_diff or (voice.get('commit_id') or '').lower() in heads
         if first is None:
             result['objections'] = objection_lines
         # A review on this diff is never older than it, whenever this controller first saw the diff.
