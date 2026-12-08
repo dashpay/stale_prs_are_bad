@@ -128,14 +128,15 @@ suggestion taken requests changes or opens their own thread.
 
 ### 5. Announcements
 
-`bot_completed_at` and the receipt machinery (`receipt_print`,
-`receipt_instant`, `controller_diff.receipts`) stay: they keep that instant
-stable across cosmetic CodeRabbit rewrites. The freshness rule
-(`main.py` ~618) — a bot reporting after the person was told posts a new
-comment instead of editing — now applies only when the state is
-`waiting-author` (a finding to answer). Otherwise a bot re-reporting
-suggestions on a ready PR would repost "Policy satisfied" / "Ready for
-review" and notify reviewers.
+Notification decisions use the reconciled state and outstanding review
+evidence relative to the diff boundary. Receipt timing and receipt prints
+are no longer tracked; existing diff records containing receipts still parse.
+Fresh objections rely on the review's own notification, and a changes request
+on the current diff is always fresh. Outstanding objections older than the diff
+prompt the author once when the bots are finished. Ready-to-merge transitions
+announce once unless a newly counted approval provably supplied the last
+requirement, from ready-for-human or from the slot wait. A later build or
+waiver announces, once per head.
 
 ### 6. Docs and comments
 

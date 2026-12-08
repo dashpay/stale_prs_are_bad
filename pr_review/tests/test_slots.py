@@ -238,6 +238,87 @@ class SlotReconciliationTests(unittest.TestCase):
         self.sync([1], '2026-09-11T14:00:00Z')
         self.assertEqual(self.invitations, [1, 2, 3, 4, 5, 6])
 
+    def finish_with_slot_release(self, target, interrupted, announce):
+        pr = self.prs[target]
+        self.prs[1].update(draft=True, lifecycle_at='2026-09-11T13:00:00Z')
+        self.api.upsert_state.reset_mock()
+        self.api.post_status.reset_mock()
+
+        def checked_record(*args):
+            self.record(*args)
+            self.assertLessEqual(sum(bool((p.get('controller_state') or {}).get('admitted_at'))
+                                     for p in self.prs.values()), 5)
+
+        self.api.upsert_state.side_effect = checked_record
+        if interrupted:
+            def status(head, verdict, text):
+                if head == pr['head'] and verdict == 'success':
+                    raise InterruptedError('final status response lost after the durable record')
+            self.api.post_status.side_effect = status
+            with self.assertRaises(InterruptedError):
+                self.sync([1, target], '2026-09-11T14:00:00Z')
+        else:
+            self.sync([1, target], '2026-09-11T14:00:00Z')
+        self.assertEqual(pr['controller_state']['state'], 'ready-to-merge')
+        self.assertIsNone(pr['controller_state']['admitted_at'])
+        self.api.post_status.side_effect = None
+        replay_from = len(self.api.post_status.call_args_list)
+        writes_before_replay = [c for c in self.api.upsert_state.call_args_list if c.args[0] == target]
+        for hour in (15, 16):
+            self.sync([target], f'2026-09-11T{hour}:00:00Z')
+        notifications = [c for c in self.api.upsert_state.call_args_list
+                         if c.args[0] == target and c.args[3] is None and 'state=ready-to-merge' in c.args[2]]
+        self.assertEqual(len(notifications), int(announce))
+        self.assertEqual([c for c in self.api.upsert_state.call_args_list if c.args[0] == target], writes_before_replay)
+        self.assertIn(1, self.withdrawals)
+        self.assertIn(7, self.invitations)
+        replay_statuses = [c.args[1] for c in self.api.post_status.call_args_list[replay_from:] if c.args[0] == pr['head']]
+        self.assertTrue(replay_statuses)
+        self.assertEqual(replay_statuses[-1], 'success')
+
+    def test_approval_only_is_quiet_when_slots_release_even_if_final_status_is_interrupted(self):
+        for target in (2, 6):
+            for interrupted in (False, True):
+                with self.subTest(target=target, interrupted=interrupted):
+                    self.setUp()
+                    self.prs[7] = self.ready(7)[1]
+                    self.prs[target]['head_seen_at'] = '2026-09-11T09:00:00Z'
+                    self.sync(list(self.prs))
+                    pr = self.prs[target]
+                    self.assertEqual(pr['controller_state']['state'],
+                                     'ready-for-human' if target == 2 else 'too-many-open-prs')
+                    pr['reviews'].append(dict(id=100, user='owner', state='APPROVED', commit_id=pr['head'],
+                                              submitted_at='2026-09-11T13:00:00Z', body=''))
+                    self.finish_with_slot_release(target, interrupted, announce=False)
+
+    def test_ci_waiver_and_simultaneous_completion_announce_once_with_slot_release(self):
+        for target in (2, 6):
+            for event in ('ci', 'waiver', 'approval-and-ci'):
+                for interrupted in (False, True):
+                    with self.subTest(target=target, event=event, interrupted=interrupted):
+                        self.setUp()
+                        self.prs[7] = self.ready(7)[1]
+                        self.prs[target]['head_seen_at'] = '2026-09-11T09:00:00Z'
+                        self.sync(list(self.prs))
+                        pr = self.prs[target]
+                        if event == 'waiver':
+                            pr['reviews'] = [r for r in pr['reviews'] if r['user'] != 'coderabbitai[bot]']
+                        else:
+                            pr['build'] = 'running'
+                        approval = dict(id=100, user='owner', state='APPROVED', commit_id=pr['head'],
+                                        submitted_at='2026-09-11T12:30:00Z', body='')
+                        if event != 'approval-and-ci':
+                            pr['reviews'].append(approval)
+                        self.sync([target], '2026-09-11T13:00:00Z')
+                        if event == 'waiver':
+                            pr['comments'].append(dict(id=90, user='owner', body='/skip-bots',
+                                                       created_at='2026-09-11T13:30:00Z', updated_at='2026-09-11T13:30:00Z'))
+                        else:
+                            pr['build'] = 'green'
+                        if event == 'approval-and-ci':
+                            pr['reviews'].append(approval)
+                        self.finish_with_slot_release(target, interrupted, announce=True)
+
     def test_failed_withdrawal_holds_reservation_until_recovery(self):
         self.sync(list(self.prs))
         self.prs[1]['comments'] = [c for c in self.prs[1]['comments'] if c['user'] != 'alice']

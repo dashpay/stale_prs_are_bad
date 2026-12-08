@@ -177,6 +177,7 @@ class BuildVerdictTests(unittest.TestCase):
         # A key that is not there is simply not read, so a marker written by a
         # newer engine does not make an older one refuse everything it knows.
         _validate_diff({'number': 1})
+        # What an earlier engine wrote and this one no longer reads is accepted.
         _validate_diff({'number': 1, 'receipts': {'c' * 64: '2026-09-11T10:00:00Z'}})
 
 
@@ -1083,7 +1084,7 @@ class GitHubTests(unittest.TestCase):
             {"author": {"login": "reviewer"}, "createdAt": "2026-09-01T00:00:00Z"}]}}
         with patch.object(self.api, "request", side_effect=[self.graph([node], True, "c1"), self.graph(total=1)] ) as request:
             self.assertEqual(self.api.threads(1), [{"id": "T1", "is_resolved": False, "author": "reviewer", "created_at": "2026-09-01T00:00:00Z",
-                                                   "voices": [{"user": "reviewer", "created_at": "2026-09-01T00:00:00Z"}],
+                                                   "voices": [{"user": "reviewer", "created_at": "2026-09-01T00:00:00Z", "commit_id": None}],
                                                    "severities": []}])
             self.assertEqual(request.call_args.args[2]["variables"]["cursor"], "c1")
         with patch.object(self.api, "request", return_value=self.graph([], True, "same")), self.assertRaises(GitHubError):
@@ -1106,6 +1107,19 @@ class GitHubTests(unittest.TestCase):
             (only,) = self.api.threads(1)
         self.assertEqual(only["author"], "author")
         self.assertEqual([v["user"] for v in only["voices"]], ["author", "reviewer"])
+
+    def test_a_thread_reply_carries_its_own_review_commit_not_the_old_target(self):
+        older, current = 'b' * 40, 'a' * 40
+        thread = {"id": "T1", "isResolved": False, "opening": {"nodes": [{"body": "Why?"}]},
+                  "comments": {"nodes": [
+                      {"author": {"login": "author"}, "createdAt": "2026-09-01T00:00:00Z",
+                       "originalCommit": {"oid": older}, "pullRequestReview": {"commit": {"oid": older}}},
+                      {"author": {"login": "reviewer"}, "createdAt": "2026-09-02T00:00:00Z",
+                       "originalCommit": {"oid": older}, "pullRequestReview": {"commit": {"oid": current}}}]}}
+        with patch.object(self.api, "request", return_value=self.graph([thread], total=1)) as request:
+            (only,) = self.api.threads(1)
+        self.assertEqual([v.get('commit_id') for v in only['voices']], [older, current])
+        self.assertIn('pullRequestReview { commit { oid } }', request.call_args.args[2]['query'])
 
     def test_a_thread_carries_the_severity_of_its_findings_not_their_text(self):
         # Whether a bot's thread holds the pull request depends on how it

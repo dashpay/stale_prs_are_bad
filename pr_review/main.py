@@ -1,6 +1,7 @@
 """Read and reconcile a repository's PR Hygiene policy using trusted repository data."""
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import sys
 
 from . import push, telemetry
 from .github import (AREAS_KEPT, DIFF_MARKER, STATE_MARKER, STATE_PATTERN, GitHub, GitHubError, current_checklist,
-                     parse_controller_diff, parse_controller_state)
+                     parse_controller_diff, parse_controller_state, _written_at)
 from .policy import (CHECKLIST_END, CHECKLIST_HEAD, CHECKLIST_START, LABEL_FOR_STATE, MOVE_MARKER, NUDGE_MARKER, RETIRED_LABELS,
                      STATE_LABELS, THREAD_LEFT_OPEN, admit, codeowners, diff_print, effective_admission, evaluate,
                      fingerprint, governs, is_engine, machine_author, missing_paths, recorded_reservation, trunk, validate_policy,
@@ -421,10 +422,21 @@ def _set_aside_record(api, pr):
     return True
 
 
+def notification_evidence(pr):
+    """Review evidence including the build that can release a merge notification.
+
+    The ready status latch and first status timestamp are effects of this controller's writes, not evidence.
+    Conversation comments are left out too. The commands they carry are met before a pull request waits for
+    approval, and counting the discussion would rewrite the record on every comment.
+    """
+    evidence = {key: value for key, value in pr.items() if key not in {'ready_published', 'head_seen_at'}}
+    return fingerprint(dict(evidence, comments=[], notification_build=pr.get('build')))
+
+
 def state_record(pr, result, context):
     record = {key: result.get(key) for key in
             ('number', 'head', 'admitted_at', 'ready_since', 'state')} | {
-                'version': 1, 'evidence': fingerprint(pr), 'context': context}
+                'version': 1, 'evidence': notification_evidence(pr), 'context': context}
     if result['state'] == 'configuration-error' and (pr.get('controller_state') or {}).get('head'):
         # An unknown observation must not move an existing episode to a new
         # head before complete evidence can establish diff continuity.
@@ -442,16 +454,15 @@ def diff_record(pr, result):
     if not result.get('number'):
         return None
     print_now = diff_print(pr)
-    said = {k: v for k, v in list((result.get('receipts') or {}).items())[-8:]}
     # A verdict that stopped before any area was read keeps what the record
     # held. Past the cap the areas are not written at all, and every area is
     # carried by the whole diff alone, as before they were kept.
     areas = (result['reviewed_areas'] if 'reviewed_areas' in result
              else (pr.get('controller_diff') or {}).get('areas')) or {}
     areas = areas if len(areas) <= AREAS_KEPT else {}
-    if not print_now and not said and not areas:
+    if not print_now and not areas:
         return None
-    record = {'number': result['number'], 'receipts': said}
+    record = {'number': result['number']}
     if print_now:
         record.update(diff=print_now,
                       diff_heads=(result.get('reviewed_heads') or [pr['head']])[-20:],
@@ -465,7 +476,10 @@ SAFE_PATH = re.compile(r'[A-Za-z0-9._/@+-]+')
 MOVE_STATES = {'waiting-self-review': 'waiting-self-review', 'waiting-author': 'waiting-self-review',
                'waiting-bots': 'waiting-bots', 'too-many-open-prs': 'too-many-open-prs',
                'ready-for-human': 'ready-for-human', 'ready-to-merge': 'ready-to-merge'}
+# The states that wait only on a human approval, with or without a review slot.
+APPROVAL_WAITS = ('ready-for-human', 'too-many-open-prs')
 POINTER = 'PR Hygiene: the checklist is in the description.'
+SELF_REVIEW_PROMPT = '<!-- pr-hygiene:self-review-prompt -->'
 
 
 def _files(files):
@@ -682,6 +696,56 @@ def _items(result):
     return {item['item']: item for item in result.get('checklist') or []}
 
 
+def announced_move(result, pr=None, policy=None):
+    """Whether this move is announced with a new comment: only where no review or request tells whoever takes it.
+
+    Plain attestation prompts, empty diffs, slot waits and newly green heads
+    need a handoff. Fresh objections and reviewer requests already deliver
+    one through GitHub. A newly counted approval can deliver green itself.
+    """
+    move = MOVE_STATES.get(result['state'])
+    items = _items(result)
+    if move == 'ready-to-merge':
+        previous = (pr or {}).get('controller_state') or {}
+        if previous.get('head') == result['head'] and previous.get('state') == 'ready-to-merge':
+            return False
+        if pr and policy and previous.get('head') == result['head'] and previous.get('state') in APPROVAL_WAITS:
+            counted = _approved(result.get('approvals') or [])
+            holder = next((c for c in bot_comments(pr, STATE_MARKER)
+                           if c['id'] == pr.get('controller_comment_id')), None)
+            # Remove the counted approvals submitted since the record was
+            # written together. Matching its evidence proves nothing else
+            # changed; approvals already recorded must stay in the comparison.
+            # Whole-second ties are safe only when that fingerprint matches.
+            since = _written_at(holder) if holder else None
+            approvals = [r for r in pr['reviews']
+                         if r['user'].lower() in counted and r['state'].upper() == 'APPROVED']
+            boundary = datetime.fromisoformat(since.replace('Z', '+00:00')) if since else None
+            after, tied = set(), set()
+            for review in approvals if boundary else []:
+                at = datetime.fromisoformat(review['submitted_at'].replace('Z', '+00:00'))
+                if at > boundary:
+                    after.add(review['id'])
+                elif at == boundary:
+                    tied.add(review['id'])
+            # A review can arrive between the snapshot and the record write.
+            # Try timestamp ties separately, then the whole counted set,
+            # without searching subsets of approvals.
+            for removed in dict.fromkeys(map(frozenset, (after, after | tied, {r['id'] for r in approvals}))):
+                if not removed:
+                    continue
+                before = dict(pr, reviews=[r for r in pr['reviews'] if r['id'] not in removed])
+                if notification_evidence(before) == previous.get('evidence') and evaluate(
+                        policy, before, previous.get('admitted_at'), utc_now(), slot_gate=False)['state'] == 'ready-for-human':
+                    return False
+        return True
+    if move == 'too-many-open-prs':
+        return True
+    return move == 'waiting-self-review' and (
+        not items or items['bots']['done'] and (
+            not items['self_review']['address'] or result.get('objections_predate_diff', False)))
+
+
 def move_text(result):
     """The move comment's words, under the marker that says which move and which head."""
     line = move_line(result)
@@ -773,7 +837,7 @@ def bot_comments(pr, marker):
         except (ValueError, TypeError, AttributeError):
             return False
     return sorted((c for c in pr.get('comments', []) if own(c)),
-                  key=lambda c: (c.get('updated_at') or c.get('created_at', ''), c.get('id', 0)))
+                  key=lambda c: (_written_at(c), c.get('id', 0)))
 
 
 def _hours_since(iso, now):
@@ -968,6 +1032,8 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     recorded = pr.get('controller_state') or {}
     record_fields = ('state', 'head', 'admitted_at', 'ready_since')
     record_correct = holder is None or all(recorded.get(k) == desired.get(k) for k in record_fields)
+    if result['state'] in APPROVAL_WAITS:
+        record_correct = record_correct and recorded.get('evidence') == desired.get('evidence')
     # The diff beside the record is what tells the next run whether a push was
     # new work. A run that leaves it behind teaches the next one nothing.
     if record_correct and holder is not None:
@@ -976,33 +1042,67 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     # Nothing is told its move: there is nobody there to take it.
     move_body = move_text(result) if move and not (machine_author(policy, pr) and move == 'waiting-self-review') else None
     # An announcement is made when the move passes to somebody and is kept
-    # current in place while it stays with them. Two things take it out of
-    # their hands: the move going to someone else and coming back, and a bot
-    # reporting after they were told while the pull request waits on them to
-    # answer something — a bot's finding or a reviewer's objection.
-    # Editing through either leaves the person with nothing in their inbox,
-    # which is how three of four pull requests on one repository went quiet in
-    # a day. A state nobody is asked to act on — a build re-run, a permission
-    # read that failed — is not a change of hands and must not repost, and
-    # neither is a bot reporting again with nothing to answer: that takes no
-    # attestation back, and on a ready pull request a repost would notify
-    # every reviewer it asks.
+    # current in place while it stays with them. The move going to someone
+    # else and coming back takes it out of their hands: editing through that
+    # leaves the person with nothing in their inbox, which is how three of
+    # four pull requests on one repository went quiet in a day. A state nobody
+    # is asked to act on, such as a build re-run or a permission read that
+    # failed, is not a change of hands and must not repost. Nor is a bot or a
+    # person reporting: their own review is what tells the author.
+    # A move something else already told its taker about is not announced.
+    # An announcement of it for this head is kept current in place. Otherwise
+    # the record goes into the holder under the holder's own words, so no
+    # comment reads as this move announced and a later one on this head is
+    # still posted.
     was = MOVE_STATES.get(recorded.get('state'))
+    announcement_heads = result.get('reviewed_heads', [pr['head']]) if move == 'waiting-self-review' else [pr['head']]
     announced = [c for c in bot_comments(pr, MOVE_MARKER)
-                 if f'{MOVE_MARKER} state={move} sha={pr["head"]} -->' in c['body']]
+                 if any(f'{MOVE_MARKER} state={move} sha={head} -->' in c['body'] for head in announcement_heads)
+                 and (result['state'] != 'waiting-self-review' or 'Bots are done' in _visible(c['body'])
+                      or SELF_REVIEW_PROMPT in c['body'])]
     same_hand = was == move or was is None
-    fresh = not announced or result['state'] != 'waiting-author' or not result.get('bot_completed_at') or \
-        announced[-1]['created_at'] >= result['bot_completed_at']
-    target = announced[-1] if announced and same_hand and fresh else None
+    if move == 'waiting-self-review' and holder and any(
+            c['id'] == holder['id'] and SELF_REVIEW_PROMPT in c['body'] for c in announced):
+        same_hand = True
+    quiet = not announced_move(result, pr, policy)
+    target = announced[-1] if announced and (quiet or same_hand) else None
     # A standing comment of the earlier engine that already recorded this move
     # for this head is that announcement: it becomes the move comment in place.
+    # A pointer announced nothing, so the move is posted beside it.
     standing = [c for c in holders if MOVE_MARKER not in c['body']]
-    if target is None and move_body and standing and recorded.get('state') == result['state'] and recorded.get('head') == pr['head']:
+    if target is None and move_body and not quiet and standing and recorded.get('state') == result['state'] \
+            and recorded.get('head') == pr['head'] and not _same(_visible(standing[-1]['body']), POINTER):
         target = standing[-1]
-    move_correct = move_body is None or (target is not None and _same(_visible(target['body']), move_body))
-    standing_correct = not standing or (len(standing) == 1 and not bot_comments(pr, MOVE_MARKER)
-                                        and _same(_visible(standing[0]['body']), POINTER))
-    if block_correct and label_correct and not missing and move_correct and record_correct and standing_correct:
+    if target is not None and holder is not None:
+        # Updating the newest holder also wins when GitHub timestamps two
+        # writes in the same second and the parser breaks the tie by ID.
+        target = holder
+    needs_holder = holder is not None or move_body is not None
+    if quiet or move_body is None:
+        target = holder or target
+        # A state with no move keeps this head's announcement marker, so the
+        # move returning after a build re-run is not announced a second time.
+        marker = [line for line in _visible(target['body']).split('\n')
+                  if line.startswith(MOVE_MARKER) and f'sha={pr["head"]} -->' in line] if target and move is None else []
+        move_body = move_body if target in announced else '\n'.join(marker[:1] + [POINTER])
+        # A bot's temporary block does not take a same-diff prompt back.
+        # Keep its notification marker apart from the visible words, and drop it when
+        # the move passes to human reviewers or the diff changes.
+        if target and move in {None, 'waiting-bots', 'waiting-self-review'} and (
+                'Bots are done' in _visible(target['body']) or SELF_REVIEW_PROMPT in target['body']):
+            prompt = next((line for line in _visible(target['body']).splitlines()
+                           if any(line == f'{MOVE_MARKER} state=waiting-self-review sha={head} -->'
+                                  for head in result.get('reviewed_heads', [pr['head']]))), None)
+            if prompt:
+                move_body = '\n'.join([prompt, SELF_REVIEW_PROMPT, POINTER])
+    # Drafts acquire no conversation comment until there is something to say.
+    carrier = target
+    move_correct = not needs_holder or (carrier is not None and _same(_visible(carrier['body']), move_body))
+    kept = carrier['id'] if carrier else None
+    superseded = [c for c in standing if c['id'] != kept]
+    standing_correct = not superseded
+    if block_correct and label_correct and not missing and move_correct and record_correct and standing_correct \
+            and (not needs_holder or carrier == holder):
         # Read current evidence on every run, but avoid churning the description, labels and comments.
         if actionable:
             finish(candidates)
@@ -1030,32 +1130,13 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
             print(f"PR #{pr['number']}: checklist not written: {error}", file=sys.stderr)
         if not identity_matches():
             return desired
-    written, kept = False, None
+    written = False
     carried = diff_record(pr, result)
-    if move_body is not None and not move_correct:
-        kept = target['id'] if target else None
+    if needs_holder and (not move_correct or not record_correct or carrier != holder):
         write_record(move_body, kept)
         written = True
-    elif holder is not None and (not record_correct or not standing_correct):
-        # Same words, current record — carried by the announcement whose words
-        # match this state when there is one, so the record never sits under
-        # the wrong instruction; otherwise by the holder. The earlier engine's
-        # standing comment gets the pointer at the description.
-        carrier = target if (move_body is not None and target is not None) else holder
-        kept_words = _visible(carrier['body'])
-        if STATE_MARKER in kept_words or DIFF_MARKER in kept_words:
-            kept_words = POINTER      # unreadable words are not worth a wedged pull request
-        text = move_body if carrier is target and move_body is not None else (
-            kept_words if MOVE_MARKER in carrier['body'] else POINTER)
-        kept = carrier['id']
-        write_record(text, kept)
-        written = True
-    # Every standing comment that is not the record holder is noise, and goes:
-    # once a move comment exists, all of them; before that, all but the one
-    # carrying the record.
-    if kept is None and not written and holder is not None and not bot_comments(pr, MOVE_MARKER):
-        kept = holder['id']
-    superseded = [c for c in standing if c['id'] != kept]
+    # Persist the surviving holder before deleting any legacy records. A
+    # failed deletion is retried from the holder selected on the next read.
     for old in superseded:
         try:
             api.delete_comment(old['id'])

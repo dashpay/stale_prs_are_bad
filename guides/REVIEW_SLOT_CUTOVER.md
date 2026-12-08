@@ -127,25 +127,29 @@ evidence intact. Old engines can parse these v1 records but implement the old
 allocation policy; do not run competing versions during rollback. Closed-PR
 historical label cleanup is separate.
 
-## Independent notification changes
+## Integrated notification behavior
 
-PR #145 changes notification announcements and diff receipts independently. This
-feature starts from master and does not import that PR or alter its branch. The
-slot allocator uses controller state and current policy evidence, not move-comment
-wording or receipt fields. Both changes keep v1 state records readable. They touch
-some of the same Python functions. There is also a semantic integration change:
-in #145's `announced_move`, reconstruct the pre-approval verdict with
-`evaluate(policy, before, result.get('admitted_at'), utc_now(), slot_gate=False)`
-and compare its state to `'ready-for-human'`, retaining the existing prior-state
-guard and notification-evidence equality check. A queued prior state also
-normalizes to eligible human review when the slot gate is omitted.
-The merge-ready result correctly releases its admission here; using that released
-value as a slot gate in the reconstruction otherwise announces an approval twice.
-The second PR merged must carry both adjustments and their regression. Check that
-admitted and queued approval-only transitions stay quiet while CI, a waiver, or
-simultaneous approval/CI supplying the last requirement still announces once.
-Resolve textual conflicts and rerun both suites.
-#153 and #155 are outside this change.
+Master includes PR #145's global quiet notifications and conservative receipt
+timing. This branch incorporates that implementation. The slot allocator uses
+controller state and current policy evidence, not move-comment wording or receipt
+fields. Both changes keep v1 state records readable.
+
+Approval-only completion reconstructs the prior wait using its recorded admission:
+`evaluate(policy, before, previous.get('admitted_at'), utc_now(), slot_gate=False)`.
+The expected verdict is normalized to `'ready-for-human'`, including a queued
+prior wait. Reconstruction retains the prior-state guard and exact
+notification-evidence equality; the live merge verdict independently releases
+admission. State records use notification evidence while configuration failures
+retain the recorded episode head until complete evidence establishes continuity.
+
+Integrated serialized-author tests cover admitted and queued approval-only
+completion with another PR releasing a slot, interruption after the record write,
+promotion, capacity at durable writes and quiet replay. CI, a waiver, or
+simultaneous approval/CI completing the requirements still announces once. The
+full notification suite also retains multi-approval/timestamp ties, same-diff
+prompt recovery, new-diff handoffs, legacy prompts and per-voice thread/receipt
+timing controls. These exercise the combined implementation, replacing the earlier
+isolated pre-merge probes. #153 and #155 remain outside this change.
 
 ## Verification boundary
 
