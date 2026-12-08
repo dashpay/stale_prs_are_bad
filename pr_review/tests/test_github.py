@@ -667,7 +667,7 @@ class GitHubTests(unittest.TestCase):
                    ("author", "2026-09-01T09:00:00Z", self.described(new, False, why="Reworded.").replace("\n", "\r\n")),
                    # After a revision deleted from the history, nobody can say what was ticked before.
                    ("github-actions[bot]", "2026-09-01T10:00:00Z", None),
-                   ("author", "2026-09-01T11:00:00Z", self.described(new, True)),
+                   ("reviewer", "2026-09-01T11:00:00Z", self.described(new, True)),
                    # An editor GitHub cannot name is nobody.
                    ("github-actions[bot]", "2026-09-01T12:00:00Z", self.described(new, False)),
                    (None, "2026-09-01T13:00:00Z", self.described(new, True))]
@@ -793,7 +793,7 @@ class GitHubTests(unittest.TestCase):
             return []
         return patch.object(self.api, "request", side_effect=request), patch.object(self.api, "pages", side_effect=pages)
 
-    def test_an_unreadable_description_history_still_evaluates_with_the_comment_attestation(self):
+    def test_an_unreadable_or_deleted_description_history_still_evaluates_with_the_comment_attestation(self):
         # An Actions token refused the history read, and every pull request
         # it reached went red with incomplete evidence.
         policy = {"version": 1, "repository": "dashpay/platform", "max_active_prs": 5,
@@ -801,13 +801,20 @@ class GitHubTests(unittest.TestCase):
                   "fallback": {"owners": ["owner"], "reviewers": []}, "areas": []}
         said = {"id": 7, "user": "author", "body": "/self-reviewed " + "a" * 40,
                 "created_at": "2026-09-01T01:00:00Z", "updated_at": "2026-09-01T01:00:00Z"}
-        request, pages = self.snapshot_fixture(edits={"errors": [{"type": "FORBIDDEN"}]})
-        with request, pages:
-            snapshot = self.api.snapshot(1, policy, history={"comments": [said], "lifecycle_at": None})
-        self.assertEqual(snapshot["self_review_clicks"], [])
-        result = evaluate(policy, snapshot, "2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z")
-        self.assertEqual(result["state"], "ready-for-human")
-        self.assertEqual(result["self_reviewed_at"], "2026-09-01T01:00:00Z")
+        # The revision before the author's untick was deleted, so the untick
+        # cannot be told from any other edit and their later tick must not stand.
+        untick_unseen = self.edits([("github-actions[bot]", "2026-09-01T00:30:00Z", self.described("a" * 40, False)),
+                                    ("author", "2026-09-01T02:00:00Z", self.described("a" * 40, True)),
+                                    ("colleague", "2026-09-01T03:00:00Z", None),
+                                    ("author", "2026-09-01T04:00:00Z", self.described("a" * 40, False))])
+        for edits in ({"errors": [{"type": "FORBIDDEN"}]}, untick_unseen):
+            request, pages = self.snapshot_fixture(edits=edits)
+            with request, pages:
+                snapshot = self.api.snapshot(1, policy, history={"comments": [said], "lifecycle_at": None})
+            self.assertEqual(snapshot["self_review_clicks"], [], edits)
+            result = evaluate(policy, snapshot, "2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z")
+            self.assertEqual(result["state"], "ready-for-human", edits)
+            self.assertEqual(result["self_reviewed_at"], "2026-09-01T01:00:00Z", edits)
 
     def test_evidence_already_read_for_admission_is_not_read_again(self):
         # collect() reads every candidate's comments and lifecycle in one
