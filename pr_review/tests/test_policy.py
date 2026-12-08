@@ -1108,8 +1108,8 @@ class PolicyTests(unittest.TestCase):
         receipt_key = hashlib.sha256(f"8\n{' '.join(receipt.split())}".encode()).hexdigest()
         pr['controller_diff'] = dict(number=1, receipts={receipt_key: '2026-09-11T10:00:00Z'})
         self.assertEqual(evaluate(p, pr, NOW, NOW)['state'], 'waiting-author')
-        pr['comments'][0].update(updated_at=NOW, body=receipt + '<!-- walkthrough_start -->\n'
-                                 'Reworded summary.\n<!-- walkthrough_end -->\n')
+        pr['comments'][0].update(updated_at=NOW, body=receipt + '<!-- review_stack_entry_start -->\n'
+                                 'Review in Change Stack.\n<!-- review_stack_entry_end -->\n')
         result = evaluate(p, pr, NOW, NOW)
         self.assertEqual(result['state'], 'waiting-author')
         self.assertTrue(next(i for i in result['checklist'] if i['item'] == 'bots')['done'])
