@@ -643,14 +643,20 @@ def announced_move(result, pr=None, policy=None):
             # changed; approvals already recorded must stay in the comparison.
             # Whole-second ties are safe only when that fingerprint matches.
             since = _written_at(holder) if holder else None
-            approvals = [r for r in _latest_reviews(pr['reviews']).values()
+            approvals = [r for r in pr['reviews']
                          if r['user'].lower() in counted and r['state'].upper() == 'APPROVED']
             boundary = datetime.fromisoformat(since.replace('Z', '+00:00')) if since else None
-            added = {r['id'] for r in approvals if boundary
-                     and datetime.fromisoformat(r['submitted_at'].replace('Z', '+00:00')) >= boundary}
+            after, tied = set(), set()
+            for review in approvals if boundary else []:
+                at = datetime.fromisoformat(review['submitted_at'].replace('Z', '+00:00'))
+                if at > boundary:
+                    after.add(review['id'])
+                elif at == boundary:
+                    tied.add(review['id'])
             # A review can arrive between the snapshot and the record write.
-            # Also try the whole counted set, without searching its subsets.
-            for removed in (added, {r['id'] for r in approvals}):
+            # Try timestamp ties separately, then the whole counted set,
+            # without searching subsets of approvals.
+            for removed in dict.fromkeys(map(frozenset, (after, after | tied, {r['id'] for r in approvals}))):
                 if not removed:
                     continue
                 before = dict(pr, reviews=[r for r in pr['reviews'] if r['id'] not in removed])

@@ -659,7 +659,9 @@ class PublishTests(unittest.TestCase):
         self.assert_converged(pr)
 
     def test_multiple_approvals_only_are_quiet_but_other_changes_still_announce_green(self):
-        for event in ('approvals', 'existing-approval', 'build', 'waiver', 'discussion', 'thread'):
+        quiet_events = ('approvals', 'existing-approval', 'record-second-approval', 'repeated-approval',
+                        'same-second-approvals', 'before-record-write')
+        for event in quiet_events + ('build', 'waiver', 'discussion', 'thread'):
             for interrupted in (False, True):
                 with self.subTest(event=event, interrupted=interrupted):
                     self.policy, pr = fixture()
@@ -670,8 +672,15 @@ class PublishTests(unittest.TestCase):
                     approvals = [dict(id=i, user=user, state='APPROVED', commit_id=HEAD,
                                       submitted_at='2026-09-11T14:01:00Z', body='')
                                  for i, user in ((9, 'owner'), (10, 'fallback'))]
-                    if event == 'existing-approval':
-                        pr['reviews'].append(dict(approvals.pop(0), submitted_at=NOW))
+                    if event in ('existing-approval', 'record-second-approval'):
+                        pr['reviews'].append(dict(approvals.pop(0), submitted_at=(
+                            NOW if event == 'existing-approval' else LATER)))
+                    if event == 'repeated-approval':
+                        approvals.append(dict(approvals[0], id=11, submitted_at='2026-09-11T14:02:00Z'))
+                    if event in ('same-second-approvals', 'before-record-write'):
+                        for approval in approvals:
+                            approval['submitted_at'] = (LATER if event == 'same-second-approvals'
+                                                        else '2026-09-11T13:59:00Z')
                     if event == 'build':
                         pr.update(ready_published=True, build='running')
                     if event == 'waiver':
@@ -693,7 +702,7 @@ class PublishTests(unittest.TestCase):
                     self.assertEqual(evaluate(self.policy, pr, NOW, LATER)['state'], 'ready-to-merge')
                     api = self.reconcile(pr, interrupted=interrupted)
                     announced = any('state=ready-to-merge' in c.args[2] for c in api.upsert_state.call_args_list)
-                    self.assertEqual(announced, event not in ('approvals', 'existing-approval'))
+                    self.assertEqual(announced, event not in quiet_events)
                     self.assertEqual(self.assert_converged(pr).post_status.call_args.args[1], 'success')
                     self.assert_converged(pr)
 
