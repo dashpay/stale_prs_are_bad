@@ -716,6 +716,12 @@ class PublishTests(unittest.TestCase):
                     self.assertEqual(api.upsert_state.call_args.args[3], 50 if prompted else None)
                     self.assert_converged(pr)
 
+    def test_empty_diff_notice_still_converges_without_an_attestation_prompt(self):
+        pr = copy.deepcopy(self.pr)
+        pr['files'] = []
+        self.reconcile(pr)
+        self.assert_converged(pr)
+
     def test_green_decision_survives_interrupted_status_for_each_final_event(self):
         for event in ('approval', 'build', 'waiver', 'thread'):
             with self.subTest(event=event):

@@ -954,7 +954,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
     announcement_heads = result.get('reviewed_heads', [pr['head']]) if move == 'waiting-self-review' else [pr['head']]
     announced = [c for c in bot_comments(pr, MOVE_MARKER)
                  if any(f'{MOVE_MARKER} state={move} sha={head} -->' in c['body'] for head in announcement_heads)
-                 and (move != 'waiting-self-review' or 'Bots are done' in _visible(c['body']))]
+                 and (result['state'] != 'waiting-self-review' or 'Bots are done' in _visible(c['body']))]
     same_hand = was == move or was is None
     quiet = not announced_move(result, pr, policy)
     target = announced[-1] if announced and (quiet or same_hand) else None
