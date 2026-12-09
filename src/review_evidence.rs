@@ -387,6 +387,10 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
                 } else {
                     (None, None)
                 };
+                let body_at = match r["lastEditedAt"].as_str() {
+                    Some(edited) => at.max(edited.parse().ok()?),
+                    None => at,
+                };
                 rounds.push((
                     Round {
                         id: review_id.into(),
@@ -399,6 +403,7 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
                         body_feedback: body_feedback(bot, body),
                     },
                     body,
+                    body_at,
                 ));
             }
             Some(())
@@ -413,9 +418,10 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
         .filter(|_| history_complete && bot == Bot::Pasta);
     let latest = rounds
         .into_iter()
-        .max_by_key(|(r, _)| (r.submitted_at, r.id.parse::<i64>().unwrap_or_default()));
+        .max_by_key(|(r, _, _)| (r.submitted_at, r.id.parse::<i64>().unwrap_or_default()));
+    let body_at = latest.as_ref().map(|(_, _, at)| *at);
     let (review, carries) = match latest {
-        Some((mut r, body)) => {
+        Some((mut r, body, _)) => {
             r.ordinal = ordinal;
             let carries = if bot == Bot::Pasta {
                 carried(body, repo, number)
@@ -455,7 +461,13 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
         if actor(&root["author"]) != Some(bot.account()) {
             continue;
         }
-        let Some(record) = finding(bot, thread, &node["author"], review.as_ref(), &carries) else {
+        let Some(record) = finding(
+            bot,
+            thread,
+            &node["author"],
+            review.as_ref().zip(body_at),
+            &carries,
+        ) else {
             threads_complete = false;
             continue;
         };
@@ -568,7 +580,7 @@ fn finding(
     bot: Bot,
     thread: &Value,
     author: &Value,
-    round: Option<&Round>,
+    round: Option<(&Round, DateTime<Utc>)>,
     carries: &HashMap<String, Disposition>,
 ) -> Option<Finding> {
     let comments = &thread["comments"];
@@ -600,7 +612,7 @@ fn finding(
         thread: thread["id"].as_str()?.into(),
         root: root_id.into(),
         root_review: root_review.into(),
-        in_round: carried.is_some() || round.is_some_and(|r| r.id == root_review),
+        in_round: carried.is_some() || round.is_some_and(|(r, _)| r.id == root_review),
         resolved,
         resolved_by: thread["resolvedBy"]["login"].as_str().map(str::to_owned),
         outdated: thread["isOutdated"].as_bool()?,
@@ -622,9 +634,9 @@ fn finding(
     }
     let mut fix_revisions = HashMap::new();
     let root_at = event_time(root)?;
-    let mut latest_event = root_at;
-    let mut reply_signal_at = None;
-    let mut previous_creation = root["createdAt"].as_str()?.parse::<DateTime<Utc>>().ok()?;
+    let root_created = root["createdAt"].as_str()?.parse::<DateTime<Utc>>().ok()?;
+    let mut previous_creation = root_created;
+    let mut reply_signal = None;
     for reply in replies {
         let Some(reply_id) = id(reply) else {
             f.replies_complete = false;
@@ -642,7 +654,6 @@ fn finding(
             f.replies_complete = false;
             continue;
         };
-        latest_event = latest_event.max(at);
         let writer = actor(&reply["author"]);
         let Some(answer) = authored_body(reply) else {
             f.replies_complete = false;
@@ -711,12 +722,13 @@ fn finding(
             }
         }
         if f.source == reply_id {
-            if reply_signal_at.is_some_and(|previous| previous > at) {
+            if reply_signal.is_some_and(|(_, previous)| previous > at) {
                 f.replies_complete = false;
             }
-            reply_signal_at = Some(at);
+            reply_signal = Some((created, at));
         }
     }
+    let reply_signal_at = reply_signal.map(|(_, at)| at);
     if bot == Bot::Rabbit {
         if let Some(revision) = rabbit_addressed(body) {
             if reply_signal_at.is_none_or(|at| root_at > at) {
@@ -745,11 +757,28 @@ fn finding(
             f.revision = None;
         }
     }
-    if let (Some(status), Some(r)) = (carried, round.filter(|r| r.submitted_at >= latest_event)) {
-        f.disposition = status;
-        f.revision = None;
-        f.source = r.id.clone();
-        f.source_is_review = true;
+    if let (Some(status), Some((r, body_at))) = (carried, round) {
+        // Date the source of the disposition. A neutral comment or an edit
+        // to the root cannot renew an older reviewer's answer.
+        let signal = if f.source == root_id {
+            root_status.map(|_| (root_created, root_at))
+        } else {
+            reply_signal
+        };
+        if signal.is_none_or(|(created, _)| created <= body_at) {
+            // GitHub exposes the last edit time without identifying what
+            // changed. Conflicting signals with overlapping times are ambiguous.
+            f.disposition = if signal.is_some_and(|(_, edited)| edited >= r.submitted_at)
+                && status != f.disposition
+            {
+                Disposition::Unknown
+            } else {
+                status
+            };
+            f.revision = None;
+            f.source = r.id.clone();
+            f.source_is_review = true;
+        }
     }
     if !f.replies_complete || (!resolved && f.disposition == Disposition::Confirmed) {
         f.disposition = Disposition::Unknown;
@@ -866,21 +895,112 @@ mod tests {
         assert!(rabbit_addressed("> ✅ Addressed in commit 0123456").is_none());
     }
 
+    fn disputed_platform(submitted: &str) -> Value {
+        let mut n = platform();
+        let round = &mut n["pasta"]["nodes"][1];
+        let prior = round["body"].as_str().unwrap();
+        round["body"] = json!(format!("{prior}\n### Disputed — left to maintainers (1)\n- B ([thread](https://github.com/dashpay/platform/pull/6775#discussion_r4850612990))"));
+        round["submittedAt"] = json!(submitted);
+        n
+    }
+
+    fn first_finding(n: &Value) -> Finding {
+        pasta(n).findings.remove(0)
+    }
+
+    #[test]
+    fn a_neutral_comment_cannot_revive_a_confirmation_after_a_round_disputes_the_finding() {
+        let mut n = disputed_platform("2026-12-09T03:00:00Z");
+        let disputed = first_finding(&n);
+        assert_eq!(disputed.disposition, Disposition::Disputed);
+        assert_eq!(disputed.source, "6253123337");
+        assert!(disputed.source_is_review);
+
+        let comments = &mut n["reviewThreads"]["nodes"][0]["comments"];
+        let mut reply = comments["nodes"][1].clone();
+        reply["fullDatabaseId"] = json!("5000000000");
+        reply["body"] = json!("Thanks!");
+        reply["createdAt"] = json!("2026-12-09T03:01:00Z");
+        comments["nodes"].as_array_mut().unwrap().push(reply);
+        comments["totalCount"] = json!(4);
+        assert_eq!(first_finding(&n), disputed);
+
+        let reply = &mut n["reviewThreads"]["nodes"][0]["comments"]["nodes"][3];
+        reply["createdAt"] = json!("2026-12-09T02:59:00Z");
+        reply["lastEditedAt"] = json!("2026-12-09T03:02:00Z");
+        reply["editor"] = reply["author"].clone();
+        assert_eq!(first_finding(&n), disputed);
+
+        let reply = &mut n["reviewThreads"]["nodes"][0]["comments"]["nodes"][3];
+        reply["createdAt"] = json!("2026-12-09T03:01:00Z");
+        reply["body"] = json!("Fixed in 12abcdef");
+        let reported = first_finding(&n);
+        assert_eq!(reported.disposition, Disposition::FixReported);
+        assert_eq!(reported.source, "5000000000");
+        assert!(!reported.source_is_review && reported.revision.is_none());
+    }
+
+    #[test]
+    fn editing_an_old_root_or_answer_cannot_renew_a_confirmation() {
+        let n = disputed_platform("2026-12-09T03:00:00Z");
+        let disputed = first_finding(&n);
+        let mut root_edit = n.clone();
+        let root = &mut root_edit["reviewThreads"]["nodes"][0]["comments"]["nodes"][0];
+        root["body"] = json!(root["body"].as_str().unwrap().replace(
+            "<!-- thepastaclaw-thread-status v1 -->",
+            "<!-- finding context -->"
+        ));
+        root["lastEditedAt"] = json!("2026-12-09T03:04:00Z");
+        assert_eq!(first_finding(&root_edit), disputed);
+
+        // A benign edit can retain the old status or answer verbatim. Its
+        // modification time cannot date a new explicit confirmation.
+        for (index, expected) in [(0, Disposition::Disputed), (2, Disposition::Unknown)] {
+            let mut edited = n.clone();
+            let post = &mut edited["reviewThreads"]["nodes"][0]["comments"]["nodes"][index];
+            post["body"] = json!(format!("{}\n\nThanks!", post["body"].as_str().unwrap()));
+            post["editor"] = post["author"].clone();
+            post["lastEditedAt"] = json!("2026-12-09T03:04:00Z");
+            let observed = first_finding(&edited);
+            assert_eq!(observed.disposition, expected);
+            assert!(observed.source_is_review);
+            assert_eq!(observed.source, disputed.source);
+            assert!(observed.revision.is_none());
+        }
+    }
+
     #[test]
     fn later_confirmations_and_later_carries_link_their_own_sources() {
-        let mut n = platform();
-        let prior = n["pasta"]["nodes"][1]["body"].as_str().unwrap();
-        n["pasta"]["nodes"][1]["body"] = json!(format!("{prior}\n### Disputed — left to maintainers (1)\n- B ([thread](https://github.com/dashpay/platform/pull/6775#discussion_r4850612990))"));
-        let earlier = pasta(&n).findings.remove(0);
+        let mut n = disputed_platform("2026-12-09T02:28:17Z");
+        let earlier = first_finding(&n);
         assert!(earlier.in_round);
         assert_eq!(earlier.disposition, Disposition::Confirmed);
         assert_eq!(earlier.source, "4850744328");
         assert_eq!(earlier.reported_reply.as_deref(), Some("4850687992"));
         n["pasta"]["nodes"][1]["submittedAt"] = json!("2026-12-09T03:00:00Z");
-        let later = pasta(&n).findings.remove(0);
+        let later = first_finding(&n);
         assert_eq!(later.disposition, Disposition::Disputed);
         assert!(later.source_is_review);
         assert_eq!(later.source, "6253123337");
+    }
+
+    #[test]
+    fn overlapping_round_and_reply_times_cannot_establish_which_disposition_is_current() {
+        for (submitted, edited) in [
+            ("2026-12-09T02:28:18Z", None),
+            ("2026-12-09T02:28:17Z", Some("2026-12-09T02:28:21Z")),
+        ] {
+            let mut n = disputed_platform(submitted);
+            if let Some(edited) = edited {
+                let round = &mut n["pasta"]["nodes"][1];
+                round["editor"] = round["author"].clone();
+                round["lastEditedAt"] = json!(edited);
+            }
+            let f = first_finding(&n);
+            assert_eq!(f.disposition, Disposition::Unknown);
+            assert!(f.revision.is_none() && f.source_is_review);
+            assert_eq!(f.source, "6253123337");
+        }
     }
 
     #[test]
