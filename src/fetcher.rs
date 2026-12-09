@@ -1058,11 +1058,15 @@ pub fn parse_pr_node(node: &Value, repo: &str) -> Result<ParsedPr> {
         author_id: node.get("author").and_then(actor_id),
         reviews: decisive_reviews(node, repo, number),
         // `null` is no milestone; a node without the field did not say.
-        milestone: node.get("milestone").map(|m| {
-            m.get("title")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        }),
+        milestone: match node.get("milestone") {
+            Some(Value::Null) => Some(None),
+            Some(m) => m
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+                .map(|title| Some(title.to_owned())),
+            None => None,
+        },
     };
 
     Ok(ParsedPr {
@@ -2384,6 +2388,10 @@ mod tests {
         assert_eq!(milestone(&node), None);
         node["milestone"] = Value::Null;
         assert_eq!(milestone(&node), Some(None));
+        node["milestone"] = json!({});
+        assert_eq!(milestone(&node), None);
+        node["milestone"] = json!({ "title": "" });
+        assert_eq!(milestone(&node), None);
         node["milestone"] = json!({ "title": "v5.0.0" });
         assert_eq!(milestone(&node), Some(Some("v5.0.0".to_string())));
         assert!(asks(PR_LIST_QUERY, "milestone { title }"));

@@ -254,6 +254,7 @@ function draw() {
   const activeRow = active?.closest?.("[data-row]") || null;
   const rowKey = activeRow ? activeRow.dataset.key : null;
   const rowList = activeRow ? activeRow.closest(".rows")?.getAttribute("aria-label") : null;
+  const openFacets = [...root.querySelectorAll("details.facet[open]")].map((el) => el.id);
   const caret = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
 
   let bar = null;
@@ -265,17 +266,18 @@ function draw() {
     });
     content = teamView(data, f, knownMe(data, render));
   } else if (route.view === "people") {
-    bar = filters(data, "/people", f, { show: ["repo", "milestone", "who", "q"], whoDefault: "all", searchHint: "login" });
+    bar = filters(data, "/people", f, { people: data.people, show: ["repo", "milestone", "who", "q"], whoDefault: "all", searchHint: "login" });
     content = peopleView(data, f);
   } else if (route.view === "person") {
     const person = findPerson(data, route.login);
-    if (person) bar = filters(data, `/people/${encodeURIComponent(person.login)}`, f, { show: ["milestone"] });
+    if (person) bar = filters(data, `/people/${encodeURIComponent(person.login)}`, f, { show: ["milestone"], people: [person] });
     content = personView(data, route.login, { milestone: f.milestone });
   } else if (route.view === "privacy") {
     content = privacyView();
   } else {
     // Where there is no sign-in, Me is the login picker kept in this browser.
-    bar = filters(data, "/me", f, { show: ["milestone"] });
+    const person = pickedMe || findPerson(data, knownMe(data, render).login);
+    bar = filters(data, "/me", f, { show: ["milestone"], people: person ? [person] : [] });
     content = meRoute(data, route, f.milestone, render, () => meView(data, (p) => {
       pickedMe = p;
       render();
@@ -292,6 +294,10 @@ function draw() {
     footer,
   ].filter(Boolean));
 
+  for (const id of openFacets) {
+    const facet = document.getElementById(id);
+    if (facet) facet.open = true;
+  }
   let el = focusId ? document.getElementById(focusId) : null;
   if (!el && rowKey) {
     const lists = [...root.querySelectorAll("main .rows")];

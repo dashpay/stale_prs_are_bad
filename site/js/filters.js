@@ -2,7 +2,7 @@
 // the page re-renders from it.
 
 import { h } from "./dom.js";
-import { NO_MILESTONE, areaLabel, milestoneLabel, ownerLabel, shortRepo } from "./model.js";
+import { milestoneKey, areaLabel, milestoneLabel, ownerLabel, shortRepo } from "./model.js";
 import { buildHash, setFilters } from "./state.js";
 
 /** Which PRs or people a view shows when the URL does not say. */
@@ -21,7 +21,7 @@ export function matchesText(pr, q) {
 /** Whether a PR is in milestone `m`; a PR GitHub was not read for is in none of them. */
 export function matchesMilestone(pr, m) {
   if (!m) return true;
-  return m === NO_MILESTONE ? pr.milestoneRead && pr.milestone === null : pr.milestone === m;
+  return m.includes(milestoneKey(pr));
 }
 
 /**
@@ -34,12 +34,43 @@ export function filterPrs(prs, f, { ignoreOwner = false } = {}) {
   return prs.filter((p) =>
     (!f.repo || p.repo === f.repo) &&
     matchesMilestone(p, f.milestone) &&
-    (!f.area || p.areas.includes(f.area)) &&
+    (!f.area || areaKeys(p).some((key) => f.area.includes(key)) || p.areas.some((id) => f.area.includes(id))) &&
     (!f.stage || p.stage === f.stage) &&
     (ignoreOwner || !f.owner || p.owner === f.owner) &&
     (who === "all" || (who === "bot" ? p.isBot : who === "human" ? !p.isBot : p.needsPeople)) &&
     (!f.late || p.lateRank >= 2) &&
     matchesText(p, f.q));
+}
+
+function areaKeys(pr) {
+  return (pr.areas.length ? [...new Set(pr.areas)] : ["~unknown"]).map((id) => `${pr.repo}:${id}`);
+}
+
+export function facetCounts(prs, keys) {
+  const counts = new Map();
+  const seen = new Set();
+  for (const pr of prs) {
+    if (seen.has(pr.key)) continue;
+    seen.add(pr.key);
+    for (const key of new Set(keys(pr))) counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
+}
+
+function checklist(id, name, selected, groups, change) {
+  const clear = () => change(null);
+  const details = h("details", { class: "field facet", id },
+    h("summary", { id: `${id}-toggle` }, name, selected?.length ? ` (${selected.length})` : " (all)"),
+    h("div", { class: "facet-options" }, groups.map(([label, entries]) =>
+      h("fieldset", {}, h("legend", {}, label), entries.map(([key, title, count, checked]) =>
+        h("label", {}, h("input", { type: "checkbox", id: `${id}-${encodeURIComponent(key)}`, checked,
+          on: { change: (e) => {
+            const values = groups.flatMap(([, opts]) => opts.filter(([k,,, on]) => k === key ? e.target.checked : on).map(([k]) => k));
+            change(values.length ? values : null);
+          } },
+        }), ` ${title} (${count})`)))),
+      selected ? h("button", { type: "button", id: `${id}-clear`, on: { click: clear } }, `Clear ${name.toLowerCase()}`) : null));
+  return details;
 }
 
 const WHO_OPTIONS = {
@@ -54,24 +85,48 @@ const WHO_OPTIONS = {
  * `path` is the view's route; `show` lists the controls that mean something
  * on this view; `whoDefault` is what an empty "who" means here.
  */
-export function filterBar(data, path, f, { show, whoDefault, onText, searchHint }) {
+export function filterBar(data, path, f, { show, whoDefault, onText, searchHint, people = [] }) {
   const go = (change) => setFilters(path, f, change, { keepSort: true });
   const controls = [];
 
   if (show.includes("repo")) {
     controls.push(field("Repository", "f-repo", select("f-repo",
-      [["", "All repositories"], ...[...data.repoSet].map((r) => [r, shortRepo(r)])],
+      [["", "All repositories"], ...[...new Set([...data.repoSet, ...(f.repo ? [f.repo] : [])])].map((r) => [r, shortRepo(r)])],
       f.repo, (v) => go({ repo: v }))));
   }
-  if (show.includes("milestone") && data.milestonesRead) {
-    controls.push(field("Milestone", "f-milestone", select("f-milestone",
-      [["", "All milestones"], ...data.milestones.map((m) => [m, milestoneLabel(m)]), [NO_MILESTONE, milestoneLabel(NO_MILESTONE)]],
-      f.milestone, (v) => go({ milestone: v }))));
+  const team = path === "/";
+  const scopedPeople = people.filter((p) => path !== "/people" || (
+    (!f.q || p.login.toLowerCase().includes(f.q.trim().toLowerCase())) &&
+    (f.who !== "bot" || p.isBot) && (f.who !== "human" || !p.isBot)));
+  const personPrs = scopedPeople.flatMap((p) => [...p.authoredPrs, ...p.owesList.map((o) => o.prData)])
+    .filter((p) => p && (path !== "/people" || !f.repo || p.repo === f.repo));
+  if (show.includes("milestone")) {
+    const candidates = team ? filterPrs(data.prs, { ...f, milestone: null }) : personPrs;
+    const counts = facetCounts(candidates, (p) => [milestoneKey(p)]);
+    const keys = [...new Set([...counts.keys(), ...(f.milestone || [])])].sort();
+    const options = keys.map((key) => [key, milestoneLabel(key), counts.get(key) || 0, f.milestone?.includes(key)]);
+    if (options.length) controls.push(checklist("f-milestone", "Milestones", f.milestone,
+      [["Milestones", options]], (v) => go({ milestone: v })));
   }
-  if (show.includes("area") && data.areas.length) {
-    controls.push(field("Area", "f-area", select("f-area",
-      [["", "All areas"], ...data.areas.map((a) => [a, areaLabel(a)])],
-      f.area, (v) => go({ area: v }))));
+  if (show.includes("area")) {
+    const candidates = filterPrs(data.prs, { ...f, area: null });
+    const counts = facetCounts(candidates, areaKeys);
+    const totals = facetCounts(candidates, (p) => [p.repo]);
+    const all = new Set(data.prs.flatMap(areaKeys));
+    for (const key of f.area || []) {
+      if (key.includes(":") || ![...all].some((k) => k.endsWith(`:${key}`))) all.add(key);
+    }
+    const repos = new Map([...data.repoSet].filter((r) => !f.repo || r === f.repo).map((r) => [r, []]));
+    for (const key of [...all].sort()) {
+      const [repo, id] = key.includes(":") ? key.split(":") : ["", key];
+      const selected = f.area?.includes(key) || f.area?.includes(id);
+      if (f.repo && repo !== f.repo && !selected) continue;
+      if (!repos.has(repo)) repos.set(repo, []);
+      repos.get(repo).push([key, id === "~unknown" ? "Area unavailable" : areaLabel(id), counts.get(key) || 0, selected]);
+    }
+    const groups = [...repos].map(([repo, entries]) =>
+      [repo ? `${shortRepo(repo)} (${totals.get(repo) || 0} PRs)` : "All repositories", entries]);
+    controls.push(checklist("f-area", "Areas", f.area, groups, (v) => go({ area: v })));
   }
   if (show.includes("stage")) {
     controls.push(field("Stage", "f-stage", select("f-stage",

@@ -1,7 +1,7 @@
 // The URL hash is the page's whole state, so every view and filter is a link
 // someone can share: "#/people/alice", "#/?repo=dashpay/platform&late=1".
 
-import { LOGIN_RE, NO_MILESTONE } from "./model.js";
+import { LOGIN_RE, NO_MILESTONE, UNKNOWN_MILESTONE, REPO_RE, appendMilestones } from "./model.js";
 
 const WHO = new Set(["people", "human", "all", "bot"]);
 const DIRS = new Set(["asc", "desc"]);
@@ -30,11 +30,25 @@ export function parseHash(hash, data) {
   // The service sends a failed sign-in back to "#/me?signin=failed".
   if (route.view === "me") route.signinFailed = q.get("signin") === "failed";
   const get = (k) => q.get(k) ?? "";
-  const milestone = get("milestone");
+  const unique = (values) => values.length ? [...new Set(values)].sort() : null;
+  const validTitle = (s) => s.trim().length > 0 && s.length <= 1024;
+  const titles = q.getAll("msTitle").filter(validTitle).map((s) => `title:${s}`);
+  if (get("msNone") === "1") titles.push(NO_MILESTONE);
+  if (get("msUnknown") === "1") titles.push(UNKNOWN_MILESTONE);
+  if (!["msTitle", "msNone", "msUnknown"].some((k) => q.has(k)) && validTitle(get("milestone"))) {
+    const m = get("milestone");
+    titles.push(m === "none" ? NO_MILESTONE : `title:${m}`);
+  }
+  const areaId = /^[a-z0-9][a-z0-9-]*$/;
+  const areas = q.getAll("areaIn").filter((key) => {
+    const [repo, id, extra] = key.split(":");
+    return id !== undefined && extra === undefined && REPO_RE.test(repo) && (id === "~unknown" || areaId.test(id));
+  });
+  if (!q.has("areaIn") && areaId.test(get("area"))) areas.push(get("area"));
   const f = {
-    repo: data.repoSet.has(get("repo")) ? get("repo") : "",
-    milestone: data.milestones.includes(milestone) || (milestone === NO_MILESTONE && data.milestonesRead) ? milestone : "",
-    area: data.areas.includes(get("area")) ? get("area") : "",
+    repo: REPO_RE.test(get("repo")) ? get("repo") : "",
+    milestone: unique(titles),
+    area: route.view === "team" ? unique(areas) : null,
     stage: Object.hasOwn(data.stage, get("stage")) ? get("stage") : "",
     owner: data.owners.some((o) => o.key === get("owner")) ? get("owner") : "",
     who: WHO.has(get("who")) ? get("who") : "",
@@ -51,7 +65,12 @@ export function buildHash(path, filters, { keepSort = true } = {}) {
   const q = new URLSearchParams();
   for (const k of FILTER_KEYS) {
     const v = filters[k];
-    if (v === true) q.set(k, "1");
+    if (k === "milestone") appendMilestones(q, v);
+    else if (k === "area") {
+      if (path === "/") for (const area of [...new Set(v || [])].sort()) {
+        q.append(area.includes(":") ? "areaIn" : "area", area);
+      }
+    } else if (v === true) q.set(k, "1");
     else if (v) q.set(k, v);
   }
   if (keepSort && filters.sort) {
