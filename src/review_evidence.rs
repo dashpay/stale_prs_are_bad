@@ -686,7 +686,9 @@ fn finding(
                 Disposition::Confirmed
                     | Disposition::FixReported
                     | Disposition::AwaitingConfirmation
+                    | Disposition::Unknown
             ) {
+                // A later ambiguous reply still supersedes an intervening root edit.
                 f.source = reply_id.into();
                 f.disposition = Disposition::Unknown;
                 f.revision = None;
@@ -1001,6 +1003,27 @@ mod tests {
             id(&thread["comments"]["nodes"][1])
         );
         assert_eq!(f.revision.as_deref(), Some("1351765C"));
+
+        let mut contested = thread.clone();
+        for (id, at) in [
+            ("9000000001", "2026-12-08T14:43:00Z"),
+            ("9000000002", "2026-12-08T14:45:00Z"),
+        ] {
+            let reply = json!({
+                "fullDatabaseId":id, "author":thread["comments"]["nodes"][0]["author"],
+                "editor":null, "lastEditedAt":null, "createdAt":at,
+                "body":"I still cannot mark this addressed."
+            });
+            contested["comments"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(reply);
+        }
+        contested["comments"]["totalCount"] = json!(4);
+        let f = classify(&contested);
+        assert_eq!(f.disposition, Disposition::Unknown);
+        assert_eq!(f.source, "9000000002");
+        assert!(f.revision.is_none() && f.replies_complete);
 
         thread["comments"]["nodes"][0]["lastEditedAt"] = json!("2026-12-08T14:41:00Z");
         assert_eq!(classify(&thread).disposition, Disposition::FixReported);
