@@ -318,7 +318,8 @@ function draw() {
   let el = focusId ? document.getElementById(focusId) : null;
   if (!el && focusId?.endsWith("-clear")) el = document.getElementById(focusId.replace(/-clear$/, "-toggle"));
   const heading = root.querySelector("#prs-h");
-  document.getElementById("results-status").textContent = heading?.textContent || "";
+  const count = root.querySelector("#filters")?.dataset.resultCount;
+  document.getElementById("results-status").textContent = heading?.textContent || (count !== undefined ? `${count} matching PRs` : "");
   if (!el && rowKey) {
     const lists = [...root.querySelectorAll("main .rows")];
     const list = lists.find((l) => l.getAttribute("aria-label") === rowList) || null;

@@ -13,7 +13,9 @@ const REQUESTS: usize = 20;
 const RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 struct Budget<'a> {
-    fetcher: &'a Fetcher,
+    client: &'a reqwest::Client,
+    endpoint: &'a str,
+    stopped: bool,
     deadline: Instant,
     requests: usize,
     cost: u64,
@@ -24,7 +26,7 @@ struct Budget<'a> {
 impl Budget<'_> {
     async fn read(&mut self, query: &str, vars: Value) -> Result<Value> {
         ensure!(
-            self.requests < REQUESTS && self.remaining.is_none_or(|r| r >= 500),
+            !self.stopped && self.requests < REQUESTS && self.remaining.is_some_and(|r| r >= 510),
             "request or quota limit"
         );
         ensure!(Instant::now() < self.deadline, "deadline reached");
@@ -32,13 +34,19 @@ impl Budget<'_> {
         let result = tokio::time::timeout_at(self.deadline, async {
             // Optional queries use a single bounded attempt. Core pagination can afford its own retry policy.
             let mut response = self
-                .fetcher
                 .client
-                .post(&self.fetcher.endpoint)
+                .post(self.endpoint)
                 .json(&json!({"query":query,"variables":vars}))
                 .send()
-                .await?
-                .error_for_status()?;
+                .await?;
+            if matches!(response.status().as_u16(), 403 | 429) {
+                self.remaining = Some(0);
+            }
+            ensure!(
+                response.status().is_success(),
+                "evidence HTTP {}",
+                response.status()
+            );
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await? {
                 ensure!(
@@ -62,7 +70,7 @@ impl Budget<'_> {
         .await
         .context("evidence deadline")?;
         if result.is_err() {
-            self.requests = REQUESTS;
+            self.stopped = true;
         }
         result
     }
@@ -106,7 +114,7 @@ impl Page {
             Self::Threads => (format!("{identity}fragment CommentFields{comment}fragment ThreadFields{thread}"), "PullRequest", "headRefOid updatedAt",
                 "reviewThreads(first:20,after:$cursor){totalCount pageInfo {hasNextPage endCursor} nodes {...ThreadFields}}".into()),
             Self::Replies(_) => (format!("{identity}fragment CommentFields{comment}"), "PullRequestReviewThread", "pullRequest {headRefOid updatedAt}",
-                "comments(first:20,after:$cursor){totalCount pageInfo {hasNextPage endCursor} nodes {...CommentFields}}".into()),
+                "comments(first:5,after:$cursor){totalCount pageInfo {hasNextPage endCursor} nodes {...CommentFields}}".into()),
         };
         format!("{fragments} query More($id:ID!,$cursor:String!) {{ rateLimit {{ cost remaining }} node(id:$id) {{ ... on {object} {{id {header} page:{connection} }} }} }}")
     }
@@ -152,12 +160,14 @@ async fn extend(b: &mut Budget<'_>, pr: &mut Value, page: Page) -> Result<()> {
         } else {
             result
         };
-        ensure!(
-            result["id"] == target
-                && parent["headRefOid"] == pr["headRefOid"]
-                && parent["updatedAt"] == pr["updatedAt"],
-            "PR changed during read"
-        );
+        if result["id"] != target
+            || parent["headRefOid"] != pr["headRefOid"]
+            || parent["updatedAt"] != pr["updatedAt"]
+        {
+            // The remaining fields describe different observations and cannot be joined.
+            *pr = Value::Null;
+            bail!("PR changed during read");
+        }
         let extra = &result["page"];
         let held = page.connection(pr);
         ensure!(
@@ -215,7 +225,10 @@ pub async fn enrich(
     let now = Utc::now().timestamp();
     let available = until.map_or(60, |end| end.saturating_sub(now).clamp(0, 60)) as u64;
     let deadline = Instant::now() + Duration::from_secs(available);
-    let mut remaining = None;
+    let Ok(client) = fetcher.evidence_client() else {
+        return;
+    };
+    let mut remaining = Some(fetcher.remaining_quota());
     let mut repos: Vec<_> = facts.keys().collect();
     repos.sort();
     let slot = now.max(0) as usize / 3600;
@@ -224,7 +237,7 @@ pub async fn enrich(
         repos.rotate_left(slot % repo_count);
     }
     for repo in repos {
-        if Instant::now() >= deadline || remaining.is_some_and(|r| r < 500) {
+        if Instant::now() >= deadline || remaining.is_some_and(|r| r < 510) {
             break;
         }
         let mut targets: Vec<_> = board
@@ -243,7 +256,9 @@ pub async fn enrich(
         }
         targets.rotate_left(slot % count);
         let mut b = Budget {
-            fetcher,
+            client: &client,
+            endpoint: &fetcher.endpoint,
+            stopped: false,
             deadline,
             requests: 0,
             cost: 0,
@@ -322,4 +337,105 @@ pub fn fit_snapshot(board: &mut Dashboard, limit: usize) -> Result<String> {
         bail!("inconsistent dashboard size calculation");
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fetcher::tests::serve_http;
+
+    fn board() -> Dashboard {
+        let (_, data) = include_str!("../../tests/snapshots/end_to_end__dashboard.snap")
+            .split_once("\n---\n")
+            .unwrap();
+        serde_json::from_str(data).unwrap()
+    }
+
+    #[tokio::test]
+    async fn quota_reserve_and_rate_limit_across_repositories_preserve_the_core_snapshot() {
+        for (quota, attempts) in [(500, 0), (1000, 1)] {
+            let (url, requests) = serve_http(|_| (429, "rate limited".into()));
+            let fetcher = Fetcher::new("t").unwrap().with_endpoint(url);
+            fetcher.charge(&json!({"data":{"rateLimit":{"remaining":quota,"cost":1}}}));
+            let mut d = board();
+            let before = serde_json::to_string(&d).unwrap();
+            let mut facts: HashMap<String, HashMap<u64, PrFacts>> = HashMap::new();
+            for pr in &d.prs {
+                facts.entry(pr.repo.clone()).or_default().insert(
+                    pr.number,
+                    PrFacts {
+                        node_id: Some(pr.key.clone()),
+                        head: Some("a".repeat(40)),
+                        ..Default::default()
+                    },
+                );
+            }
+            assert!(facts.len() > 1);
+            enrich(&mut d, &facts, &fetcher, None).await;
+            assert_eq!(requests.lock().unwrap().len(), attempts);
+            assert_eq!(fit_snapshot(&mut d, 1 << 20).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_race_discards_the_composite_and_an_overlapping_page_remains_partial() {
+        for race in [true, false] {
+            let mut pr: Value =
+                serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json"))
+                    .unwrap();
+            pr["pasta"]["pageInfo"]["hasPreviousPage"] = json!(true);
+            pr["pasta"]["pageInfo"]["startCursor"] = json!("older");
+            let mut answer = pr.clone();
+            answer["page"] = pr["pasta"].clone();
+            if race {
+                answer["headRefOid"] = json!("b".repeat(40));
+            }
+            let (endpoint, requests) = serve_http(move |_| {
+                (
+                    200,
+                    json!({"data":{"node":answer,"rateLimit":{"remaining":900,"cost":1}}})
+                        .to_string(),
+                )
+            });
+            let client = reqwest::Client::new();
+            let mut b = Budget {
+                client: &client,
+                endpoint: &endpoint,
+                stopped: false,
+                deadline: Instant::now() + Duration::from_secs(3),
+                requests: 0,
+                remaining: Some(901),
+                cost: 0,
+                bytes: 0,
+            };
+            deepen(&mut b, &mut pr).await;
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            if race {
+                assert!(pr.is_null());
+            } else {
+                assert!(!complete(&pr["pasta"], true, "fullDatabaseId"));
+                assert_eq!(nodes(&pr["pasta"]).len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn compaction_keeps_core_bytes_and_qualifies_truncated_evidence() {
+        let mut d = board();
+        let before = serde_json::to_string(&d).unwrap();
+        let n: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json")).unwrap();
+        d.prs[0].review_evidence = observation(
+            &n,
+            "dashpay/platform",
+            6775,
+            n["headRefOid"].as_str().unwrap(),
+        );
+        let full = serde_json::to_vec(&d).unwrap().len();
+        let compact = fit_snapshot(&mut d, full - 5).unwrap();
+        assert!(compact.len() < full);
+        let p = &d.prs[0].review_evidence.as_ref().unwrap().pasta;
+        assert!(!p.threads_complete && p.findings.is_empty());
+        assert_eq!(fit_snapshot(&mut d, before.len()).unwrap(), before);
+    }
 }

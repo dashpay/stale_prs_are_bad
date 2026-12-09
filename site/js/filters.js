@@ -124,8 +124,12 @@ export function filterBar(data, path, f, { show, whoDefault, onText, searchHint,
       if (!repos.has(repo)) repos.set(repo, []);
       repos.get(repo).push([key, id === "~unknown" ? "Area unavailable" : areaLabel(id), counts.get(key) || 0, selected]);
     }
-    const groups = [...repos].map(([repo, entries]) =>
-      [repo ? `${shortRepo(repo)} (${totals.get(repo) || 0} PRs)` : "All repositories", entries]);
+    const groups = [...repos].map(([repo, entries]) => {
+      const status = data.repos.find((r) => r.repo === repo);
+      const unread = status && (status.fetch_error || status.stale) && status.dataAsOf === null;
+      const count = unread ? "count unavailable" : `${totals.get(repo) || 0} PRs`;
+      return [repo ? `${shortRepo(repo)} (${count})` : "All repositories", entries];
+    });
     controls.push(checklist("f-area", "Areas", f.area, groups, (v) => go({ area: v })));
   }
   if (show.includes("stage")) {
@@ -167,7 +171,8 @@ export function filterBar(data, path, f, { show, whoDefault, onText, searchHint,
         h("a", { href: buildHash(path, { ...f, owner: "" }), "aria-label": "clear whose-move filter" }, "✕"))));
   }
   if (!controls.length) return null;
-  return h("form", { class: "filters", role: "search", on: { submit: (e) => e.preventDefault() } }, controls);
+  const resultCount = team ? null : new Set(personPrs.filter((p) => matchesMilestone(p, f.milestone)).map((p) => p.key)).size;
+  return h("form", { class: "filters", role: "search", "data-result-count": resultCount, on: { submit: (e) => e.preventDefault() } }, controls);
 }
 
 function field(label, id, control) {

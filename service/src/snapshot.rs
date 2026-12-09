@@ -248,7 +248,14 @@ fn validate_review_observation(
                     .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
                 || !roots.insert(&f.root)
                 || !threads.insert(&f.thread)
-                || (f.in_round && p.review.is_none())
+                || (f.in_round
+                    && p.review
+                        .as_ref()
+                        .is_none_or(|r| !pasta && r.id != f.root_review))
+                || (f.source_is_review
+                    && (!pasta || p.review.as_ref().is_none_or(|r| r.id != f.source)))
+                || f.reported_reply.as_ref().is_some_and(|id| !positive_id(id))
+                || f.reported_by.is_some() != f.reported_reply.is_some()
                 || (f.disposition == Disposition::Confirmed
                     && (!f.replies_complete || f.revision.is_none()))
             {

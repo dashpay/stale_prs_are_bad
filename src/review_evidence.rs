@@ -66,6 +66,8 @@ pub struct Finding {
     pub source: String,
     pub revision: Option<String>,
     pub reported_by: Option<String>,
+    pub reported_reply: Option<String>,
+    pub source_is_review: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +265,9 @@ fn body_feedback(bot: Bot, body: &str) -> bool {
             .last()
             .is_some_and(|n| n.trim().parse::<usize>().is_ok_and(|n| n > 0))
         && content
+            .split("</details>")
+            .next()
+            .unwrap_or("")
             .split("<!-- ai-agent-prompt:")
             .next()
             .is_some_and(|s| s.contains("<li><div><strong>") || s.contains("<li>\n<div><strong>"))
@@ -354,6 +359,7 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
                             let root = &t["comments"]["nodes"][0];
                             actor(&root["author"]) == Some(bot.account())
                                 && root["pullRequestReview"]["fullDatabaseId"] == id
+                                && authored_body(root).is_some_and(rabbit_root)
                         })
                 }
             };
@@ -410,11 +416,24 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
         }
         None => (None, HashMap::new()),
     };
-    let latest_known = review.as_ref().map_or(history_complete, |r| {
-        uncertain
-            .iter()
-            .all(|t| t.is_some_and(|t| t < r.submitted_at))
-    });
+    let reviewed_rows = nodes(reviews);
+    let newest_end_valid = complete(reviews, true, "fullDatabaseId")
+        || (reviews["pageInfo"]["hasPreviousPage"] == true
+            && reviews["totalCount"]
+                .as_u64()
+                .is_some_and(|n| n > reviewed_rows.len() as u64)
+            && reviewed_rows
+                .iter()
+                .filter_map(id)
+                .collect::<HashSet<_>>()
+                .len()
+                == reviewed_rows.len());
+    let latest_known = newest_end_valid
+        && review.as_ref().map_or(history_complete, |r| {
+            uncertain
+                .iter()
+                .all(|t| t.is_some_and(|t| t < r.submitted_at))
+        });
     let mut findings = vec![];
     let mut matched = HashSet::new();
     for thread in nodes(threads) {
@@ -486,6 +505,37 @@ fn rabbit_addressed(body: &str) -> Option<String> {
     (parts.len() <= 2 && parts.iter().all(|s| short_oid(s))).then(|| range.to_ascii_lowercase())
 }
 
+fn rabbit_root(body: &str) -> bool {
+    let body = body.trim_start();
+    let known_label = [
+        "_⚠️ Potential issue_",
+        "_🎯 Functional Correctness_",
+        "_🛠️ Refactor suggestion_",
+        "_🧹 Nitpick_",
+    ]
+    .iter()
+    .any(|s| body.starts_with(s));
+    let Some(rest) = body.strip_prefix("<!-- coderabbit-ai-generated:v1 -->") else {
+        return known_label;
+    };
+    let first = rest.trim_start().lines().next().unwrap_or("");
+    (first.starts_with("**<picture>")
+        && ["Critical", "Major", "Minor", "Trivial"]
+            .iter()
+            .any(|word| first.contains(&format!("</picture> {word}**"))))
+        || prose(rest)
+            .iter()
+            .any(|s| s.starts_with("<!-- cr-indicator-types:"))
+}
+
+fn event_time(v: &Value) -> Option<DateTime<Utc>> {
+    v["lastEditedAt"]
+        .as_str()
+        .or_else(|| v["createdAt"].as_str())?
+        .parse()
+        .ok()
+}
+
 fn finding(
     bot: Bot,
     thread: &Value,
@@ -511,18 +561,7 @@ fn finding(
                     .iter()
                     .any(|s| body.starts_with(s))
         }
-        Bot::Rabbit => {
-            (body.starts_with("<!-- coderabbit-ai-generated:v1 -->")
-                && body.contains("<!-- cr-indicator-types:"))
-                || [
-                    "_⚠️ Potential issue_",
-                    "_🎯 Functional Correctness_",
-                    "_🛠️ Refactor suggestion_",
-                    "_🧹 Nitpick_",
-                ]
-                .iter()
-                .any(|s| body.starts_with(s))
-        }
+        Bot::Rabbit => rabbit_root(body),
     };
     if !recognized {
         return None;
@@ -546,6 +585,8 @@ fn finding(
         source: root_id.into(),
         revision: None,
         reported_by: None,
+        reported_reply: None,
+        source_is_review: false,
     };
     if let Some(status) = pasta_status(body).filter(|_| bot == Bot::Pasta) {
         f.disposition = status;
@@ -556,12 +597,27 @@ fn finding(
             f.revision = Some(revision);
         }
     }
-    let mut seen_replies = HashSet::new();
+    let mut fix_revisions = HashMap::new();
+    let mut latest_event = event_time(root)?;
+    let mut previous_creation = root["createdAt"].as_str()?.parse::<DateTime<Utc>>().ok()?;
     for reply in replies {
         let Some(reply_id) = id(reply) else {
             f.replies_complete = false;
             continue;
         };
+        let created = reply["createdAt"]
+            .as_str()
+            .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+        let Some(created) = created.filter(|t| t >= &previous_creation) else {
+            f.replies_complete = false;
+            continue;
+        };
+        previous_creation = created;
+        let Some(at) = event_time(reply) else {
+            f.replies_complete = false;
+            continue;
+        };
+        latest_event = latest_event.max(at);
         let writer = actor(&reply["author"]);
         let Some(answer) = authored_body(reply) else {
             f.replies_complete = false;
@@ -572,19 +628,26 @@ fn finding(
             let affirmative = lines
                 .next()
                 .and_then(|l| marker(l, "thepastaclaw-thread-answer v1"))
-                .filter(|m| {
-                    bot == Bot::Pasta
+                .and_then(|m| {
+                    let sha = *m.get("sha")?;
+                    let (reported, reported_at): &(&str, DateTime<Utc>) =
+                        fix_revisions.get(m.get("reply")?)?;
+                    let visible = lines
+                        .next()?
+                        .strip_prefix("**Resolved** (re-reviewed at `")?
+                        .split_once("`):")?
+                        .0;
+                    (bot == Bot::Pasta
                         && finding_id.is_some()
                         && m.get("finding").copied() == finding_id
-                        && m.get("reply").is_some_and(|s| seen_replies.contains(s))
-                })
-                .filter(|_| {
-                    lines
-                        .next()
-                        .is_some_and(|l| l.starts_with("**Resolved** (re-reviewed at "))
-                })
-                .and_then(|m| m.get("sha").copied())
-                .filter(|s| oid(s));
+                        && oid(sha)
+                        && short_oid(visible)
+                        && sha.starts_with(visible)
+                        && sha.starts_with(reported)
+                        && *reported_at <= created
+                        && f.reported_reply.as_deref() == m.get("reply").copied())
+                    .then_some(sha)
+                });
             if let Some(sha) = affirmative {
                 f.source = reply_id.into();
                 f.disposition = Disposition::Confirmed;
@@ -604,9 +667,16 @@ fn finding(
                 f.revision = None;
             }
         } else if writer == actor(author) && writer.is_some() {
-            seen_replies.insert(reply_id);
             let line = answer.trim_start().lines().next().unwrap_or("");
-            if line.starts_with("Fixed in ") || line.starts_with("Handled in ") {
+            if let Some(revision) = line
+                .strip_prefix("Fixed in ")
+                .or_else(|| line.strip_prefix("Handled in "))
+                .and_then(|s| s.split_whitespace().next())
+                .map(|s| s.trim_matches(['`', '.', ':', ',']))
+                .filter(|s| short_oid(s))
+            {
+                fix_revisions.insert(reply_id, (revision, at));
+                f.reported_reply = Some(reply_id.to_owned());
                 f.source = reply_id.into();
                 f.disposition = Disposition::FixReported;
                 f.revision = None;
@@ -614,10 +684,11 @@ fn finding(
             }
         }
     }
-    if let Some(status) = carried {
+    if let (Some(status), Some(r)) = (carried, round.filter(|r| r.submitted_at >= latest_event)) {
         f.disposition = status;
         f.revision = None;
-        f.source = root_id.into();
+        f.source = r.id.clone();
+        f.source_is_review = true;
     }
     if !f.replies_complete || (!resolved && f.disposition == Disposition::Confirmed) {
         f.disposition = Disposition::Unknown;
@@ -641,6 +712,13 @@ mod tests {
     #[test]
     fn resolved_by_the_author_and_confirmed_on_an_earlier_sha() {
         let n = platform();
+        let expected: Observation = serde_json::from_str(include_str!(
+            "../tests/fixtures/review_observation_6775.json"
+        ))
+        .unwrap();
+        let mut result = observation(&n, "dashpay/platform", 6775, &expected.head).unwrap();
+        result.observed_at = expected.observed_at;
+        assert_eq!(result, expected);
         let p = pasta(&n);
         let r = p.review.unwrap();
         assert_eq!(r.ordinal, Some(2));
@@ -693,6 +771,7 @@ mod tests {
         history["totalCount"] = json!(5);
         assert_eq!(pasta(&n).review.unwrap().ordinal, Some(2));
         n["pasta"]["pageInfo"]["hasPreviousPage"] = json!(true);
+        n["pasta"]["totalCount"] = json!(6);
         let p = pasta(&n);
         assert!(p.latest_known);
         assert_eq!(p.review.unwrap().ordinal, None);
@@ -713,8 +792,67 @@ mod tests {
             .findings
             .iter()
             .all(|f| !f.in_round && f.disposition != Disposition::Confirmed));
+        assert!(p.findings.iter().any(|f| f.root == "4842020654"));
+        assert!(p
+            .findings
+            .iter()
+            .any(|f| f.root == "4844701942" && f.disposition != Disposition::Confirmed));
         assert!(rabbit_addressed("✅ Confirmed as addressed by @shumkov").is_none());
         assert!(rabbit_addressed("> ✅ Addressed in commit 0123456").is_none());
+    }
+
+    #[test]
+    fn later_confirmations_and_later_carries_link_their_own_sources() {
+        let mut n = platform();
+        let prior = n["pasta"]["nodes"][1]["body"].as_str().unwrap();
+        n["pasta"]["nodes"][1]["body"] = json!(format!("{prior}\n### Disputed — left to maintainers (1)\n- B ([thread](https://github.com/dashpay/platform/pull/6775#discussion_r4850612990))"));
+        let earlier = pasta(&n).findings.remove(0);
+        assert!(earlier.in_round);
+        assert_eq!(earlier.disposition, Disposition::Confirmed);
+        assert_eq!(earlier.source, "4850744328");
+        assert_eq!(earlier.reported_reply.as_deref(), Some("4850687992"));
+        n["pasta"]["nodes"][1]["submittedAt"] = json!("2026-12-09T03:00:00Z");
+        let later = pasta(&n).findings.remove(0);
+        assert_eq!(later.disposition, Disposition::Disputed);
+        assert!(later.source_is_review);
+        assert_eq!(later.source, "6253123337");
+    }
+
+    #[test]
+    fn a_question_or_mismatched_visible_revision_cannot_confirm_a_fix() {
+        for question in [true, false] {
+            let mut n = platform();
+            let rows = &mut n["reviewThreads"]["nodes"][0]["comments"]["nodes"];
+            if question {
+                rows[1]["body"] = json!("Can you clarify?");
+            } else {
+                let text = rows[2]["body"]
+                    .as_str()
+                    .unwrap()
+                    .replace("at `58ebf763`", "at `aaaaaaaa`");
+                rows[2]["body"] = json!(text);
+            }
+            assert_ne!(pasta(&n).findings[0].disposition, Disposition::Confirmed);
+        }
+    }
+
+    #[test]
+    fn outside_diff_feedback_requires_an_item_in_its_own_section() {
+        let n: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/review_156.json")).unwrap();
+        let r = nodes(&n["rabbit"])
+            .iter()
+            .find(|r| id(r) == Some("6246640562"))
+            .unwrap();
+        let body = r["body"].as_str().unwrap().replace(
+            "</summary>",
+            "</summary></details><details><summary>Other</summary>",
+        );
+        assert!(!body_feedback(Bot::Rabbit, &body));
+        assert!(producer(&n, Bot::Rabbit, "dashpay/stale_prs_are_bad", 156)
+            .findings
+            .iter()
+            .any(|f| f.root == "4842020654"));
     }
 
     #[test]

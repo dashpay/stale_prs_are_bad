@@ -157,6 +157,83 @@
             }
           ]
         }
+      },
+      {
+        "id": "PRRT_kwDOShMIVM7BUoFC",
+        "isResolved": true,
+        "isOutdated": false,
+        "resolvedBy": {
+          "login": "shumkov"
+        },
+        "comments": {
+          "totalCount": 4,
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wOVQwMjowNzowMlrPAAAAASEeG_s="
+          },
+          "nodes": [
+            {
+              "fullDatabaseId": "4844701942",
+              "createdAt": "2026-12-08T17:17:01Z",
+              "author": {
+                "login": "coderabbitai",
+                "__typename": "Bot",
+                "databaseId": 136622811
+              },
+              "editor": null,
+              "lastEditedAt": null,
+              "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Minor** · **Functional Correctness** · **Quick win**\n\n**Handle objections in the same recorded second as the episode start.**",
+              "pullRequestReview": {
+                "fullDatabaseId": "6245703684"
+              }
+            },
+            {
+              "fullDatabaseId": "4845237121",
+              "createdAt": "2026-12-08T17:56:18Z",
+              "author": {
+                "login": "shumkov",
+                "__typename": "User",
+                "databaseId": 24296
+              },
+              "editor": null,
+              "lastEditedAt": null,
+              "body": "Confirmed on historical master ddd2dee, merged master ff81d4a, and the current branch. Both events can have the same timestamp even when the objection came later. Treating ties as interruptions also withdraws legitimate invitations after unrelated edits or an unchanged-diff rebase. The cutover guide records this limitation. A separate ordering fix needs stable evidence and compatibility with existing records.",
+              "pullRequestReview": {
+                "fullDatabaseId": "6246364670"
+              }
+            },
+            {
+              "fullDatabaseId": "4845515624",
+              "createdAt": "2026-12-08T18:17:27Z",
+              "author": {
+                "login": "coderabbitai",
+                "__typename": "Bot",
+                "databaseId": 136622811
+              },
+              "editor": null,
+              "lastEditedAt": null,
+              "body": "<!-- coderabbit-ai-generated:v1 -->\n\n@shumkov Thanks for confirming the trade-off. A separate ordering fix needs stable evidence and compatibility with existing records. I’m not marking the finding as addressed.\n\n<!-- coderabbit-skip-review-comment-follow-up -->",
+              "pullRequestReview": {
+                "fullDatabaseId": "6246702184"
+              }
+            },
+            {
+              "fullDatabaseId": "4850588667",
+              "createdAt": "2026-12-09T02:07:02Z",
+              "author": {
+                "login": "shumkov",
+                "__typename": "User",
+                "databaseId": 24296
+              },
+              "editor": null,
+              "lastEditedAt": null,
+              "body": "Tracked separately in #157. The issue records the reproduction on master and both same-second orderings a fix needs to distinguish.",
+              "pullRequestReview": {
+                "fullDatabaseId": "6252941242"
+              }
+            }
+          ]
+        }
       }
     ]
   }

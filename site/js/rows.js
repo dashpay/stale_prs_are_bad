@@ -93,7 +93,7 @@ function detail(data, pr) {
       rest.length ? kv("Blockers", h("ul", { class: "blockers" }, rest.map((b) => h("li", {}, b)))) : null,
       asks ? kv("Waiting for", asks) : null,
       flags.length ? kv("Flags", flags.join(" · ")) : null,
-      pr.areas.length ? kv("Areas", pr.areas.map((a, i) => [i ? ", " : "", areaName(a)])) : null,
+      kv("Areas", pr.areas.length ? pr.areas.map((a, i) => [i ? ", " : "", areaName(a)]) : "Area unavailable"),
       kv("Milestone", pr.milestone ?? (pr.milestoneRead ? "No milestone" : "Milestone unavailable")),
       kv("Review evidence", reviewDetails(pr)),
       pr.updatedAgoMs !== null ? kv("Last update", `${formatDuration(pr.updatedAgoMs)} ago`) : null,

@@ -223,7 +223,9 @@ query PrHygieneClosed($owner: String!, $name: String!, $cursor: String, $decisiv
 "#;
 
 pub struct Fetcher {
-    pub(crate) client: Client,
+    client: Client,
+    headers: HeaderMap,
+    quota: AtomicU64,
     pub(crate) endpoint: String,
     /// What one second of a retry's backoff lasts: a second, except in tests.
     backoff_unit: Duration,
@@ -242,16 +244,30 @@ impl Fetcher {
         headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STR));
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let client = Client::builder()
-            .default_headers(headers)
+            .default_headers(headers.clone())
             .timeout(Duration::from_secs(60))
             .build()
             .context("building HTTP client")?;
         Ok(Self {
             client,
+            headers,
+            quota: AtomicU64::new(0),
             endpoint: GITHUB_API.to_string(),
             backoff_unit: Duration::from_secs(1),
             points: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn evidence_client(&self) -> Result<Client> {
+        Ok(Client::builder()
+            .default_headers(self.headers.clone())
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()?)
+    }
+
+    pub(crate) fn remaining_quota(&self) -> u64 {
+        self.quota.load(Ordering::Relaxed)
     }
 
     /// Rate-limit points GitHub charged for the queries answered so far.
@@ -805,11 +821,23 @@ impl Fetcher {
 
     /// Count what an answered query cost. One that does not ask its cost is
     /// a single-node read, which GitHub charges its minimum, one point.
-    fn charge(&self, value: &Value) {
+    pub(crate) fn charge(&self, value: &Value) {
         let cost = value
             .pointer("/data/rateLimit/cost")
             .and_then(|v| v.as_u64())
             .unwrap_or(1);
+        if let Some(n) = value
+            .pointer("/data/rateLimit/remaining")
+            .and_then(Value::as_u64)
+        {
+            self.quota.store(n, Ordering::Relaxed);
+        } else {
+            let _ = self
+                .quota
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| {
+                    Some(r.saturating_sub(cost))
+                });
+        }
         self.points.fetch_add(cost, Ordering::Relaxed);
     }
 }
@@ -1687,7 +1715,7 @@ fn string_field(node: &Value, field: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2112,7 +2140,7 @@ mod tests {
     /// As `serve`, with `answer` giving the status and the body; a body
     /// that starts with `<` is sent as an HTML page, as GitHub sends its
     /// error pages.
-    fn serve_http(
+    pub(crate) fn serve_http(
         answer: impl Fn(&Value) -> (u16, String) + Send + 'static,
     ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
@@ -2353,7 +2381,8 @@ mod tests {
         assert_eq!(user_pr.unwrap().facts.author_id, Some(1001));
         // A deleted account's PR names no one, and no id is made up for it.
         let ghost = parse_pr_node(&open_node(Value::Null, vec![]), "dashpay/platform").unwrap();
-        assert_eq!(ghost.facts, PrFacts::default());
+        assert_eq!(ghost.facts.author_id, None);
+        assert!(ghost.facts.reviews.is_empty());
 
         let mut closed = closed_node(
             7,

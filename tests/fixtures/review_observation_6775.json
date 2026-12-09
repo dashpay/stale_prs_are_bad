@@ -1,0 +1,44 @@
+{
+  "observed_at": "2026-12-09T03:01:00Z",
+  "head": "d404393e4573b23c4c7e8328a58d1509d18010d9",
+  "pasta": {
+    "history_complete": true,
+    "latest_known": true,
+    "threads_complete": true,
+    "review": {
+      "id": "6253123337",
+      "submitted_at": "2026-12-09T02:28:22Z",
+      "verdict": "APPROVED",
+      "attached": "d404393e4573b23c4c7e8328a58d1509d18010d9",
+      "phase": "final",
+      "reviewed": "58ebf763c45c23070c76ae0dd9531a6b0b44883a",
+      "ordinal": 2,
+      "body_feedback": false
+    },
+    "findings": [
+      {
+        "thread": "PRRT_kwDOGUlHz87BiFVH",
+        "root": "4850612990",
+        "root_review": "6252971064",
+        "in_round": false,
+        "resolved": true,
+        "resolved_by": "QuantumExplorer",
+        "outdated": false,
+        "replies_complete": true,
+        "disposition": "confirmed",
+        "source": "4850744328",
+        "revision": "58ebf763c45c23070c76ae0dd9531a6b0b44883a",
+        "reported_by": "QuantumExplorer",
+        "reported_reply": "4850687992",
+        "source_is_review": false
+      }
+    ]
+  },
+  "rabbit": {
+    "history_complete": true,
+    "latest_known": true,
+    "threads_complete": true,
+    "review": null,
+    "findings": []
+  }
+}
