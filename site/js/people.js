@@ -304,7 +304,7 @@ export function meView(data, rerender, picked, milestone) {
  * match is a button that calls `choose`, or with `links` a link to their
  * page; Enter chooses the only match, or an exact one.
  */
-export function loginSearch(data, id, placeholder, choose, { links = false } = {}) {
+export function loginSearch(data, id, placeholder, choose, { links = false, milestone = null } = {}) {
   const input = h("input", { type: "search", id, placeholder, autocomplete: "off", spellcheck: "false" });
   const list = h("ul", { class: "picker" });
   // Only people whose login passes validation are listed, so only those can be chosen.
@@ -319,7 +319,7 @@ export function loginSearch(data, id, placeholder, choose, { links = false } = {
   const fill = () => {
     const shown = matching();
     list.replaceChildren(...shown.map((p) => h("li", {}, links
-      ? h("a", { class: "pick", href: personHref(p.login) }, entry(p))
+      ? h("a", { class: "pick", href: personHref(p.login, milestone) }, entry(p))
       : h("button", { type: "button", class: "pick", on: { click: () => choose(p) } }, entry(p)))));
     if (!shown.length) list.append(h("li", { class: "muted" }, "No one by that name."));
   };

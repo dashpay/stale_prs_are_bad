@@ -298,7 +298,7 @@ function prSorts(data) {
 function prList(data, prs, f, empty) {
   const sorts = prSorts(data);
   return h("section", { class: "card list", "aria-labelledby": "prs-h" },
-    h("div", { class: "card-head" }, h("h2", { id: "prs-h", role: "status" }, `Open PRs (${prs.length})`), sortControl("/", f, sorts, "time")),
+    h("div", { class: "card-head" }, h("h2", { id: "prs-h" }, `Open PRs (${prs.length})`), sortControl("/", f, sorts, "time")),
     prs.length ? rowsHead() : null,
     rowList(sorted(prs, sorts, f, "time"), (p) => prRow(data, p, { milestone: f.milestone }), empty, "Open PRs"));
 }

@@ -191,6 +191,8 @@ export function prepare(raw) {
   const repos = raw.repos.filter(isObj).map((r) => ({
     repo: str(r.repo),
     fetch_error: optStr(r.fetch_error),
+    stale: r.stale === true,
+    dataAsOf: time(r.data_as_of),
     stage_times_error: optStr(r.stage_times_error),
     engine_state_available: r.engine_state_available !== false,
     slotLimit: Number.isSafeInteger(r.slot_limit) && r.slot_limit > 0 ? r.slot_limit : DEFAULT_SLOT_LIMIT,
@@ -228,7 +230,7 @@ export function prepare(raw) {
     const isBot = p.author_kind === "bot";
     // The title, or null for none. The data leaves it out for a PR GitHub
     // was not read for, which then matches no milestone, "No milestone" included.
-    const milestone = typeof p.milestone === "string" && p.milestone ? p.milestone : null;
+    const milestone = typeof p.milestone === "string" && p.milestone.trim() ? p.milestone : null;
     return {
       key: str(p.key),
       repo,
@@ -264,6 +266,8 @@ export function prepare(raw) {
     };
   });
   data.prByKey = new Map(data.prs.map((p) => [p.key, p]));
+  data.prs = [...data.prByKey.values()];
+
   data.people = raw.people.filter(isObj).map((person) => {
     const owes = list(person.owes).filter(isObj).map((o) => ({
       pr: str(o.pr),

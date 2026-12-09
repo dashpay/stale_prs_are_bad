@@ -31,7 +31,7 @@ export function parseHash(hash, data) {
   if (route.view === "me") route.signinFailed = q.get("signin") === "failed";
   const get = (k) => q.get(k) ?? "";
   const unique = (values) => values.length ? [...new Set(values)].sort() : null;
-  const validTitle = (s) => s.trim().length > 0 && s.length <= 1024;
+  const validTitle = (s) => s.trim().length > 0 && [...s].length <= 1024;
   const titles = q.getAll("msTitle").filter(validTitle).map((s) => `title:${s}`);
   if (get("msNone") === "1") titles.push(NO_MILESTONE);
   if (get("msUnknown") === "1") titles.push(UNKNOWN_MILESTONE);
@@ -44,7 +44,8 @@ export function parseHash(hash, data) {
     const [repo, id, extra] = key.split(":");
     return id !== undefined && extra === undefined && REPO_RE.test(repo) && (id === "~unknown" || areaId.test(id));
   });
-  if (!q.has("areaIn") && areaId.test(get("area"))) areas.push(get("area"));
+  areas.push(...q.getAll("areaAny").filter((s) => areaId.test(s)));
+  if (!q.has("areaAny") && !q.has("areaIn") && areaId.test(get("area"))) areas.push(get("area"));
   const f = {
     repo: REPO_RE.test(get("repo")) ? get("repo") : "",
     milestone: unique(titles),
@@ -68,7 +69,8 @@ export function buildHash(path, filters, { keepSort = true } = {}) {
     if (k === "milestone") appendMilestones(q, v);
     else if (k === "area") {
       if (path === "/") for (const area of [...new Set(v || [])].sort()) {
-        q.append(area.includes(":") ? "areaIn" : "area", area);
+        const wildcardKey = v.length > 1 ? "areaAny" : "area";
+        q.append(area.includes(":") ? "areaIn" : wildcardKey, area);
       }
     } else if (v === true) q.set(k, "1");
     else if (v) q.set(k, v);

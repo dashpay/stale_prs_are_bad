@@ -68,9 +68,19 @@ async function load() {
     fail(e.message);
     return;
   }
+  try {
+    const scope = sessionStorage.getItem("pr-hygiene:signin-scope");
+    sessionStorage.removeItem("pr-hygiene:signin-scope");
+    if (scope && ["#/me", "#/me?signin=failed"].includes(location.hash)) {
+      const selected = parseHash(scope, data).filters.milestone;
+      if (selected) {
+        const target = buildHash("/me", { milestone: selected });
+        history.replaceState(null, "", target + (location.hash.endsWith("signin=failed") ? "&signin=failed" : ""));
+      }
+    }
+  } catch { /* storage unavailable */ }
   render();
   addEventListener("hashchange", () => {
-    pickedMe = null;
     navigated();
     render();
   });
@@ -85,7 +95,11 @@ async function load() {
 
 const keyApi = {
   go: (hash) => {
-    location.hash = hash;
+    const [path, query] = hash.slice(1).split("?");
+    if (!query && (path === "/" || path === "/me" || path.startsWith("/people"))) {
+      const { filters: f } = parseHash(location.hash, data);
+      location.hash = buildHash(path, { milestone: f.milestone });
+    } else location.hash = hash;
   },
   rows: () => [...root.querySelectorAll("main [data-row]")].filter((el) => el.offsetParent !== null),
   openOnGitHub: (row) => {
@@ -167,6 +181,9 @@ function banners() {
       `⚠ This data is ${formatDuration(Date.now() - data.asOf)} old; the update job may have stopped. Times below are as of the snapshot.`));
   }
   for (const r of data.repos) {
+    if (r.stale && r.dataAsOf !== null) {
+      out.push(h("p", { class: "banner banner-warn" }, `${r.repo} counts use the snapshot from ${new Date(r.dataAsOf).toISOString()}.`));
+    }
     if (r.fetch_error) {
       out.push(h("div", { class: "banner banner-warn", role: "status" },
         `⚠ ${r.repo} could not be fetched: `, h("span", { class: "err" }, r.fetch_error), ". Its PRs may be missing."));
@@ -299,6 +316,9 @@ function draw() {
     if (facet) facet.open = true;
   }
   let el = focusId ? document.getElementById(focusId) : null;
+  if (!el && focusId?.endsWith("-clear")) el = document.getElementById(focusId.replace(/-clear$/, "-toggle"));
+  const heading = root.querySelector("#prs-h");
+  document.getElementById("results-status").textContent = heading?.textContent || "";
   if (!el && rowKey) {
     const lists = [...root.querySelectorAll("main .rows")];
     const list = lists.find((l) => l.getAttribute("aria-label") === rowList) || null;

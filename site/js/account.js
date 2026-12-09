@@ -7,6 +7,7 @@
 // path beside the page. Same-origin requests carry the session cookie;
 // the cookie itself is HttpOnly, so no script here ever sees it.
 
+import { buildHash } from "./state.js";
 import { h } from "./dom.js";
 import { LOGIN_RE, findPerson, personHref } from "./model.js";
 import { personView, loginSearch, storedMe } from "./people.js";
@@ -239,32 +240,34 @@ export function meRoute(data, route, milestone, rerender, picker) {
   if (route.signinFailed && (account.state === "out" || account.state === "in")) {
     top.push(h("p", { class: "notice", role: "status" },
       "Signing in with GitHub did not finish, so nothing changed. You can try again. ",
-      h("a", { href: "#/me" }, "Dismiss")));
+      h("a", { href: buildHash("/me", { milestone }) }, "Dismiss")));
   }
   switch (account.state) {
     case "in": return [...top, ...signedIn(data, account.me, milestone, rerender)];
-    case "out": return [...top, ...signedOut(data)];
+    case "out": return [...top, ...signedOut(data, milestone)];
     case "none": return [...top, account.why ? h("p", { class: "notice" }, account.why) : null, ...picker()];
     default: return [section("Me", h("p", { class: "muted", role: "status" }, "Checking whether you are signed in…"))];
   }
 }
 
-function signedOut(data) {
+function signedOut(data, milestone) {
   const go = (p) => {
-    location.hash = personHref(p.login);
+    location.hash = personHref(p.login, milestone);
   };
   return [
     h("section", { class: "card" },
       h("h2", {}, "Sign in to see your own page"),
       h("p", {}, "The reviews you owe, your PRs, and your own speed, which only you see."),
-      h("p", {}, h("a", { class: "button", href: "auth/login" }, "Sign in with GitHub")),
+      h("p", {}, h("a", { class: "button", href: "auth/login", on: { click: () => {
+        try { sessionStorage.setItem("pr-hygiene:signin-scope", buildHash("/me", { milestone })); } catch { /* storage unavailable */ }
+      } } }, "Sign in with GitHub")),
       h("p", { class: "sub" },
         "Signing in reads only your public GitHub profile: your user id and login. No email, and no access to any repository. ",
         h("a", { href: "#/privacy" }, "Privacy"))),
     h("section", { class: "card" },
       h("h2", {}, "Look someone up"),
       h("p", { class: "sub" }, "Everyone's page here is public and needs no sign-in. This search is not remembered."),
-      loginSearch(data, "me-q", "a GitHub login", go, { links: true })),
+      loginSearch(data, "me-q", "a GitHub login", go, { links: true, milestone })),
   ];
 }
 

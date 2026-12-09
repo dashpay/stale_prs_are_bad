@@ -32,6 +32,25 @@ test("repo-qualified unions count overlapping PRs and shared obligations once", 
   assert.equal(facetCounts(twice, (p) => [p.repo]).get("example/alpha"), visible.length);
 });
 
+test("malformed milestone snapshots and duplicate PR keys cannot widen or inflate a filter", () => {
+  const sample = structuredClone(raw);
+  sample.prs[0].milestone = " ";
+  sample.prs.push(sample.prs[0]);
+  const rows = prepare(sample).prs;
+  assert.equal(milestoneKey(rows[0]), "unknown");
+  assert.equal(rows.length, sample.prs.length - 1);
+});
+
+test("editing a missing legacy area preserves that selection with a qualified area", () => {
+  const areas = ["gone", "example/alpha:core"];
+  assert.deepEqual(parse(buildHash("/", { area: areas })).area, areas.sort());
+});
+
+test("multibyte titles accepted in a snapshot can be selected", () => {
+  const title = "😀".repeat(513);
+  assert.deepEqual(parse(buildHash("/", { milestone: ["title:" + title] })).milestone, ["title:" + title]);
+});
+
 test("milestone unavailable is distinct from unassigned and leaves review slots independent", () => {
   const p = data.people.find((p) => p.login === "alice");
   const all = summarize(data, p);
