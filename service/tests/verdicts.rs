@@ -397,6 +397,64 @@ async fn with_no_pushes_the_view_is_the_stored_snapshot_view() {
     assert_eq!(d["repos"], serde_json::to_value(&stored.repos).unwrap());
 }
 
+#[tokio::test]
+async fn review_observations_keep_their_revision_and_clock_through_pushes_and_retention() {
+    let app = app();
+    let mut initial = snapshot(30);
+    let observed = initial.generated_at;
+    let mut evidence: pr_hygiene::review_evidence::Observation = serde_json::from_str(
+        include_str!("../../tests/fixtures/review_observation_6775.json"),
+    )
+    .unwrap();
+    evidence.observed_at = observed;
+    evidence.pasta.review.as_mut().unwrap().submitted_at = observed - TimeDelta::hours(2);
+    initial
+        .prs
+        .iter_mut()
+        .find(|p| p.repo == PLATFORM && p.number == 3000)
+        .unwrap()
+        .review_evidence = Some(evidence.clone());
+    ingest(&app, &initial).await;
+    let expected = serde_json::to_value(&evidence).unwrap();
+    let read = dashboard(&app).await;
+    assert_eq!(
+        pr(&read, "dashpay/platform#3000")["review_evidence"],
+        expected
+    );
+    assert!(pr(&read, "dashpay/platform#6000")
+        .get("review_evidence")
+        .is_none());
+
+    push_platform(
+        &app,
+        &push(
+            PLATFORM,
+            minutes_ago(15),
+            &PLATFORM_OPEN,
+            &[(3000, mergeable())],
+        ),
+    )
+    .await;
+    let pushed = dashboard(&app).await;
+    assert_eq!(
+        pr(&pushed, "dashpay/platform#3000")["review_evidence"],
+        expected
+    );
+    let mut failed = snapshot(5);
+    failed
+        .repos
+        .iter_mut()
+        .find(|r| r.repo == PLATFORM)
+        .unwrap()
+        .fetch_error = Some("unavailable".into());
+    ingest(&app, &failed).await;
+    let retained = dashboard(&app).await;
+    assert_eq!(
+        pr(&retained, "dashpay/platform#3000")["review_evidence"],
+        expected
+    );
+}
+
 /// The pushed verdict replaces only what the verdict decides: the PR's
 /// stage and the asks that go with it, and who owes it a review.
 #[tokio::test]
@@ -746,4 +804,24 @@ async fn a_pr_moved_into_a_running_build_is_not_timed() {
     assert_eq!(p["since"], created);
     assert_eq!(p["since_basis"], "opened");
     assert_eq!(p["lateness"], Value::Null);
+}
+
+#[test]
+fn snapshots_cannot_claim_a_reopened_finding_is_still_confirmed() {
+    let now = Utc::now();
+    let mut board = serde_json::to_value(snapshot(0)).unwrap();
+    let mut obs: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/review_observation_6775.json"
+    ))
+    .unwrap();
+    obs["observed_at"] = json!(now);
+    obs["pasta"]["review"]["submitted_at"] = json!(now);
+    let pr = &mut board["prs"][0];
+    pr["review_evidence"] = obs;
+    let parse = |board: &Value| {
+        pr_hygiene_service::snapshot::parse(&serde_json::to_vec(board).unwrap(), now)
+    };
+    parse(&board).unwrap();
+    board["prs"][0]["review_evidence"]["pasta"]["findings"][0]["resolved"] = json!(false);
+    assert!(parse(&board).is_err());
 }

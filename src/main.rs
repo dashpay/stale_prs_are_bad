@@ -49,6 +49,16 @@ struct Args {
     #[arg(long)]
     json_out: Option<PathBuf>,
 
+    /// Collect bounded GitHub review observations for the dashboard.
+    #[arg(long, env = "PR_HYGIENE_REVIEW_EVIDENCE", default_value_t = false)]
+    review_evidence: bool,
+    /// Unix timestamp after which optional collection must yield to publication.
+    #[arg(long, env = "PR_HYGIENE_EVIDENCE_UNTIL")]
+    evidence_until: Option<i64>,
+    /// Maximum snapshot bytes to spend on core data plus optional review evidence.
+    #[arg(long, env = "PR_HYGIENE_BODY_LIMIT", default_value_t = 1024 * 1024)]
+    body_limit: usize,
+
     /// With --json-out, also list the PRs merged or closed in this many
     /// days before the run (365 for a one-time year's backfill). A year's
     /// list is larger than the service accepts in a post (1.7 MB measured
@@ -174,7 +184,7 @@ async fn main() -> Result<()> {
     let markdown = renderer::render(&scored, &authors, &render_ctx);
 
     if let Some(path) = &args.json_out {
-        let board = dashboard::build(&dashboard::Inputs {
+        let mut board = dashboard::build(&dashboard::Inputs {
             scored: &scored,
             engine: &engine_states,
             evidence: &evidence,
@@ -186,7 +196,13 @@ async fn main() -> Result<()> {
             now,
             commit: args.commit_sha.as_deref(),
         });
-        let json = serde_json::to_string(&board).context("serializing dashboard data")?;
+        let json = if args.review_evidence {
+            pr_hygiene::review_evidence::enrich(&mut board, &facts, &fetcher, args.evidence_until)
+                .await;
+            pr_hygiene::review_evidence::fit_snapshot(&mut board, args.body_limit)?
+        } else {
+            serde_json::to_string(&board).context("serializing dashboard data")?
+        };
         write_if_changed(path, &json)?;
         tracing::info!(
             "dashboard data: {} PRs, {} people, {} closed PRs → {}",

@@ -52,7 +52,7 @@ export const LATENESS = {
 
 export const LOGIN_RE = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
 const AVATAR_LOGIN_RE = /^[A-Za-z0-9-]{1,39}$/;
-const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/;
+export const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/;
 const STAGE_KEY_RE = /^[a-z][a-z-]{0,30}$/;
 
 /** The area the policy gives no owner is called "fallback" in the data. */
@@ -60,17 +60,32 @@ export function areaLabel(area) {
   return area === "fallback" ? "files with no dedicated owner" : String(area);
 }
 
-// The milestone filter's value for PRs filed under none. A milestone that is
-// itself titled so is listed under "All milestones" only, never mistaken for none.
+// Title keys have their own prefix so literal titles never collide with either observation state.
 export const NO_MILESTONE = "none";
+export const UNKNOWN_MILESTONE = "unknown";
+
+export function milestoneKey(pr) {
+  if (!pr.milestoneRead) return UNKNOWN_MILESTONE;
+  return pr.milestone === null ? NO_MILESTONE : `title:${pr.milestone}`;
+}
+
+export function appendMilestones(query, selection) {
+  for (const key of [...new Set(selection || [])].sort()) {
+    if (key === NO_MILESTONE) query.set("msNone", "1");
+    else if (key === UNKNOWN_MILESTONE) query.set("msUnknown", "1");
+    else query.append("msTitle", key.slice(6));
+  }
+}
 
 export function milestoneLabel(m) {
-  return m === NO_MILESTONE ? "No milestone" : String(m);
+  if (m === NO_MILESTONE) return "No milestone";
+  return m === UNKNOWN_MILESTONE ? "Milestone unavailable" : m.slice(6);
 }
 
 /** "in v5.0.0", "without a milestone": a milestone filter in a heading or a sentence. */
 export function milestoneWords(m) {
-  return m === NO_MILESTONE ? "without a milestone" : `in ${m}`;
+  if (m.length === 1 && m[0] === NO_MILESTONE) return "without a milestone";
+  return `matching ${m.map(milestoneLabel).join(" or ")}`;
 }
 
 /** The PR's GitHub page, built only from a known repository and a positive integer. */
@@ -89,7 +104,9 @@ export function avatarUrl(login) {
 /** The internal person page, for logins that look like GitHub logins, in `milestone` when one is given. */
 export function personHref(login, milestone = "") {
   if (typeof login !== "string" || !LOGIN_RE.test(login)) return null;
-  const q = milestone ? `?${new URLSearchParams({ milestone })}` : "";
+  const query = new URLSearchParams();
+  appendMilestones(query, milestone);
+  const q = query.size ? `?${query}` : "";
   return `#/people/${encodeURIComponent(login)}${q}`;
 }
 
@@ -174,6 +191,8 @@ export function prepare(raw) {
   const repos = raw.repos.filter(isObj).map((r) => ({
     repo: str(r.repo),
     fetch_error: optStr(r.fetch_error),
+    stale: r.stale === true,
+    dataAsOf: time(r.data_as_of),
     stage_times_error: optStr(r.stage_times_error),
     engine_state_available: r.engine_state_available !== false,
     slotLimit: Number.isSafeInteger(r.slot_limit) && r.slot_limit > 0 ? r.slot_limit : DEFAULT_SLOT_LIMIT,
@@ -211,7 +230,7 @@ export function prepare(raw) {
     const isBot = p.author_kind === "bot";
     // The title, or null for none. The data leaves it out for a PR GitHub
     // was not read for, which then matches no milestone, "No milestone" included.
-    const milestone = typeof p.milestone === "string" && p.milestone ? p.milestone : null;
+    const milestone = typeof p.milestone === "string" && p.milestone.trim() ? p.milestone : null;
     return {
       key: str(p.key),
       repo,
@@ -242,17 +261,13 @@ export function prepare(raw) {
       tracked: p.tracked !== false,
       idle: p.idle === true,
       milestone,
+      reviewEvidence: isObj(p.review_evidence) ? p.review_evidence : null,
       milestoneRead: milestone !== null || p.milestone === null,
       url: prUrl(data, repo, number),
     };
   });
   data.prByKey = new Map(data.prs.map((p) => [p.key, p]));
-  data.areas = [...new Set(data.prs.flatMap((p) => p.areas))]
-    .sort((a, b) => (a === "fallback") - (b === "fallback") || a.localeCompare(b));
-  // Version order, so "v5.1.0" follows "v5.0.0" and "v10" follows "v9".
-  data.milestones = [...new Set(data.prs.map((p) => p.milestone).filter((m) => m && m !== NO_MILESTONE))]
-    .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  data.milestonesRead = data.prs.some((p) => p.milestoneRead);
+  data.prs = [...data.prByKey.values()];
 
   data.people = raw.people.filter(isObj).map((person) => {
     const owes = list(person.owes).filter(isObj).map((o) => ({

@@ -1225,6 +1225,7 @@ mod tests {
     /// Alice's PR `number`, in `stage` since `since` as the engine records.
     fn pr(number: u64, stage: Stage, since: &str) -> PrOut {
         PrOut {
+            review_evidence: None,
             key: format!("{REPO}#{number}"),
             repo: REPO.into(),
             number,

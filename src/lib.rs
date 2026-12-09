@@ -6,5 +6,6 @@ pub mod history;
 pub mod model;
 pub mod policy;
 pub mod renderer;
+pub mod review_evidence;
 pub mod scorer;
 pub mod stages;

@@ -280,6 +280,16 @@ nav a[aria-current="page"] { color: var(--ink); font-weight: 600; background: va
 /* ---- Filters: one row of pills above everything they scope ---- */
 .filter-row { display: flex; align-items: flex-start; gap: 8px; margin: 14px 0; }
 .filters-toggle { display: none; }
+.filters .facet { position: relative; display: block; }
+.facet summary { cursor: pointer; }
+.facet-options { position: absolute; z-index: 5; inset-inline-start: 0; top: 100%; width: max-content; max-width: min(90vw, 24rem); max-height: 55vh; overflow: auto; padding: .6rem; background: var(--surface); border: 1px solid var(--border); }
+.facet-options fieldset { margin: 0 0 .4rem; border: 0; padding: 0; min-width: 0; }
+.facet-options legend { font-weight: 600; }
+.filters .facet-options label { display: block; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+@media (max-width: 700px) {
+  .filters .facet[open] { height: auto; }
+  .facet-options { position: static; width: 100%; }
+}
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; flex: 1; min-width: 0; }
 .field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .filters .field {

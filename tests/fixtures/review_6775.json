@@ -1,0 +1,138 @@
+{
+  "id": "PR_kwDOGUlHz88AAAABVTj9PQ",
+  "headRefOid": "d404393e4573b23c4c7e8328a58d1509d18010d9",
+  "updatedAt": "2026-12-09T03:17:30Z",
+  "number": 6775,
+  "repository": {
+    "nameWithOwner": "dashpay/platform"
+  },
+  "author": {
+    "login": "QuantumExplorer",
+    "__typename": "User",
+    "databaseId": 11468583
+  },
+  "pasta": {
+    "totalCount": 2,
+    "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMi0wOVQwMjoxMDoyM1q0MjAyNi0xMi0wOVQwMjoxMDoyM1rPAAAAAXS0xDg="
+    },
+    "nodes": [
+      {
+        "fullDatabaseId": "6252971064",
+        "state": "APPROVED",
+        "submittedAt": "2026-12-09T02:10:23Z",
+        "commit": {
+          "oid": "d7b696b63828c6ef4e51ee2e52669884b2add24a"
+        },
+        "author": {
+          "login": "thepastaclaw",
+          "__typename": "User",
+          "databaseId": 261708734
+        },
+        "editor": null,
+        "lastEditedAt": null,
+        "body": "<!-- thepastaclaw-review v1 -->\n<!-- thepastaclaw-review-phase v1 phase=final sha=d7b696b63828c6ef4e51ee2e52669884b2add24a policy=2a83da087e780663 -->"
+      },
+      {
+        "fullDatabaseId": "6253123337",
+        "state": "APPROVED",
+        "submittedAt": "2026-12-09T02:28:22Z",
+        "commit": {
+          "oid": "d404393e4573b23c4c7e8328a58d1509d18010d9"
+        },
+        "author": {
+          "login": "thepastaclaw",
+          "__typename": "User",
+          "databaseId": 261708734
+        },
+        "editor": null,
+        "lastEditedAt": null,
+        "body": "<!-- thepastaclaw-review v1 -->\n<!-- thepastaclaw-review-phase v1 phase=final sha=58ebf763c45c23070c76ae0dd9531a6b0b44883a policy=2a83da087e780663 -->"
+      }
+    ]
+  },
+  "rabbit": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": null
+    },
+    "nodes": []
+  },
+  "reviewThreads": {
+    "totalCount": 1,
+    "pageInfo": {
+      "hasNextPage": false,
+      "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wOVQwMjoxMDoyM1rOwYhVTg=="
+    },
+    "nodes": [
+      {
+        "id": "PRRT_kwDOGUlHz87BiFVH",
+        "isResolved": true,
+        "isOutdated": false,
+        "resolvedBy": {
+          "login": "QuantumExplorer"
+        },
+        "comments": {
+          "totalCount": 3,
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wOVQwMjoyODoxOFrPAAAAASEgfAg="
+          },
+          "nodes": [
+            {
+              "fullDatabaseId": "4850612990",
+              "createdAt": "2026-12-09T02:10:23Z",
+              "author": {
+                "login": "thepastaclaw",
+                "__typename": "User",
+                "databaseId": 261708734
+              },
+              "editor": {
+                "login": "thepastaclaw",
+                "__typename": "User",
+                "databaseId": 261708734
+              },
+              "lastEditedAt": "2026-12-09T02:28:24Z",
+              "body": "<!-- thepastaclaw-review v1 finding=8a1294c0056c dedupe=0fc0345632d9a716 -->\n<!-- thepastaclaw-thread-status v1 -->\n> ✅ **Resolved** at `58ebf763`; see the replies below.\n\n**🟡 Suggestion: History replay can report agreement after skipping a successful contract update**",
+              "pullRequestReview": {
+                "fullDatabaseId": "6252971064"
+              }
+            },
+            {
+              "fullDatabaseId": "4850687992",
+              "createdAt": "2026-12-09T02:20:36Z",
+              "author": {
+                "login": "QuantumExplorer",
+                "__typename": "User",
+                "databaseId": 11468583
+              },
+              "editor": null,
+              "lastEditedAt": null,
+              "body": "Fixed in 58ebf763c4: the replay fails, naming the network and the transaction, on a contract write that succeeded (`Transaction::is_contract_written`) and has no bytes that decode or does not read as a state transition. Both history dumps still replay with no difference.",
+              "pullRequestReview": {
+                "fullDatabaseId": "6253058511"
+              }
+            },
+            {
+              "fullDatabaseId": "4850744328",
+              "createdAt": "2026-12-09T02:28:18Z",
+              "author": {
+                "login": "thepastaclaw",
+                "__typename": "User",
+                "databaseId": 261708734
+              },
+              "editor": null,
+              "lastEditedAt": null,
+              "body": "<!-- thepastaclaw-thread-answer v1 sha=58ebf763c45c23070c76ae0dd9531a6b0b44883a reply=4850687992 finding=8a1294c0056c -->\n**Resolved** (re-reviewed at `58ebf763`): Thanks—both decode-failure branches now use `is_contract_written()` to stop on an unreadable successful contract write and name its network and transaction hash, rather than continuing with stale schema state.",
+              "pullRequestReview": {
+                "fullDatabaseId": "6253123337"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

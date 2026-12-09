@@ -12,7 +12,7 @@ const SAFE_ATTRS = new Set([
   "hidden", "checked", "selected", "disabled", "lang", "datetime",
 ]);
 
-const SAFE_HREF = /^(#[^\s]*|auth\/login|https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*)$/;
+const SAFE_HREF = /^(#[^\s]*|auth\/login|https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?:#(?:pullrequestreview-|discussion_r)[1-9][0-9]*)?)$/;
 const SAFE_SRC = /^https:\/\/avatars\.githubusercontent\.com\/[A-Za-z0-9-]{1,39}\?s=40$/;
 
 function setAttr(el, name, value) {
