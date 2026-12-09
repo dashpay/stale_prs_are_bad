@@ -632,6 +632,11 @@ fn finding(
     if let Some(status) = root_status {
         f.disposition = status;
     }
+    let mut rabbit_footer = if bot == Bot::Rabbit {
+        rabbit_addressed(body)
+    } else {
+        None
+    };
     let mut fix_revisions = HashMap::new();
     let root_at = event_time(root)?;
     let root_created = root["createdAt"].as_str()?.parse::<DateTime<Utc>>().ok()?;
@@ -659,7 +664,21 @@ fn finding(
             f.replies_complete = false;
             continue;
         };
-        if writer == Some(bot.account()) {
+        let overlapping = reply_signal
+            .filter(|(_, end)| bot == Bot::Rabbit && created <= *end)
+            .map(|(_, end)| (end, f.disposition, f.source.clone(), f.revision.clone()));
+        if bot == Bot::Rabbit && writer == Some(bot.account()) {
+            // GitHub dates the whole root edit, not the addressed footer. A
+            // separate reviewer answer is the attributable source from here on.
+            rabbit_footer = None;
+            f.source = reply_id.into();
+            f.revision = rabbit_addressed(answer);
+            f.disposition = if f.revision.is_some() {
+                Disposition::Confirmed
+            } else {
+                Disposition::Unknown
+            };
+        } else if writer == Some(bot.account()) {
             let mut lines = answer.trim_start().lines();
             let affirmative = lines
                 .next()
@@ -673,8 +692,7 @@ fn finding(
                         .strip_prefix("**Resolved** (re-reviewed at `")?
                         .split_once("`):")?
                         .0;
-                    (bot == Bot::Pasta
-                        && finding_id.is_some()
+                    (finding_id.is_some()
                         && m.get("finding").copied() == finding_id
                         && oid(sha)
                         && short_oid(visible)
@@ -688,10 +706,6 @@ fn finding(
                 f.source = reply_id.into();
                 f.disposition = Disposition::Confirmed;
                 f.revision = Some(sha.to_ascii_lowercase());
-            } else if bot == Bot::Rabbit && rabbit_addressed(answer).is_some() {
-                f.source = reply_id.into();
-                f.disposition = Disposition::Confirmed;
-                f.revision = rabbit_addressed(answer);
             } else if matches!(
                 f.disposition,
                 Disposition::Confirmed
@@ -722,23 +736,50 @@ fn finding(
             }
         }
         if f.source == reply_id {
-            if reply_signal.is_some_and(|(_, previous)| previous > at) {
+            let mut through = at;
+            if let Some((end, previous, source, revision)) = overlapping {
+                through = at.max(end);
+                let same_revision = match (&revision, &f.revision) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    (a, b) => a == b,
+                };
+                if previous != f.disposition || !same_revision {
+                    // Keep the objection link, or the reviewer's link beside
+                    // the separately retained author report, when order is unknown.
+                    if previous == Disposition::Unknown || f.disposition == Disposition::FixReported
+                    {
+                        f.source = source;
+                    }
+                    f.disposition = Disposition::Unknown;
+                    f.revision = None;
+                }
+            } else if reply_signal.is_some_and(|(_, previous)| previous > at) {
                 f.replies_complete = false;
             }
-            reply_signal = Some((created, at));
+            reply_signal = Some((created, through));
         }
     }
     let reply_signal_at = reply_signal.map(|(_, at)| at);
-    if bot == Bot::Rabbit {
-        if let Some(revision) = rabbit_addressed(body) {
-            if reply_signal_at.is_none_or(|at| root_at > at) {
-                f.disposition = Disposition::Confirmed;
-                f.revision = Some(revision);
-                f.source = root_id.into();
-            } else if reply_signal_at == Some(root_at) {
-                f.disposition = Disposition::Unknown;
-                f.revision = None;
-            }
+    if let Some(revision) = rabbit_footer.filter(|_| reply_signal_at.is_none_or(|at| root_at >= at))
+    {
+        let report = f
+            .reported_reply
+            .as_deref()
+            .and_then(|id| fix_revisions.get(id));
+        let same_fix = report.is_none_or(|(reported, _)| {
+            let reported = reported.to_ascii_lowercase();
+            revision
+                .to_ascii_lowercase()
+                .split(" to ")
+                .any(|endpoint| reported.starts_with(endpoint) || endpoint.starts_with(&reported))
+        });
+        f.source = root_id.into();
+        if reply_signal_at != Some(root_at) && same_fix {
+            f.disposition = Disposition::Confirmed;
+            f.revision = Some(revision);
+        } else {
+            f.disposition = Disposition::Unknown;
+            f.revision = None;
         }
     }
     if let Some(status) = root_status.filter(|_| reply_signal_at.is_some_and(|at| root_at >= at)) {
@@ -1098,6 +1139,78 @@ mod tests {
         );
     }
 
+    fn rabbit_rejection_thread() -> (Value, Value) {
+        let n: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/review_156.json")).unwrap();
+        let mut thread = nodes(&n["reviewThreads"])
+            .iter()
+            .find(|t| id(&t["comments"]["nodes"][0]) == Some("4844701942"))
+            .unwrap()
+            .clone();
+        let root = &mut thread["comments"]["nodes"][0];
+        root["editor"] = root["author"].clone();
+        root["lastEditedAt"] = json!("2026-12-09T03:00:00Z");
+        root["body"] = json!(format!(
+            "{}\n\nTypo corrected.\n\n✅ Addressed in commit 1351765C",
+            root["body"].as_str().unwrap()
+        ));
+        (thread, n["author"].clone())
+    }
+
+    #[test]
+    fn edited_rabbit_root_cannot_replace_a_distinct_rejection_or_its_permalink() {
+        let (mut thread, author) = rabbit_rejection_thread();
+        let observed = [false, true].map(|resolved| {
+            thread["isResolved"] = json!(resolved);
+            let f = finding(Bot::Rabbit, &thread, &author, None, &HashMap::new()).unwrap();
+            assert!(f.replies_complete && !f.source_is_review);
+            assert_eq!(f.resolved, resolved);
+            (f.disposition, f.source, f.revision)
+        });
+        assert_eq!(
+            observed,
+            [false, true].map(|_| (Disposition::Unknown, "4845515624".into(), None))
+        );
+    }
+
+    #[test]
+    fn only_a_separately_ordered_rabbit_answer_can_confirm_after_rejection() {
+        let (mut thread, author) = rabbit_rejection_thread();
+        thread["isResolved"] = json!(true);
+        let classify =
+            |thread: &Value| finding(Bot::Rabbit, thread, &author, None, &HashMap::new()).unwrap();
+        let last = &mut thread["comments"]["nodes"][3];
+        last["body"] = json!("Fixed in abcdef12.");
+        let report = classify(&thread);
+        assert_eq!(report.disposition, Disposition::FixReported);
+        assert_eq!(report.source, "4850588667");
+        assert!(report.revision.is_none());
+
+        let mut answer = thread["comments"]["nodes"][2].clone();
+        answer["fullDatabaseId"] = json!("9000000001");
+        answer["createdAt"] = json!("2026-12-09T02:08:00Z");
+        answer["body"] = json!("✅ Addressed in commit ABCDEF12");
+        thread["comments"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(answer);
+        thread["comments"]["totalCount"] = json!(5);
+        let confirmed = classify(&thread);
+        assert_eq!(confirmed.disposition, Disposition::Confirmed);
+        assert_eq!(confirmed.source, "9000000001");
+        assert_eq!(confirmed.revision.as_deref(), Some("ABCDEF12"));
+        assert_eq!(confirmed.reported_reply.as_deref(), Some("4850588667"));
+
+        let rows = thread["comments"]["nodes"].as_array_mut().unwrap();
+        rows.remove(3);
+        rows[3]["createdAt"] = rows[2]["createdAt"].clone();
+        thread["comments"]["totalCount"] = json!(4);
+        let tied = classify(&thread);
+        assert_eq!(tied.disposition, Disposition::Unknown);
+        assert_eq!(tied.source, "4845515624");
+        assert!(tied.revision.is_none() && tied.replies_complete);
+    }
+
     #[test]
     fn rabbit_root_confirmation_and_author_report_follow_the_evidence_timestamps() {
         let n: Value =
@@ -1123,6 +1236,17 @@ mod tests {
             id(&thread["comments"]["nodes"][1])
         );
         assert_eq!(f.revision.as_deref(), Some("1351765C"));
+
+        let mut different_fix = thread.clone();
+        different_fix["comments"]["nodes"][1]["body"] = json!("Fixed in abcdef12.");
+        let conflicting = classify(&different_fix);
+        assert_eq!(conflicting.disposition, Disposition::Unknown);
+        assert!(conflicting.revision.is_none());
+        assert_eq!(conflicting.source, conflicting.root);
+        assert_eq!(
+            conflicting.reported_reply.as_deref(),
+            id(&different_fix["comments"]["nodes"][1])
+        );
 
         let mut contested = thread.clone();
         for (id, at) in [
