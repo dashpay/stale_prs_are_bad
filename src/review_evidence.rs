@@ -259,18 +259,28 @@ fn body_feedback(bot: Bot, body: &str) -> bool {
     let Some((summary, content)) = section.split_once("</summary>") else {
         return false;
     };
-    summary.contains("alt=\"Outside diff\"")
-        && summary
-            .split("</sub>")
-            .last()
-            .is_some_and(|n| n.trim().parse::<usize>().is_ok_and(|n| n > 0))
-        && content
-            .split("</details>")
-            .next()
-            .unwrap_or("")
-            .split("<!-- ai-agent-prompt:")
-            .next()
-            .is_some_and(|s| s.contains("<li><div><strong>") || s.contains("<li>\n<div><strong>"))
+    let Some((badge, count)) = summary.split_once("</picture></sub>") else {
+        return false;
+    };
+    if !badge.starts_with("<sub><picture>")
+        || badge.contains("<!--")
+        || !badge.contains("alt=\"Outside diff\"")
+        || !count.trim().parse::<usize>().is_ok_and(|n| n > 0)
+    {
+        return false;
+    }
+    // Recognize the generated list structure at the beginning of this section.
+    // A matching string in a comment, sample or later details block is not an item.
+    let mut content = content.trim_start();
+    for tag in ["<br>", "<dl>", "<dd>", "<ol>", "<li>", "<div>", "<strong>"] {
+        let Some(rest) = content.strip_prefix(tag) else {
+            return false;
+        };
+        content = rest.trim_start();
+    }
+    content
+        .split_once("</strong>")
+        .is_some_and(|(title, _)| !title.is_empty() && !title.contains('<'))
 }
 
 fn carried(body: &str, repo: &str, number: u64) -> HashMap<String, Disposition> {
@@ -350,22 +360,12 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
                 return None;
             }
             let body = authored_body(r)?.trim_start();
-            let id = id(r)?;
+            let review_id = id(r)?;
             let full = match bot {
                 Bot::Pasta => body.lines().next() == Some("<!-- thepastaclaw-review v1 -->"),
-                Bot::Rabbit => {
-                    !body.is_empty()
-                        || nodes(threads).iter().any(|t| {
-                            let root = &t["comments"]["nodes"][0];
-                            actor(&root["author"]) == Some(bot.account())
-                                && root["pullRequestReview"]["fullDatabaseId"] == id
-                                && authored_body(root).is_some_and(rabbit_root)
-                        })
-                }
+                Bot::Rabbit if !body.is_empty() => true,
+                Bot::Rabbit => rabbit_opened_finding(threads, review_id, threads_complete)?,
             };
-            if !full && bot == Bot::Rabbit && !threads_complete {
-                return None;
-            }
             if full {
                 let verdict = serde_json::from_value(r["state"].clone()).ok()?;
                 let attached = r["commit"]["oid"]
@@ -379,7 +379,7 @@ fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
                 };
                 rounds.push((
                     Round {
-                        id: id.into(),
+                        id: review_id.into(),
                         submitted_at: at,
                         verdict,
                         attached,
@@ -505,6 +505,24 @@ fn rabbit_addressed(body: &str) -> Option<String> {
     (parts.len() <= 2 && parts.iter().all(|s| short_oid(s))).then(|| range.to_ascii_lowercase())
 }
 
+fn rabbit_opened_finding(threads: &Value, review: &str, complete: bool) -> Option<bool> {
+    let mut classified = complete;
+    for thread in nodes(threads) {
+        let root = &thread["comments"]["nodes"][0];
+        match id(&root["pullRequestReview"]) {
+            Some(parent) if parent != review => continue,
+            Some(_)
+                if actor(&root["author"]) == Some(Bot::Rabbit.account())
+                    && authored_body(root).is_some_and(rabbit_root) =>
+            {
+                return Some(true)
+            }
+            _ => classified = false,
+        }
+    }
+    classified.then_some(false)
+}
+
 fn rabbit_root(body: &str) -> bool {
     let body = body.trim_start();
     let known_label = [
@@ -588,7 +606,8 @@ fn finding(
         reported_reply: None,
         source_is_review: false,
     };
-    if let Some(status) = pasta_status(body).filter(|_| bot == Bot::Pasta) {
+    let root_status = pasta_status(body).filter(|_| bot == Bot::Pasta);
+    if let Some(status) = root_status {
         f.disposition = status;
     }
     if bot == Bot::Rabbit {
@@ -598,7 +617,9 @@ fn finding(
         }
     }
     let mut fix_revisions = HashMap::new();
-    let mut latest_event = event_time(root)?;
+    let root_at = event_time(root)?;
+    let mut latest_event = root_at;
+    let mut reply_signal_at = None;
     let mut previous_creation = root["createdAt"].as_str()?.parse::<DateTime<Utc>>().ok()?;
     for reply in replies {
         let Some(reply_id) = id(reply) else {
@@ -683,6 +704,28 @@ fn finding(
                 f.reported_by = reply["author"]["login"].as_str().map(str::to_owned);
             }
         }
+        if f.source == reply_id {
+            if reply_signal_at.is_some_and(|previous| previous > at) {
+                f.replies_complete = false;
+            }
+            reply_signal_at = Some(at);
+        }
+    }
+    if let Some(status) = root_status.filter(|_| reply_signal_at.is_some_and(|at| root_at >= at)) {
+        let same_confirmation = status == Disposition::MarkedResolved
+            && f.disposition == Disposition::Confirmed
+            && body
+                .lines()
+                .find(|l| l.starts_with("> ✅ **Resolved** at `"))
+                .and_then(|l| l.split('`').nth(1))
+                .is_some_and(|s| {
+                    short_oid(s) && f.revision.as_ref().is_some_and(|rev| rev.starts_with(s))
+                });
+        if !same_confirmation {
+            f.disposition = status;
+            f.source = root_id.into();
+            f.revision = None;
+        }
     }
     if let (Some(status), Some(r)) = (carried, round.filter(|r| r.submitted_at >= latest_event)) {
         f.disposition = status;
@@ -738,6 +781,10 @@ mod tests {
         let mut n = platform();
         let c = &mut n["reviewThreads"]["nodes"][0]["comments"];
         c["nodes"].as_array_mut().unwrap().pop();
+        c["nodes"][0]["lastEditedAt"] = Value::Null;
+        c["nodes"][0]["editor"] = Value::Null;
+        c["nodes"][0]["body"] =
+            json!("<!-- thepastaclaw-review v1 finding=8a1294c0056c dedupe=0fc0345632d9a716 -->");
         c["totalCount"] = json!(2);
         assert_eq!(pasta(&n).findings[0].disposition, Disposition::FixReported);
         n["reviewThreads"]["nodes"][0]["comments"]["totalCount"] = json!(3);
@@ -853,6 +900,49 @@ mod tests {
             .findings
             .iter()
             .any(|f| f.root == "4842020654"));
+    }
+
+    #[test]
+    fn a_newer_dispute_on_the_root_supersedes_an_older_confirmation() {
+        let mut n = platform();
+        let root = &mut n["reviewThreads"]["nodes"][0]["comments"]["nodes"][0];
+        root["body"] = json!(root["body"]
+            .as_str()
+            .unwrap()
+            .replace("**Resolved**", "**Disputed**"));
+        let f = pasta(&n).findings.remove(0);
+        assert_eq!(f.disposition, Disposition::Disputed);
+        assert_eq!(f.source, f.root);
+    }
+
+    #[test]
+    fn an_unclassified_root_of_a_newer_empty_review_leaves_the_latest_round_uncertain() {
+        let mut n: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/review_156.json")).unwrap();
+        let threads = &mut n["reviewThreads"];
+        threads["totalCount"] = json!(nodes(threads).len());
+        threads["pageInfo"]["hasNextPage"] = json!(false);
+        let root = &mut threads["nodes"][0]["comments"]["nodes"][0];
+        root["pullRequestReview"]["fullDatabaseId"] = json!("6246702184");
+        root["lastEditedAt"] = json!("2026-12-08T18:17:24Z");
+        root["editor"] = Value::Null;
+        assert!(!producer(&n, Bot::Rabbit, "dashpay/stale_prs_are_bad", 156).latest_known);
+    }
+
+    #[test]
+    fn an_html_comment_in_the_outside_diff_section_cannot_establish_feedback() {
+        let n: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/review_156.json")).unwrap();
+        let r = nodes(&n["rabbit"])
+            .iter()
+            .find(|r| id(r) == Some("6246640562"))
+            .unwrap();
+        let body = r["body"]
+            .as_str()
+            .unwrap()
+            .replace("<li>", "<!-- <li>")
+            .replace("</li>", "</li> -->");
+        assert!(!body_feedback(Bot::Rabbit, &body));
     }
 
     #[test]

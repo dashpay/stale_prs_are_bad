@@ -378,6 +378,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_core_rate_limit_overrides_an_earlier_healthy_quota() {
+        for status in [200, 429] {
+            let (url, requests) = serve_http(move |_| {
+                (
+                    status,
+                    json!({"errors":[{"type":"RATE_LIMITED"}]}).to_string(),
+                )
+            });
+            let fetcher = Fetcher::new("t")
+                .unwrap()
+                .with_endpoint(url)
+                .without_backoff();
+            fetcher.charge(&json!({"data":{"rateLimit":{"remaining":900,"cost":1}}}));
+            assert!(fetcher
+                .fetch_all_open_prs("dashpay", "platform")
+                .await
+                .is_err());
+            let used = requests.lock().unwrap().len();
+            let mut d = board();
+            let pr = &d.prs[0];
+            let facts = HashMap::from([(
+                pr.repo.clone(),
+                HashMap::from([(
+                    pr.number,
+                    PrFacts {
+                        node_id: Some("test".into()),
+                        head: Some("a".repeat(40)),
+                        ..Default::default()
+                    },
+                )]),
+            )]);
+            enrich(&mut d, &facts, &fetcher, None).await;
+            assert_eq!(requests.lock().unwrap().len(), used);
+        }
+    }
+
+    #[tokio::test]
     async fn a_race_discards_the_composite_and_an_overlapping_page_remains_partial() {
         for race in [true, false] {
             let mut pr: Value =

@@ -704,6 +704,7 @@ impl Fetcher {
             if status == StatusCode::TOO_MANY_REQUESTS
                 || status == StatusCode::FORBIDDEN && text.contains("rate limit")
             {
+                self.quota.store(0, Ordering::Relaxed);
                 let sleep_secs = retry_after.unwrap_or_else(|| {
                     if let Some(reset_at) = ratelimit_reset {
                         let now = Utc::now().timestamp();
@@ -781,6 +782,9 @@ impl Fetcher {
                     let is_rate = errors
                         .iter()
                         .any(|e| e.get("type").and_then(|t| t.as_str()) == Some("RATE_LIMITED"));
+                    if is_rate {
+                        self.quota.store(0, Ordering::Relaxed);
+                    }
                     if is_rate && attempt <= MAX_RETRIES {
                         let sleep_secs = backoff_secs(attempt);
                         tracing::warn!(attempt, sleep_secs, "graphql RATE_LIMITED; retrying");
