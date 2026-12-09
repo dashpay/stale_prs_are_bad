@@ -1,0 +1,163 @@
+{
+  "id": "PR_kwDOShMIVM8AAAABVJQmpQ",
+  "headRefOid": "ff989177354d7be934330977f706b15a8d5017f7",
+  "updatedAt": "2026-12-09T02:11:32Z",
+  "number": 156,
+  "repository": {
+    "nameWithOwner": "dashpay/stale_prs_are_bad"
+  },
+  "author": {
+    "login": "shumkov",
+    "__typename": "User",
+    "databaseId": 24296
+  },
+  "pasta": {
+    "totalCount": 0,
+    "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": null
+    },
+    "nodes": []
+  },
+  "rabbit": {
+    "totalCount": 4,
+    "pageInfo": {
+      "hasPreviousPage": false,
+      "startCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMi0wOFQxNDoxMDoyNFq0MjAyNi0xMi0wOFQxNDoxMDoyNVrPAAAAAXQQr9Q="
+    },
+    "nodes": [
+      {
+        "fullDatabaseId": "6242217940",
+        "state": "COMMENTED",
+        "submittedAt": "2026-12-08T14:10:24Z",
+        "commit": {
+          "oid": "a4af00bf1385a233710cf07918818f08f6c7028f"
+        },
+        "author": {
+          "login": "coderabbitai",
+          "__typename": "Bot",
+          "databaseId": 136622811
+        },
+        "editor": {
+          "login": "coderabbitai",
+          "__typename": "Bot",
+          "databaseId": 136622811
+        },
+        "lastEditedAt": "2026-12-08T14:10:31Z",
+        "body": "<!-- coderabbit-ai-generated:v1 -->\n"
+      },
+      {
+        "fullDatabaseId": "6245703684",
+        "state": "COMMENTED",
+        "submittedAt": "2026-12-08T17:17:00Z",
+        "commit": {
+          "oid": "ee8d4c106b2b307bee0c3b34a1e439a4db67e548"
+        },
+        "author": {
+          "login": "coderabbitai",
+          "__typename": "Bot",
+          "databaseId": 136622811
+        },
+        "editor": {
+          "login": "coderabbitai",
+          "__typename": "Bot",
+          "databaseId": 136622811
+        },
+        "lastEditedAt": "2026-12-08T17:17:05Z",
+        "body": "<!-- coderabbit-ai-generated:v1 -->\n"
+      },
+      {
+        "fullDatabaseId": "6246640562",
+        "state": "COMMENTED",
+        "submittedAt": "2026-12-08T18:13:33Z",
+        "commit": {
+          "oid": "2c2f609cd2922607b775f1fd7921b311234e2b42"
+        },
+        "author": {
+          "login": "coderabbitai",
+          "__typename": "Bot",
+          "databaseId": 136622811
+        },
+        "editor": null,
+        "lastEditedAt": null,
+        "body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- actionable-findings-layout:v1 -->\n\n## Actionable comments\n\n<details>\n<summary><sub><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/no-dot-v2/outside-diff-dark.svg\" /><source media=\"(prefers-color-scheme: light)\" srcset=\"https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/no-dot-v2/outside-diff.svg\" /><img width=\"107\" height=\"16\" alt=\"Outside diff\" src=\"https://storage.googleapis.com/coderabbit_public_assets/review-finding-badges-v1/no-dot-v2/outside-diff.svg\" /></picture></sub> 1</summary>\n<br>\n\n<dl><dd>\n<ol>\n<li><div><strong>Reply authors can interrupt a review episode without a permission lookup.</strong></div>\n</li></ol></dd></dl></details>"
+      },
+      {
+        "fullDatabaseId": "6246702184",
+        "state": "COMMENTED",
+        "submittedAt": "2026-12-08T18:17:27Z",
+        "commit": {
+          "oid": "2c2f609cd2922607b775f1fd7921b311234e2b42"
+        },
+        "author": {
+          "login": "coderabbitai",
+          "__typename": "Bot",
+          "databaseId": 136622811
+        },
+        "editor": null,
+        "lastEditedAt": null,
+        "body": ""
+      }
+    ]
+  },
+  "reviewThreads": {
+    "totalCount": 22,
+    "pageInfo": {
+      "hasNextPage": true,
+      "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wOFQxNzoxNzowMVrOwVKBQg=="
+    },
+    "nodes": [
+      {
+        "id": "PRRT_kwDOShMIVM7BOdRQ",
+        "isResolved": true,
+        "isOutdated": false,
+        "resolvedBy": {
+          "login": "coderabbitai[bot]"
+        },
+        "comments": {
+          "totalCount": 2,
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0wOFQxNDo0MjowNFrPAAAAASCiNvo="
+          },
+          "nodes": [
+            {
+              "fullDatabaseId": "4842020654",
+              "createdAt": "2026-12-08T14:10:25Z",
+              "author": {
+                "login": "coderabbitai",
+                "__typename": "Bot",
+                "databaseId": 136622811
+              },
+              "editor": {
+                "login": "coderabbitai",
+                "__typename": "Bot",
+                "databaseId": 136622811
+              },
+              "lastEditedAt": "2026-12-08T14:44:49Z",
+              "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg\" width=\"16\" height=\"16\" align=\"absmiddle\" alt=\"\"></picture> Major** · **Functional Correctness** · **Quick win**\n\n**Recheck readiness after the admission-history read.**\n✅ Confirmed as addressed by @shumkov",
+              "pullRequestReview": {
+                "fullDatabaseId": "6242217940"
+              }
+            },
+            {
+              "fullDatabaseId": "4842469114",
+              "createdAt": "2026-12-08T14:42:04Z",
+              "author": {
+                "login": "shumkov",
+                "__typename": "User",
+                "databaseId": 24296
+              },
+              "editor": null,
+              "lastEditedAt": null,
+              "body": "Fixed in 1351765c. The writer reads admission history first, invalidates its cached evidence, and then checks readiness again before asking anyone to review. The regression changes CI during the history read and verifies that the first reviewer request is withheld.",
+              "pullRequestReview": {
+                "fullDatabaseId": "6242811616"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

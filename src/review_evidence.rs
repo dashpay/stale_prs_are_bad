@@ -1,0 +1,728 @@
+//! Snapshot observations from submitted reviews and linked GitHub threads.
+mod collect;
+use chrono::{DateTime, Utc};
+pub use collect::{enrich, fit_snapshot};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observation {
+    pub observed_at: DateTime<Utc>,
+    pub head: String,
+    pub pasta: Producer,
+    pub rabbit: Producer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Producer {
+    pub history_complete: bool,
+    pub latest_known: bool,
+    pub threads_complete: bool,
+    pub review: Option<Round>,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Round {
+    pub id: String,
+    pub submitted_at: DateTime<Utc>,
+    pub verdict: Verdict,
+    pub attached: Option<String>,
+    pub phase: Option<Phase>,
+    pub reviewed: Option<String>,
+    pub ordinal: Option<u32>,
+    pub body_feedback: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Verdict {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Final,
+    Preliminary,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub thread: String,
+    pub root: String,
+    pub root_review: String,
+    pub in_round: bool,
+    pub resolved: bool,
+    pub resolved_by: Option<String>,
+    pub outdated: bool,
+    pub replies_complete: bool,
+    pub disposition: Disposition,
+    pub source: String,
+    pub revision: Option<String>,
+    pub reported_by: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    Open,
+    FixReported,
+    AwaitingConfirmation,
+    Confirmed,
+    MarkedResolved,
+    Carried,
+    Disputed,
+    Deferred,
+    Withdrawn,
+    NoLongerApplies,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Bot {
+    Pasta,
+    Rabbit,
+}
+impl Bot {
+    fn account(self) -> (&'static str, u64) {
+        match self {
+            Self::Pasta => ("User", 261708734),
+            Self::Rabbit => ("Bot", 136622811),
+        }
+    }
+}
+
+fn actor(v: &Value) -> Option<(&str, u64)> {
+    Some((v["__typename"].as_str()?, v["databaseId"].as_u64()?))
+}
+
+fn authored_body(v: &Value) -> Option<&str> {
+    let writer = actor(&v["author"])?;
+    let edited = v.get("lastEditedAt")?;
+    let editor = v.get("editor")?;
+    if (edited.is_null() && editor.is_null())
+        || (edited.is_string() && actor(editor) == Some(writer))
+    {
+        v["body"].as_str()
+    } else {
+        None
+    }
+}
+
+pub fn oid(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+pub fn positive_id(s: &str) -> bool {
+    !s.starts_with('0')
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<i64>().is_ok_and(|n| n > 0)
+}
+fn id(v: &Value) -> Option<&str> {
+    v["fullDatabaseId"].as_str().filter(|s| positive_id(s))
+}
+fn nodes(v: &Value) -> &[Value] {
+    v["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+fn complete(v: &Value, backwards: bool, key: &str) -> bool {
+    let rows = nodes(v);
+    let flag = if backwards {
+        "hasPreviousPage"
+    } else {
+        "hasNextPage"
+    };
+    v["nodes"].is_array()
+        && v["totalCount"].as_u64() == Some(rows.len() as u64)
+        && v["pageInfo"][flag].as_bool() == Some(false)
+        && rows
+            .iter()
+            .filter_map(|r| r[key].as_str())
+            .collect::<HashSet<_>>()
+            .len()
+            == rows.len()
+}
+
+fn marker<'a>(line: &'a str, prefix: &str) -> Option<HashMap<&'a str, &'a str>> {
+    let fields = line
+        .strip_prefix("<!-- ")?
+        .strip_suffix(" -->")?
+        .strip_prefix(prefix)?
+        .strip_prefix(' ')?;
+    let mut out = HashMap::new();
+    for field in fields.split_ascii_whitespace() {
+        let (k, v) = field.split_once('=')?;
+        if out.insert(k, v).is_some() {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn parse_phase(body: &str) -> (Option<Phase>, Option<String>) {
+    let mut lines = body
+        .trim_start()
+        .lines()
+        .skip(1)
+        .take_while(|s| s.starts_with("<!--"));
+    let mut phases = lines
+        .by_ref()
+        .filter_map(|l| marker(l, "thepastaclaw-review-phase v1"));
+    let Some(m) = phases.next() else {
+        return (None, None);
+    };
+    if phases.next().is_some() {
+        return (None, None);
+    }
+    let phase = match m.get("phase").copied() {
+        Some("final") => Phase::Final,
+        Some("preliminary") => Phase::Preliminary,
+        _ => Phase::Other,
+    };
+    (
+        Some(phase),
+        m.get("sha")
+            .filter(|sha| oid(sha))
+            .map(|sha| sha.to_ascii_lowercase()),
+    )
+}
+
+// Only top-level producer prose is eligible for evidence. Folded prompt text,
+// blockquotes and fenced examples can repeat findings or status markers verbatim.
+fn prose(body: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut fence = None;
+    for line in body.lines() {
+        if line.starts_with("    ") || line.starts_with('\t') {
+            continue;
+        }
+        let s = line.trim();
+        if let Some(delimiter) = fence {
+            if s == delimiter {
+                fence = None;
+            }
+            continue;
+        }
+        if s.starts_with("```") || s.starts_with("~~~") {
+            let n = s.bytes().take_while(|b| *b == s.as_bytes()[0]).count();
+            fence = Some(&s[..n]);
+            continue;
+        }
+        if s.starts_with('>') {
+            continue;
+        }
+        let lower = s.to_ascii_lowercase();
+        let opens = lower.matches("<details").count();
+        let closes = lower.matches("</details>").count();
+        if depth == 0 && opens == 0 && closes == 0 {
+            out.push(s);
+        }
+        depth = (depth + opens).saturating_sub(closes);
+    }
+    out
+}
+
+fn body_feedback(bot: Bot, body: &str) -> bool {
+    if bot == Bot::Pasta {
+        return prose(body).iter().any(|s| {
+            s.strip_prefix("### ")
+                .and_then(|s| s.split_once(" finding(s) not shown inline"))
+                .is_some_and(|(n, _)| n.parse::<usize>().is_ok_and(|n| n > 0))
+        });
+    }
+    let body = body.trim_start();
+    let Some(layout) = body
+        .strip_prefix("<!-- coderabbit-ai-generated:v1 -->")
+        .and_then(|s| {
+            s.trim_start()
+                .strip_prefix("<!-- actionable-findings-layout:v1 -->")
+        })
+        .and_then(|s| s.trim_start().strip_prefix("## Actionable comments"))
+    else {
+        return false;
+    };
+    let Some(section) = layout
+        .trim_start()
+        .strip_prefix("<details>")
+        .and_then(|s| s.trim_start().strip_prefix("<summary>"))
+    else {
+        return false;
+    };
+    let Some((summary, content)) = section.split_once("</summary>") else {
+        return false;
+    };
+    summary.contains("alt=\"Outside diff\"")
+        && summary
+            .split("</sub>")
+            .last()
+            .is_some_and(|n| n.trim().parse::<usize>().is_ok_and(|n| n > 0))
+        && content
+            .split("<!-- ai-agent-prompt:")
+            .next()
+            .is_some_and(|s| s.contains("<li><div><strong>") || s.contains("<li>\n<div><strong>"))
+}
+
+fn carried(body: &str, repo: &str, number: u64) -> HashMap<String, Disposition> {
+    let prefix = format!("https://github.com/{repo}/pull/{number}#discussion_r");
+    let mut out = HashMap::new();
+    let mut section = None;
+    for s in prose(body) {
+        if s.starts_with('#') {
+            section = if s.starts_with("### Still open from earlier rounds") {
+                Some(Disposition::Carried)
+            } else if s.starts_with("### Disputed") {
+                Some(Disposition::Disputed)
+            } else if s.starts_with("### Deferred") {
+                Some(Disposition::Deferred)
+            } else {
+                None
+            };
+        }
+        let state = if s.starts_with("⏸") && s.contains("**Awaiting tracking link**") {
+            Some(Disposition::Deferred)
+        } else if s.contains("**Disputed**") && !s.starts_with('-') {
+            Some(Disposition::Disputed)
+        } else if s.starts_with("- ") {
+            section
+        } else {
+            None
+        };
+        if let Some(state) = state {
+            for (_, tail) in s
+                .match_indices(&prefix)
+                .map(|(i, matched)| (i, &s[i + matched.len()..]))
+            {
+                let anchor = tail.split(')').next().unwrap_or("");
+                if positive_id(anchor) {
+                    out.insert(anchor.into(), state);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn observation(node: &Value, repo: &str, number: u64, expected: &str) -> Option<Observation> {
+    let head = node["headRefOid"].as_str()?.to_ascii_lowercase();
+    if !oid(&head)
+        || !head.eq_ignore_ascii_case(expected)
+        || node["number"].as_u64() != Some(number)
+        || node.pointer("/repository/nameWithOwner")?.as_str()? != repo
+    {
+        return None;
+    }
+    Some(Observation {
+        observed_at: Utc::now(),
+        head,
+        pasta: producer(node, Bot::Pasta, repo, number),
+        rabbit: producer(node, Bot::Rabbit, repo, number),
+    })
+}
+
+fn producer(node: &Value, bot: Bot, repo: &str, number: u64) -> Producer {
+    let threads = &node["reviewThreads"];
+    let reviews = &node[if bot == Bot::Pasta { "pasta" } else { "rabbit" }];
+    let mut history_complete = complete(reviews, true, "fullDatabaseId");
+    let mut threads_complete = complete(threads, false, "id");
+    let mut rounds = vec![];
+    let mut uncertain = Vec::new();
+    for r in nodes(reviews) {
+        if r["state"] == "PENDING" {
+            continue;
+        }
+        let submitted = r["submittedAt"]
+            .as_str()
+            .and_then(|s| s.parse::<DateTime<Utc>>().ok());
+        let parsed = (|| {
+            let at = submitted?;
+            if actor(&r["author"]) != Some(bot.account()) {
+                return None;
+            }
+            let body = authored_body(r)?.trim_start();
+            let id = id(r)?;
+            let full = match bot {
+                Bot::Pasta => body.lines().next() == Some("<!-- thepastaclaw-review v1 -->"),
+                Bot::Rabbit => {
+                    !body.is_empty()
+                        || nodes(threads).iter().any(|t| {
+                            let root = &t["comments"]["nodes"][0];
+                            actor(&root["author"]) == Some(bot.account())
+                                && root["pullRequestReview"]["fullDatabaseId"] == id
+                        })
+                }
+            };
+            if !full && bot == Bot::Rabbit && !threads_complete {
+                return None;
+            }
+            if full {
+                let verdict = serde_json::from_value(r["state"].clone()).ok()?;
+                let attached = r["commit"]["oid"]
+                    .as_str()
+                    .filter(|s| oid(s))
+                    .map(str::to_ascii_lowercase);
+                let (phase, reviewed) = if bot == Bot::Pasta {
+                    parse_phase(body)
+                } else {
+                    (None, None)
+                };
+                rounds.push((
+                    Round {
+                        id: id.into(),
+                        submitted_at: at,
+                        verdict,
+                        attached,
+                        phase,
+                        reviewed,
+                        ordinal: None,
+                        body_feedback: body_feedback(bot, body),
+                    },
+                    body,
+                ));
+            }
+            Some(())
+        })();
+        if parsed.is_none() {
+            history_complete = false;
+            uncertain.push(submitted);
+        }
+    }
+    let ordinal = u32::try_from(rounds.len())
+        .ok()
+        .filter(|_| history_complete && bot == Bot::Pasta);
+    let latest = rounds
+        .into_iter()
+        .max_by_key(|(r, _)| (r.submitted_at, r.id.parse::<i64>().unwrap_or_default()));
+    let (review, carries) = match latest {
+        Some((mut r, body)) => {
+            r.ordinal = ordinal;
+            let carries = if bot == Bot::Pasta {
+                carried(body, repo, number)
+            } else {
+                HashMap::new()
+            };
+            (Some(r), carries)
+        }
+        None => (None, HashMap::new()),
+    };
+    let latest_known = review.as_ref().map_or(history_complete, |r| {
+        uncertain
+            .iter()
+            .all(|t| t.is_some_and(|t| t < r.submitted_at))
+    });
+    let mut findings = vec![];
+    let mut matched = HashSet::new();
+    for thread in nodes(threads) {
+        let root = &thread["comments"]["nodes"][0];
+        if actor(&root["author"]).is_none() {
+            threads_complete = false;
+            continue;
+        }
+        if actor(&root["author"]) != Some(bot.account()) {
+            continue;
+        }
+        let Some(record) = finding(bot, thread, &node["author"], review.as_ref(), &carries) else {
+            threads_complete = false;
+            continue;
+        };
+        matched.insert(record.root.clone());
+        if record.in_round || record.disposition != Disposition::Open || record.resolved {
+            findings.push(record);
+        }
+    }
+    if !carries.keys().all(|key| matched.contains(key)) {
+        threads_complete = false;
+    }
+    Producer {
+        history_complete,
+        latest_known,
+        threads_complete,
+        review,
+        findings,
+    }
+}
+
+fn pasta_status(body: &str) -> Option<Disposition> {
+    let mut lines = body.trim_start().lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("<!--") {
+            break;
+        }
+        if line == "<!-- thepastaclaw-thread-status v1 -->" {
+            let line = lines.next()?.strip_prefix("> ")?;
+            let label = line.split("**").nth(1)?;
+            return Some(match label {
+                "Resolved" => Disposition::MarkedResolved,
+                "Disputed" => Disposition::Disputed,
+                "Deferred" | "Awaiting tracking link" => Disposition::Deferred,
+                "Withdrawn" => Disposition::Withdrawn,
+                "No longer applies" => Disposition::NoLongerApplies,
+                _ => Disposition::Unknown,
+            });
+        }
+    }
+    None
+}
+
+fn short_oid(s: &str) -> bool {
+    (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn rabbit_addressed(body: &str) -> Option<String> {
+    let lines = prose(body);
+    let last = lines
+        .iter()
+        .rev()
+        .find(|l| !l.is_empty() && !l.starts_with("<!--"))?;
+    let range = last
+        .strip_prefix("✅ Addressed in commits ")
+        .or_else(|| last.strip_prefix("✅ Addressed in commit "))?;
+    let parts: Vec<_> = range.split(" to ").collect();
+    (parts.len() <= 2 && parts.iter().all(|s| short_oid(s))).then(|| range.to_ascii_lowercase())
+}
+
+fn finding(
+    bot: Bot,
+    thread: &Value,
+    author: &Value,
+    round: Option<&Round>,
+    carries: &HashMap<String, Disposition>,
+) -> Option<Finding> {
+    let comments = &thread["comments"];
+    let (root, replies) = nodes(comments).split_first()?;
+    let root_id = id(root)?;
+    let root_review = id(&root["pullRequestReview"])?;
+    let body = authored_body(root)?.trim_start();
+    let finding_id = body
+        .lines()
+        .next()
+        .and_then(|l| marker(l, "thepastaclaw-review v1"))
+        .and_then(|m| m.get("finding").copied())
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let recognized = match bot {
+        Bot::Pasta => {
+            finding_id.is_some()
+                || ["**🔴 Blocking: ", "**🟡 Suggestion: ", "**💬 Nitpick: "]
+                    .iter()
+                    .any(|s| body.starts_with(s))
+        }
+        Bot::Rabbit => {
+            (body.starts_with("<!-- coderabbit-ai-generated:v1 -->")
+                && body.contains("<!-- cr-indicator-types:"))
+                || [
+                    "_⚠️ Potential issue_",
+                    "_🎯 Functional Correctness_",
+                    "_🛠️ Refactor suggestion_",
+                    "_🧹 Nitpick_",
+                ]
+                .iter()
+                .any(|s| body.starts_with(s))
+        }
+    };
+    if !recognized {
+        return None;
+    }
+    let carried = carries.get(root_id).copied();
+    let resolved = thread["isResolved"].as_bool()?;
+    let mut f = Finding {
+        thread: thread["id"].as_str()?.into(),
+        root: root_id.into(),
+        root_review: root_review.into(),
+        in_round: carried.is_some() || round.is_some_and(|r| r.id == root_review),
+        resolved,
+        resolved_by: thread["resolvedBy"]["login"].as_str().map(str::to_owned),
+        outdated: thread["isOutdated"].as_bool()?,
+        replies_complete: complete(comments, false, "fullDatabaseId"),
+        disposition: if resolved {
+            Disposition::AwaitingConfirmation
+        } else {
+            Disposition::Open
+        },
+        source: root_id.into(),
+        revision: None,
+        reported_by: None,
+    };
+    if let Some(status) = pasta_status(body).filter(|_| bot == Bot::Pasta) {
+        f.disposition = status;
+    }
+    if bot == Bot::Rabbit {
+        if let Some(revision) = rabbit_addressed(body) {
+            f.disposition = Disposition::Confirmed;
+            f.revision = Some(revision);
+        }
+    }
+    let mut seen_replies = HashSet::new();
+    for reply in replies {
+        let Some(reply_id) = id(reply) else {
+            f.replies_complete = false;
+            continue;
+        };
+        let writer = actor(&reply["author"]);
+        let Some(answer) = authored_body(reply) else {
+            f.replies_complete = false;
+            continue;
+        };
+        if writer == Some(bot.account()) {
+            let mut lines = answer.trim_start().lines();
+            let affirmative = lines
+                .next()
+                .and_then(|l| marker(l, "thepastaclaw-thread-answer v1"))
+                .filter(|m| {
+                    bot == Bot::Pasta
+                        && finding_id.is_some()
+                        && m.get("finding").copied() == finding_id
+                        && m.get("reply").is_some_and(|s| seen_replies.contains(s))
+                })
+                .filter(|_| {
+                    lines
+                        .next()
+                        .is_some_and(|l| l.starts_with("**Resolved** (re-reviewed at "))
+                })
+                .and_then(|m| m.get("sha").copied())
+                .filter(|s| oid(s));
+            if let Some(sha) = affirmative {
+                f.source = reply_id.into();
+                f.disposition = Disposition::Confirmed;
+                f.revision = Some(sha.to_ascii_lowercase());
+            } else if bot == Bot::Rabbit && rabbit_addressed(answer).is_some() {
+                f.source = reply_id.into();
+                f.disposition = Disposition::Confirmed;
+                f.revision = rabbit_addressed(answer);
+            } else if matches!(
+                f.disposition,
+                Disposition::Confirmed
+                    | Disposition::FixReported
+                    | Disposition::AwaitingConfirmation
+            ) {
+                f.source = reply_id.into();
+                f.disposition = Disposition::Unknown;
+                f.revision = None;
+            }
+        } else if writer == actor(author) && writer.is_some() {
+            seen_replies.insert(reply_id);
+            let line = answer.trim_start().lines().next().unwrap_or("");
+            if line.starts_with("Fixed in ") || line.starts_with("Handled in ") {
+                f.source = reply_id.into();
+                f.disposition = Disposition::FixReported;
+                f.revision = None;
+                f.reported_by = reply["author"]["login"].as_str().map(str::to_owned);
+            }
+        }
+    }
+    if let Some(status) = carried {
+        f.disposition = status;
+        f.revision = None;
+        f.source = root_id.into();
+    }
+    if !f.replies_complete || (!resolved && f.disposition == Disposition::Confirmed) {
+        f.disposition = Disposition::Unknown;
+        f.revision = None;
+    }
+    Some(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn platform() -> Value {
+        serde_json::from_str(include_str!("../tests/fixtures/review_6775.json")).unwrap()
+    }
+    fn pasta(n: &Value) -> Producer {
+        producer(n, Bot::Pasta, "dashpay/platform", 6775)
+    }
+
+    #[test]
+    fn resolved_by_the_author_and_confirmed_on_an_earlier_sha() {
+        let n = platform();
+        let p = pasta(&n);
+        let r = p.review.unwrap();
+        assert_eq!(r.ordinal, Some(2));
+        assert_eq!(r.id, "6253123337");
+        assert_eq!(r.attached.as_deref(), n["headRefOid"].as_str());
+        assert_ne!(r.reviewed, r.attached);
+        let f = &p.findings[0];
+        assert_eq!(f.resolved_by.as_deref(), Some("QuantumExplorer"));
+        assert_eq!(f.disposition, Disposition::Confirmed);
+        assert_eq!(f.source, "4850744328");
+        assert_eq!(f.revision, r.reviewed);
+        assert!(!f.in_round, "a historical answer is not a new finding");
+    }
+
+    #[test]
+    fn confirmation_requires_an_attributable_answer_and_complete_replies() {
+        let mut n = platform();
+        let c = &mut n["reviewThreads"]["nodes"][0]["comments"];
+        c["nodes"].as_array_mut().unwrap().pop();
+        c["totalCount"] = json!(2);
+        assert_eq!(pasta(&n).findings[0].disposition, Disposition::FixReported);
+        n["reviewThreads"]["nodes"][0]["comments"]["totalCount"] = json!(3);
+        assert_eq!(pasta(&n).findings[0].disposition, Disposition::Unknown);
+
+        let mut n = platform();
+        let reply = &mut n["reviewThreads"]["nodes"][0]["comments"]["nodes"][2];
+        reply["lastEditedAt"] = json!("2026-12-09T03:00:00Z");
+        reply["editor"] = Value::Null;
+        assert_ne!(pasta(&n).findings[0].disposition, Disposition::Confirmed);
+    }
+
+    #[test]
+    fn only_full_attributable_posts_contribute_to_round_ordinals() {
+        let mut n = platform();
+        let history = &mut n["pasta"];
+        let base = history["nodes"][1].clone();
+        for (i, body) in [
+            "",
+            "<!-- thepastaclaw-ci-update v1 -->",
+            "> <!-- thepastaclaw-review v1 -->",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut r = base.clone();
+            r["body"] = json!(body);
+            r["fullDatabaseId"] = json!((9000000000u64 + i as u64).to_string());
+            history["nodes"].as_array_mut().unwrap().push(r);
+        }
+        history["totalCount"] = json!(5);
+        assert_eq!(pasta(&n).review.unwrap().ordinal, Some(2));
+        n["pasta"]["pageInfo"]["hasPreviousPage"] = json!(true);
+        let p = pasta(&n);
+        assert!(p.latest_known);
+        assert_eq!(p.review.unwrap().ordinal, None);
+        n["pasta"]["nodes"][1]["author"]["databaseId"] = json!(1);
+        assert!(!pasta(&n).latest_known);
+    }
+
+    #[test]
+    fn actionable_outside_diff_feedback_survives_empty_inline_counts() {
+        let n: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/review_156.json")).unwrap();
+        let p = producer(&n, Bot::Rabbit, "dashpay/stale_prs_are_bad", 156);
+        let r = p.review.unwrap();
+        assert_eq!(r.id, "6246640562");
+        assert!(r.body_feedback);
+        assert!(!p.threads_complete);
+        assert!(p
+            .findings
+            .iter()
+            .all(|f| !f.in_round && f.disposition != Disposition::Confirmed));
+        assert!(rabbit_addressed("✅ Confirmed as addressed by @shumkov").is_none());
+        assert!(rabbit_addressed("> ✅ Addressed in commit 0123456").is_none());
+    }
+
+    #[test]
+    fn carried_finding_links_are_scoped_to_this_pr_and_review_prose() {
+        let body = "### Still open from earlier rounds (1)\n- Blocker ([thread](https://github.com/dashpay/platform/pull/6775#discussion_r123))\n<details>\n- ([thread](https://github.com/dashpay/platform/pull/6775#discussion_r456))\n</details>\n- Foreign ([thread](https://github.com/dashpay/other/pull/6775#discussion_r777))";
+        assert_eq!(
+            carried(body, "dashpay/platform", 6775),
+            HashMap::from([("123".into(), Disposition::Carried)])
+        );
+    }
+}

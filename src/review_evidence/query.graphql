@@ -1,0 +1,33 @@
+fragment Identity on Actor {
+  login __typename ... on User { databaseId } ... on Bot { databaseId }
+}
+fragment ReviewFields on PullRequestReview {
+  fullDatabaseId state submittedAt commit { oid } author { ...Identity }
+  editor { ...Identity } lastEditedAt body
+}
+fragment CommentFields on PullRequestReviewComment {
+  fullDatabaseId createdAt author { ...Identity } editor { ...Identity }
+  lastEditedAt body pullRequestReview { fullDatabaseId }
+}
+fragment ThreadFields on PullRequestReviewThread {
+  id isResolved isOutdated resolvedBy { login }
+  comments(first: 5) {
+    totalCount pageInfo { hasNextPage endCursor }
+    nodes { ...CommentFields }
+  }
+}
+query ReviewEvidence($ids: [ID!]!) {
+  rateLimit { cost remaining }
+  nodes(ids: $ids) { ... on PullRequest {
+    id headRefOid updatedAt number repository { nameWithOwner } author { ...Identity }
+    pasta: reviews(author: "thepastaclaw", last: 20) {
+      totalCount pageInfo { hasPreviousPage startCursor } nodes { ...ReviewFields }
+    }
+    rabbit: reviews(author: "coderabbitai[bot]", last: 20) {
+      totalCount pageInfo { hasPreviousPage startCursor } nodes { ...ReviewFields }
+    }
+    reviewThreads(first: 20) {
+      totalCount pageInfo { hasNextPage endCursor } nodes { ...ThreadFields }
+    }
+  } }
+}

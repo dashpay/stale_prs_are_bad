@@ -39,7 +39,7 @@ query PrHygieneList($owner: String!, $name: String!, $cursor: String, $prs: Int!
                  orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { endCursor hasNextPage }
       nodes {
-        id number title url isDraft mergeable createdAt updatedAt
+        id headRefOid number title url isDraft mergeable createdAt updatedAt
         baseRefName
         milestone { title }
         files(first: 50) { totalCount pageInfo { endCursor hasNextPage } nodes { path } }
@@ -223,8 +223,8 @@ query PrHygieneClosed($owner: String!, $name: String!, $cursor: String, $decisiv
 "#;
 
 pub struct Fetcher {
-    client: Client,
-    endpoint: String,
+    pub(crate) client: Client,
+    pub(crate) endpoint: String,
     /// What one second of a retry's backoff lasts: a second, except in tests.
     backoff_unit: Duration,
     /// Rate-limit points GitHub charged for the queries answered so far.
@@ -1055,6 +1055,8 @@ pub fn parse_pr_node(node: &Value, repo: &str) -> Result<ParsedPr> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let facts = PrFacts {
+        node_id: node["id"].as_str().map(str::to_owned),
+        head: node["headRefOid"].as_str().map(str::to_owned),
         author_id: node.get("author").and_then(actor_id),
         reviews: decisive_reviews(node, repo, number),
         // `null` is no milestone; a node without the field did not say.

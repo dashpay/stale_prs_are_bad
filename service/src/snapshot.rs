@@ -76,6 +76,12 @@ fn times(d: &Dashboard, now: DateTime<Utc>) -> Result<(), Invalid> {
                 return invalid(format!("prs[{}]: {field} is out of range", p.key));
             }
         }
+        if p.review_evidence
+            .as_ref()
+            .is_some_and(|o| o.observed_at < EARLIEST || o.observed_at > latest)
+        {
+            return invalid(format!("prs[{}]: evidence time out of range", p.key));
+        }
         if p.reviews.iter().any(|r| r.at < EARLIEST || r.at > latest) {
             return invalid(format!("prs[{}]: a review's time is out of range", p.key));
         }
@@ -205,6 +211,68 @@ pub fn validate(d: &Dashboard, now: DateTime<Utc>) -> Result<(), Invalid> {
     Ok(())
 }
 
+fn validate_review_observation(
+    at: &str,
+    obs: &pr_hygiene::review_evidence::Observation,
+) -> Result<(), Invalid> {
+    use pr_hygiene::review_evidence::{oid, positive_id, Disposition};
+    if !oid(&obs.head) {
+        return invalid(format!("{at}: invalid evidence head"));
+    }
+    let mut roots = HashSet::new();
+    let mut threads = HashSet::new();
+    for (pasta, p) in [(true, &obs.pasta), (false, &obs.rabbit)] {
+        if let Some(r) = &p.review {
+            if !positive_id(&r.id)
+                || r.submitted_at < EARLIEST
+                || r.submitted_at > obs.observed_at
+                || r.ordinal
+                    .is_some_and(|n| n == 0 || !pasta || !p.history_complete)
+                || (!pasta && (r.phase.is_some() || r.reviewed.is_some()))
+                || (r.reviewed.is_some() && r.phase.is_none())
+                || r.attached.iter().chain(&r.reviewed).any(|s| !oid(s))
+            {
+                return invalid(format!("{at}: invalid review metadata"));
+            }
+        }
+        bounded(at, p.findings.len(), MAX_LIST)?;
+        for f in &p.findings {
+            if ![&f.root, &f.source, &f.root_review]
+                .iter()
+                .all(|s| positive_id(s))
+                || f.thread.is_empty()
+                || f.thread.len() > 255
+                || !f
+                    .thread
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+                || !roots.insert(&f.root)
+                || !threads.insert(&f.thread)
+                || (f.in_round && p.review.is_none())
+                || (f.disposition == Disposition::Confirmed
+                    && (!f.replies_complete || f.revision.is_none()))
+            {
+                return invalid(format!("{at}: invalid finding identity or evidence"));
+            }
+            for actor in f.reported_by.iter().chain(&f.resolved_by) {
+                login(at, actor)?;
+            }
+            if let Some(rev) = &f.revision {
+                let parts: Vec<_> = rev.split(" to ").collect();
+                if parts.len() > 2
+                    || parts.iter().any(|s| {
+                        !(7..=40).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    || (pasta && !oid(rev))
+                {
+                    return invalid(format!("{at}: invalid finding revision"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn pr(p: &PrOut, known: &impl Fn(&str) -> bool) -> Result<(), Invalid> {
     let at = || format!("prs[{}]", p.key);
     if !known(&p.repo) || p.key != format!("{}#{}", p.repo, p.number) {
@@ -222,6 +290,9 @@ fn pr(p: &PrOut, known: &impl Fn(&str) -> bool) -> Result<(), Invalid> {
     }
     if let Some(Some(milestone)) = &p.milestone {
         text(&at(), "milestone", milestone, MAX_TITLE)?;
+    }
+    if let Some(obs) = &p.review_evidence {
+        validate_review_observation(&at(), obs)?;
     }
     if let Some(state) = &p.engine_state {
         engine_state(&at(), state)?;

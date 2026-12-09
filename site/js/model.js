@@ -261,6 +261,7 @@ export function prepare(raw) {
       tracked: p.tracked !== false,
       idle: p.idle === true,
       milestone,
+      reviewEvidence: isObj(p.review_evidence) ? p.review_evidence : null,
       milestoneRead: milestone !== null || p.milestone === null,
       url: prUrl(data, repo, number),
     };

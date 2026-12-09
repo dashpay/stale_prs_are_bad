@@ -75,6 +75,8 @@ pub enum Verdict {
 /// milestone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PrFacts {
+    pub node_id: Option<String>,
+    pub head: Option<String>,
     pub author_id: Option<u64>,
     pub reviews: Vec<DecisiveReview>,
     /// The milestone's title, `Some(None)` for none; `None` when GitHub's
@@ -269,6 +271,8 @@ pub struct Ask {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrOut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_evidence: Option<crate::review_evidence::Observation>,
     /// `owner/name#number`.
     pub key: String,
     pub repo: String,
@@ -497,6 +501,7 @@ fn tracked_pr(s: &ScoredPr, inp: &Inputs<'_>) -> PrOut {
     };
     let facts = facts(&raw.repo, raw.number, inp);
     PrOut {
+        review_evidence: None,
         key: format!("{}#{}", raw.repo, raw.number),
         repo: raw.repo.clone(),
         number: raw.number,
@@ -556,6 +561,7 @@ fn engine_only_pr(repo: &str, number: u64, state: &PolicyState, inp: &Inputs<'_>
     let author = (!state.author.is_empty()).then(|| state.author.clone());
     let facts = facts(repo, number, inp);
     PrOut {
+        review_evidence: None,
         key: format!("{repo}#{number}"),
         repo: repo.to_string(),
         number,

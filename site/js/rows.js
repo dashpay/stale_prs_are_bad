@@ -5,6 +5,7 @@
 
 import { h } from "./dom.js";
 import { LATENESS, has, formatDuration, formatHours, idleWords } from "./model.js";
+import { reviewDetails } from "./review-evidence.js";
 import { setFilters } from "./state.js";
 import { prLink, personLink, stageChip, timeCell, badges, asksList, areaName, sortRows } from "./ui.js";
 
@@ -93,7 +94,8 @@ function detail(data, pr) {
       asks ? kv("Waiting for", asks) : null,
       flags.length ? kv("Flags", flags.join(" · ")) : null,
       pr.areas.length ? kv("Areas", pr.areas.map((a, i) => [i ? ", " : "", areaName(a)])) : null,
-      pr.milestone ? kv("Milestone", pr.milestone) : null,
+      kv("Milestone", pr.milestone ?? (pr.milestoneRead ? "No milestone" : "Milestone unavailable")),
+      kv("Review evidence", reviewDetails(pr)),
       pr.updatedAgoMs !== null ? kv("Last update", `${formatDuration(pr.updatedAgoMs)} ago`) : null,
       pr.tracked ? null : kv("Note", "Known only from the review engine; the board's own filters left it out.")),
     pr.url ? h("p", { class: "row-open" }, prLink(pr, { withTitle: false }), " on GitHub ↗") : null);

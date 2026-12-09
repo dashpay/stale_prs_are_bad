@@ -1,0 +1,325 @@
+use super::{complete, nodes, observation};
+use crate::dashboard::{Dashboard, PrFacts};
+use crate::fetcher::Fetcher;
+use anyhow::{bail, ensure, Context, Result};
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use tokio::time::Instant;
+
+const QUERY: &str = include_str!("query.graphql");
+const REQUESTS: usize = 20;
+const RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+struct Budget<'a> {
+    fetcher: &'a Fetcher,
+    deadline: Instant,
+    requests: usize,
+    cost: u64,
+    remaining: Option<u64>,
+    bytes: usize,
+}
+
+impl Budget<'_> {
+    async fn read(&mut self, query: &str, vars: Value) -> Result<Value> {
+        ensure!(
+            self.requests < REQUESTS && self.remaining.is_none_or(|r| r >= 500),
+            "request or quota limit"
+        );
+        ensure!(Instant::now() < self.deadline, "deadline reached");
+        self.requests += 1;
+        let result = tokio::time::timeout_at(self.deadline, async {
+            // Optional queries use a single bounded attempt. Core pagination can afford its own retry policy.
+            let mut response = self
+                .fetcher
+                .client
+                .post(&self.fetcher.endpoint)
+                .json(&json!({"query":query,"variables":vars}))
+                .send()
+                .await?
+                .error_for_status()?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                ensure!(
+                    bytes.len() + chunk.len() <= RESPONSE_BYTES,
+                    "evidence response exceeds byte limit"
+                );
+                bytes.extend_from_slice(&chunk);
+            }
+            self.bytes += bytes.len();
+            let v: Value = serde_json::from_slice(&bytes)?;
+            self.remaining = v
+                .pointer("/data/rateLimit/remaining")
+                .and_then(Value::as_u64);
+            self.cost += v
+                .pointer("/data/rateLimit/cost")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            ensure!(self.remaining.is_some(), "no quota observation");
+            Ok(v)
+        })
+        .await
+        .context("evidence deadline")?;
+        if result.is_err() {
+            self.requests = REQUESTS;
+        }
+        result
+    }
+}
+
+fn affected(v: &Value, index: usize) -> bool {
+    v["errors"].as_array().is_some_and(|errors| {
+        errors.iter().any(|e| {
+            let path = &e["path"];
+            path[0] != "nodes" || path[1].as_u64().is_none_or(|i| i == index as u64)
+        })
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Page {
+    Reviews(&'static str),
+    Threads,
+    Replies(usize),
+}
+
+impl Page {
+    fn connection<'a>(&self, pr: &'a mut Value) -> &'a mut Value {
+        match self {
+            Self::Reviews(k) => &mut pr[*k],
+            Self::Threads => &mut pr["reviewThreads"],
+            Self::Replies(i) => &mut pr["reviewThreads"]["nodes"][*i]["comments"],
+        }
+    }
+    fn query(self) -> String {
+        // Include only fragments reachable from this operation, as required by GraphQL validation.
+        let (identity, rest) = QUERY.split_once("fragment ReviewFields").unwrap();
+        let (review, rest) = rest.split_once("fragment CommentFields").unwrap();
+        let (comment, rest) = rest.split_once("fragment ThreadFields").unwrap();
+        let thread = rest.split_once("query ReviewEvidence").unwrap().0;
+        let (fragments, object, header, connection) = match self {
+            Self::Reviews(key) => {
+                let author = if key == "pasta" { "thepastaclaw" } else { "coderabbitai[bot]" };
+                (format!("{identity}fragment ReviewFields{review}"), "PullRequest", "headRefOid updatedAt", format!("reviews(author:\"{author}\",last:20,before:$cursor) {{totalCount pageInfo {{hasPreviousPage startCursor}} nodes {{...ReviewFields}}}}"))
+            }
+            Self::Threads => (format!("{identity}fragment CommentFields{comment}fragment ThreadFields{thread}"), "PullRequest", "headRefOid updatedAt",
+                "reviewThreads(first:20,after:$cursor){totalCount pageInfo {hasNextPage endCursor} nodes {...ThreadFields}}".into()),
+            Self::Replies(_) => (format!("{identity}fragment CommentFields{comment}"), "PullRequestReviewThread", "pullRequest {headRefOid updatedAt}",
+                "comments(first:20,after:$cursor){totalCount pageInfo {hasNextPage endCursor} nodes {...CommentFields}}".into()),
+        };
+        format!("{fragments} query More($id:ID!,$cursor:String!) {{ rateLimit {{ cost remaining }} node(id:$id) {{ ... on {object} {{id {header} page:{connection} }} }} }}")
+    }
+}
+
+async fn extend(b: &mut Budget<'_>, pr: &mut Value, page: Page) -> Result<()> {
+    let backward = matches!(page, Page::Reviews(_));
+    let (more, cursor, key) = if backward {
+        ("hasPreviousPage", "startCursor", "fullDatabaseId")
+    } else {
+        (
+            "hasNextPage",
+            "endCursor",
+            if matches!(page, Page::Threads) {
+                "id"
+            } else {
+                "fullDatabaseId"
+            },
+        )
+    };
+    let target = match page {
+        Page::Replies(i) => &pr["reviewThreads"]["nodes"][i]["id"],
+        _ => &pr["id"],
+    }
+    .clone();
+    let mut seen = HashSet::new();
+    while page.connection(pr)["pageInfo"][more] == true {
+        let next = page.connection(pr)["pageInfo"][cursor]
+            .as_str()
+            .context("missing page cursor")?
+            .to_owned();
+        ensure!(seen.insert(next.clone()), "repeated page cursor");
+        let v = b
+            .read(&page.query(), json!({"id":target,"cursor":next}))
+            .await?;
+        ensure!(
+            v["errors"].as_array().is_none_or(Vec::is_empty),
+            "incomplete continuation"
+        );
+        let result = &v["data"]["node"];
+        let parent = if matches!(page, Page::Replies(_)) {
+            &result["pullRequest"]
+        } else {
+            result
+        };
+        ensure!(
+            result["id"] == target
+                && parent["headRefOid"] == pr["headRefOid"]
+                && parent["updatedAt"] == pr["updatedAt"],
+            "PR changed during read"
+        );
+        let extra = &result["page"];
+        let held = page.connection(pr);
+        ensure!(
+            extra["totalCount"] == held["totalCount"] && extra["pageInfo"][more].is_boolean(),
+            "connection changed"
+        );
+        let mut new = extra["nodes"].as_array().context("missing nodes")?.clone();
+        let old = held["nodes"]
+            .as_array_mut()
+            .context("missing initial nodes")?;
+        let mut ids: HashSet<&str> = old.iter().filter_map(|r| r[key].as_str()).collect();
+        ensure!(
+            !new.is_empty()
+                && new
+                    .iter()
+                    .all(|r| r[key].as_str().is_some_and(|k| ids.insert(k))),
+            "incomplete or overlapping page"
+        );
+        if backward {
+            new.append(old);
+            *old = new;
+        } else {
+            old.append(&mut new);
+        }
+        held["pageInfo"] = extra["pageInfo"].clone();
+    }
+    Ok(())
+}
+
+async fn deepen(b: &mut Budget<'_>, node: &mut Value) {
+    for p in [
+        Page::Reviews("pasta"),
+        Page::Reviews("rabbit"),
+        Page::Threads,
+    ] {
+        if extend(b, node, p).await.is_err() {
+            return;
+        }
+    }
+    for i in 0..nodes(&node["reviewThreads"]).len() {
+        if extend(b, node, Page::Replies(i)).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Best-effort enrichment after all core data has been read. The publisher can
+/// reserve a wall-clock deadline, including time spent before starting the binary.
+pub async fn enrich(
+    board: &mut Dashboard,
+    facts: &HashMap<String, HashMap<u64, PrFacts>>,
+    fetcher: &Fetcher,
+    until: Option<i64>,
+) {
+    let now = Utc::now().timestamp();
+    let available = until.map_or(60, |end| end.saturating_sub(now).clamp(0, 60)) as u64;
+    let deadline = Instant::now() + Duration::from_secs(available);
+    let mut remaining = None;
+    let mut repos: Vec<_> = facts.keys().collect();
+    repos.sort();
+    let slot = now.max(0) as usize / 3600;
+    let repo_count = repos.len();
+    if repo_count > 0 {
+        repos.rotate_left(slot % repo_count);
+    }
+    for repo in repos {
+        if Instant::now() >= deadline || remaining.is_some_and(|r| r < 500) {
+            break;
+        }
+        let mut targets: Vec<_> = board
+            .prs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| &p.repo == repo)
+            .filter_map(|(i, p)| {
+                let fact = facts.get(repo)?.get(&p.number)?;
+                Some((i, fact.node_id.as_deref()?, fact.head.as_deref()?))
+            })
+            .collect();
+        let count = targets.len();
+        if count == 0 {
+            continue;
+        }
+        targets.rotate_left(slot % count);
+        let mut b = Budget {
+            fetcher,
+            deadline,
+            requests: 0,
+            cost: 0,
+            bytes: 0,
+            remaining,
+        };
+        let mut observed = 0;
+        let mut partial = 0;
+        for batch in targets.chunks(4) {
+            let ids: Vec<_> = batch.iter().map(|t| t.1).collect();
+            let v = match b.read(QUERY, json!({"ids":ids})).await {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::info!(%repo, "optional review evidence stopped: {e}");
+                    break;
+                }
+            };
+            for (i, (row, id, head)) in batch.iter().enumerate() {
+                let mut node = v["data"]["nodes"][i].clone();
+                if affected(&v, i)
+                    || node["id"].as_str() != Some(*id)
+                    || node["headRefOid"].as_str() != Some(*head)
+                {
+                    continue;
+                }
+                deepen(&mut b, &mut node).await;
+                let pr = &mut board.prs[*row];
+                if let Some(obs) = observation(&node, repo, pr.number, head) {
+                    observed += 1;
+                    partial += usize::from(
+                        !obs.pasta.history_complete
+                            || !obs.rabbit.history_complete
+                            || !obs.pasta.threads_complete
+                            || !obs.rabbit.threads_complete
+                            || nodes(&node["reviewThreads"])
+                                .iter()
+                                .any(|t| !complete(&t["comments"], false, "fullDatabaseId")),
+                    );
+                    pr.review_evidence = Some(obs);
+                }
+            }
+        }
+        tracing::info!(%repo, eligible=count, observed, partial, requests=b.requests, points=b.cost, bytes=b.bytes, "review evidence");
+        remaining = b.remaining;
+    }
+}
+
+/// Bound the very bytes shared by the static site and the ingest request.
+/// Existing core-only exports (including intentional historical backfills) retain their size.
+pub fn fit_snapshot(board: &mut Dashboard, limit: usize) -> Result<String> {
+    let mut size = serde_json::to_vec(&board)?.len();
+    for pr in board.prs.iter_mut().rev() {
+        if size <= limit {
+            break;
+        }
+        if let Some(obs) = &mut pr.review_evidence {
+            for p in [&mut obs.rabbit, &mut obs.pasta] {
+                while size > limit {
+                    let Some(finding) = p.findings.pop() else {
+                        break;
+                    };
+                    let previously_complete = std::mem::replace(&mut p.threads_complete, false);
+                    size -=
+                        serde_json::to_vec(&finding)?.len() + usize::from(!p.findings.is_empty());
+                    size += usize::from(previously_complete);
+                }
+            }
+            if size > limit {
+                size -= serde_json::to_vec(obs)?.len() + ",\"review_evidence\":".len();
+                pr.review_evidence = None;
+            }
+        }
+    }
+    let data = serde_json::to_string(board)?;
+    if data.len() != size {
+        bail!("inconsistent dashboard size calculation");
+    }
+    Ok(data)
+}

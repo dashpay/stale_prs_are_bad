@@ -32,6 +32,9 @@ concurrency:
 jobs:
   analyze:
     name: Generate report
+    env:
+      PR_HYGIENE_REVIEW_EVIDENCE: ${{ vars.PR_HYGIENE_REVIEW_EVIDENCE || 'false' }}
+      PR_HYGIENE_BODY_LIMIT: ${{ vars.PR_HYGIENE_BODY_LIMIT || '1048576' }}
     # An hourly run only feeds the service: until its URL is set there
     # is nothing to do but spend the read App's rate limit.
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 */6 * * *' || vars.PR_HYGIENE_SERVICE_URL != '' }}
@@ -45,6 +48,9 @@ jobs:
       snapshot: ${{ steps.handoff.outcome }}
       sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
+      - name: Reserve time for dashboard publication
+        run: echo "PR_HYGIENE_EVIDENCE_UNTIL=$(( $(date +%s) + 16 * 60 ))" >> "$GITHUB_ENV"
+
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
