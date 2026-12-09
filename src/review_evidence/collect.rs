@@ -1,4 +1,4 @@
-use super::{complete, nodes, observation};
+use super::{actor, nodes, observation, Bot, Observation};
 use crate::dashboard::{Dashboard, PrFacts};
 use crate::fetcher::Fetcher;
 use anyhow::{bail, ensure, Context, Result};
@@ -197,6 +197,15 @@ async fn extend(b: &mut Budget<'_>, pr: &mut Value, page: Page) -> Result<()> {
     Ok(())
 }
 
+fn partial_observation(obs: &Observation) -> bool {
+    [&obs.pasta, &obs.rabbit].iter().any(|p| {
+        !p.history_complete
+            || !p.latest_known
+            || !p.threads_complete
+            || p.findings.iter().any(|f| !f.replies_complete)
+    })
+}
+
 async fn deepen(b: &mut Budget<'_>, node: &mut Value) {
     for p in [
         Page::Reviews("pasta"),
@@ -208,6 +217,12 @@ async fn deepen(b: &mut Budget<'_>, node: &mut Value) {
         }
     }
     for i in 0..nodes(&node["reviewThreads"]).len() {
+        let root = &node["reviewThreads"]["nodes"][i]["comments"]["nodes"][0];
+        if !actor(&root["author"])
+            .is_some_and(|a| a == Bot::Pasta.account() || a == Bot::Rabbit.account())
+        {
+            continue;
+        }
         if extend(b, node, Page::Replies(i)).await.is_err() {
             break;
         }
@@ -288,15 +303,7 @@ pub async fn enrich(
                 let pr = &mut board.prs[*row];
                 if let Some(obs) = observation(&node, repo, pr.number, head) {
                     observed += 1;
-                    partial += usize::from(
-                        !obs.pasta.history_complete
-                            || !obs.rabbit.history_complete
-                            || !obs.pasta.threads_complete
-                            || !obs.rabbit.threads_complete
-                            || nodes(&node["reviewThreads"])
-                                .iter()
-                                .any(|t| !complete(&t["comments"], false, "fullDatabaseId")),
-                    );
+                    partial += usize::from(partial_observation(&obs));
                     pr.review_evidence = Some(obs);
                 }
             }
@@ -343,6 +350,7 @@ pub fn fit_snapshot(board: &mut Dashboard, limit: usize) -> Result<String> {
 mod tests {
     use super::*;
     use crate::fetcher::tests::serve_http;
+    use crate::review_evidence::complete;
 
     fn board() -> Dashboard {
         let (_, data) = include_str!("../../tests/snapshots/end_to_end__dashboard.snap")
@@ -454,6 +462,77 @@ mod tests {
                 assert_eq!(nodes(&pr["pasta"]).len(), 2);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn irrelevant_reply_pages_leave_the_budget_for_attributable_reviewers() {
+        let mut pr: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json")).unwrap();
+        let supported = pr["reviewThreads"]["nodes"][0].clone();
+        let mut human = supported.clone();
+        human["id"] = json!("human");
+        human["comments"]["nodes"][0]["author"] = pr["author"].clone();
+        let mut unknown = human.clone();
+        unknown["id"] = json!("unknown");
+        unknown["comments"]["nodes"][0]["author"] = Value::Null;
+        pr["reviewThreads"]["nodes"] = json!([human, unknown, supported]);
+        pr["reviewThreads"]["totalCount"] = json!(3);
+        for thread in pr["reviewThreads"]["nodes"].as_array_mut().unwrap() {
+            thread["comments"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(1);
+            thread["comments"]["pageInfo"] = json!({"hasNextPage":true,"endCursor":"next"});
+        }
+        let original: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json")).unwrap();
+        let mut replies = original["reviewThreads"]["nodes"][0]["comments"].clone();
+        replies["nodes"].as_array_mut().unwrap().remove(0);
+        let supported_id = pr["reviewThreads"]["nodes"][2]["id"].clone();
+        let response = json!({"data":{"rateLimit":{"cost":1,"remaining":900},"node":{
+            "id":supported_id,"pullRequest":{"headRefOid":pr["headRefOid"],"updatedAt":pr["updatedAt"]},"page":replies}}});
+        let (endpoint, requests) = serve_http(move |_| (200, response.to_string()));
+        let client = reqwest::Client::new();
+        let mut b = Budget {
+            client: &client,
+            endpoint: &endpoint,
+            stopped: false,
+            deadline: Instant::now() + Duration::from_secs(3),
+            requests: REQUESTS - 1,
+            remaining: Some(901),
+            cost: 0,
+            bytes: 0,
+        };
+        deepen(&mut b, &mut pr).await;
+        let requested = requests.lock().unwrap();
+        assert_eq!(requested.len(), 1);
+        assert_eq!(requested[0]["variables"]["id"], supported_id);
+        let obs = observation(
+            &pr,
+            "dashpay/platform",
+            6775,
+            pr["headRefOid"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(!obs.pasta.threads_complete && !obs.rabbit.threads_complete);
+        assert!(obs.pasta.findings[0].replies_complete);
+        pr["reviewThreads"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .remove(1);
+        pr["reviewThreads"]["totalCount"] = json!(2);
+        let obs = observation(
+            &pr,
+            "dashpay/platform",
+            6775,
+            pr["headRefOid"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(obs.pasta.threads_complete && obs.rabbit.threads_complete);
+        assert!(
+            !partial_observation(&obs),
+            "irrelevant replies must not inflate the rollout partial counter"
+        );
     }
 
     #[test]

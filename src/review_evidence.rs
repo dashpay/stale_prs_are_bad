@@ -286,8 +286,24 @@ fn body_feedback(bot: Bot, body: &str) -> bool {
 fn carried(body: &str, repo: &str, number: u64) -> HashMap<String, Disposition> {
     let prefix = format!("https://github.com/{repo}/pull/{number}#discussion_r");
     let mut out = HashMap::new();
+    let visible = prose(body).join("\n");
+    // Only rendered Markdown links can establish membership. Code spans may
+    // contain the same spelling as a real link, including across line breaks.
+    let mut links = pulldown_cmark::Parser::new(&visible)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) = event
+            else {
+                return None;
+            };
+            let root = dest_url.strip_prefix(&prefix)?;
+            positive_id(root).then(|| (range.start, root.to_owned()))
+        })
+        .peekable();
     let mut section = None;
-    for s in prose(body) {
+    let mut end = 0;
+    for s in visible.lines() {
+        end += s.len() + 1;
         if s.starts_with('#') {
             section = if s.starts_with("### Still open from earlier rounds") {
                 Some(Disposition::Carried)
@@ -308,15 +324,9 @@ fn carried(body: &str, repo: &str, number: u64) -> HashMap<String, Disposition> 
         } else {
             None
         };
-        if let Some(state) = state {
-            for (_, tail) in s
-                .match_indices(&prefix)
-                .map(|(i, matched)| (i, &s[i + matched.len()..]))
-            {
-                let anchor = tail.split(')').next().unwrap_or("");
-                if positive_id(anchor) {
-                    out.insert(anchor.into(), state);
-                }
+        while let Some((_, root)) = links.next_if(|(offset, _)| *offset < end) {
+            if let Some(state) = state {
+                out.insert(root, state);
             }
         }
     }
@@ -502,7 +512,7 @@ fn rabbit_addressed(body: &str) -> Option<String> {
         .strip_prefix("✅ Addressed in commits ")
         .or_else(|| last.strip_prefix("✅ Addressed in commit "))?;
     let parts: Vec<_> = range.split(" to ").collect();
-    (parts.len() <= 2 && parts.iter().all(|s| short_oid(s))).then(|| range.to_ascii_lowercase())
+    (parts.len() <= 2 && parts.iter().all(|s| short_oid(s))).then(|| range.to_owned())
 }
 
 fn rabbit_opened_finding(threads: &Value, review: &str, complete: bool) -> Option<bool> {
@@ -610,12 +620,6 @@ fn finding(
     if let Some(status) = root_status {
         f.disposition = status;
     }
-    if bot == Bot::Rabbit {
-        if let Some(revision) = rabbit_addressed(body) {
-            f.disposition = Disposition::Confirmed;
-            f.revision = Some(revision);
-        }
-    }
     let mut fix_revisions = HashMap::new();
     let root_at = event_time(root)?;
     let mut latest_event = root_at;
@@ -709,6 +713,18 @@ fn finding(
                 f.replies_complete = false;
             }
             reply_signal_at = Some(at);
+        }
+    }
+    if bot == Bot::Rabbit {
+        if let Some(revision) = rabbit_addressed(body) {
+            if reply_signal_at.is_none_or(|at| root_at > at) {
+                f.disposition = Disposition::Confirmed;
+                f.revision = Some(revision);
+                f.source = root_id.into();
+            } else if reply_signal_at == Some(root_at) {
+                f.disposition = Disposition::Unknown;
+                f.revision = None;
+            }
         }
     }
     if let Some(status) = root_status.filter(|_| reply_signal_at.is_some_and(|at| root_at >= at)) {
@@ -943,6 +959,54 @@ mod tests {
             .replace("<li>", "<!-- <li>")
             .replace("</li>", "</li> -->");
         assert!(!body_feedback(Bot::Rabbit, &body));
+    }
+
+    #[test]
+    fn only_rendered_links_can_carry_an_earlier_finding() {
+        let link = |id| {
+            format!("[thread](https://github.com/dashpay/platform/pull/6775#discussion_r{id})")
+        };
+        let body = format!("### Disputed (1)\n- Example `{}` and real {}\n- Double ``use `{}` here``\n- Multiline `sample\n  {} end`\n- `src/lib.rs` {}", link(1), link(2), link(3), link(4), link(5));
+        assert_eq!(
+            carried(&body, "dashpay/platform", 6775),
+            HashMap::from([
+                ("2".into(), Disposition::Disputed),
+                ("5".into(), Disposition::Disputed)
+            ])
+        );
+    }
+
+    #[test]
+    fn rabbit_root_confirmation_and_author_report_follow_the_evidence_timestamps() {
+        let n: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/review_156.json")).unwrap();
+        let mut thread = nodes(&n["reviewThreads"])
+            .iter()
+            .find(|t| id(&t["comments"]["nodes"][0]) == Some("4842020654"))
+            .unwrap()
+            .clone();
+        let root = &mut thread["comments"]["nodes"][0];
+        root["body"] = json!(root["body"].as_str().unwrap().replace(
+            "✅ Confirmed as addressed by @shumkov",
+            "✅ Addressed in commit 1351765C"
+        ));
+        let classify = |thread: &Value| {
+            finding(Bot::Rabbit, thread, &n["author"], None, &HashMap::new()).unwrap()
+        };
+        let f = classify(&thread);
+        assert_eq!(f.disposition, Disposition::Confirmed);
+        assert_eq!(f.source, "4842020654");
+        assert_eq!(
+            f.reported_reply.as_deref(),
+            id(&thread["comments"]["nodes"][1])
+        );
+        assert_eq!(f.revision.as_deref(), Some("1351765C"));
+
+        thread["comments"]["nodes"][0]["lastEditedAt"] = json!("2026-12-08T14:41:00Z");
+        assert_eq!(classify(&thread).disposition, Disposition::FixReported);
+        thread["comments"]["nodes"][0]["lastEditedAt"] =
+            thread["comments"]["nodes"][1]["createdAt"].clone();
+        assert_eq!(classify(&thread).disposition, Disposition::Unknown);
     }
 
     #[test]
