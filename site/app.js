@@ -3,8 +3,8 @@
 
 import { h, openPr } from "./js/dom.js";
 import { prepare, STALE_HOURS, findPerson, formatDuration, shortRepo, LOGIN_RE } from "./js/model.js";
-import { parseHash, buildHash, setFilters } from "./js/state.js";
-import { filterBar } from "./js/filters.js";
+import { parseHash, buildHash, setFilters, scopedJump } from "./js/state.js";
+import { filterBar, rememberControl } from "./js/filters.js";
 import { teamView } from "./js/team.js";
 import { peopleView, personView, meView } from "./js/people.js";
 import { meRoute, navigated, knownMe } from "./js/account.js";
@@ -94,13 +94,7 @@ async function load() {
 }
 
 const keyApi = {
-  go: (hash) => {
-    const [path, query] = hash.slice(1).split("?");
-    if (!query && (path === "/" || path === "/me" || path.startsWith("/people"))) {
-      const { filters: f } = parseHash(location.hash, data);
-      location.hash = buildHash(path, { milestone: f.milestone });
-    } else location.hash = hash;
-  },
+  go: (hash) => { location.hash = scopedJump(hash, parseHash(location.hash, data).filters.milestone); },
   rows: () => [...root.querySelectorAll("main [data-row]")].filter((el) => el.offsetParent !== null),
   openOnGitHub: (row) => {
     const pr = data.prByKey.get(row.dataset.key);
@@ -266,7 +260,7 @@ function draw() {
   // Keep focus, and the caret, where they were when a control re-renders the page.
   const active = document.activeElement;
   const hadFocus = active && active !== document.body && root.contains(active);
-  const focusId = active && active.id ? active.id : null;
+  const previousControl = rememberControl(active);
   // A PR can be listed twice (Open PRs, Close or revive): remember which list.
   const activeRow = active?.closest?.("[data-row]") || null;
   const rowKey = activeRow ? activeRow.dataset.key : null;
@@ -315,8 +309,7 @@ function draw() {
     const facet = document.getElementById(id);
     if (facet) facet.open = true;
   }
-  let el = focusId ? document.getElementById(focusId) : null;
-  if (!el && focusId?.endsWith("-clear")) el = document.getElementById(focusId.replace(/-clear$/, "-toggle"));
+  let el = previousControl();
   const heading = root.querySelector("#prs-h");
   const count = root.querySelector("#filters")?.dataset.resultCount;
   document.getElementById("results-status").textContent = heading?.textContent || (count !== undefined ? `${count} matching PRs` : "");

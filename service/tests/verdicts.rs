@@ -805,3 +805,23 @@ async fn a_pr_moved_into_a_running_build_is_not_timed() {
     assert_eq!(p["since_basis"], "opened");
     assert_eq!(p["lateness"], Value::Null);
 }
+
+#[test]
+fn snapshots_cannot_claim_a_reopened_finding_is_still_confirmed() {
+    let now = Utc::now();
+    let mut board = serde_json::to_value(snapshot(0)).unwrap();
+    let mut obs: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/review_observation_6775.json"
+    ))
+    .unwrap();
+    obs["observed_at"] = json!(now);
+    obs["pasta"]["review"]["submitted_at"] = json!(now);
+    let pr = &mut board["prs"][0];
+    pr["review_evidence"] = obs;
+    let parse = |board: &Value| {
+        pr_hygiene_service::snapshot::parse(&serde_json::to_vec(board).unwrap(), now)
+    };
+    parse(&board).unwrap();
+    board["prs"][0]["review_evidence"]["pasta"]["findings"][0]["resolved"] = json!(false);
+    assert!(parse(&board).is_err());
+}

@@ -83,6 +83,16 @@ export function buildHash(path, filters, { keepSort = true } = {}) {
   return `#${path}${s ? `?${s}` : ""}`;
 }
 
+/** Carry the active milestone scope across view jumps, alongside the destination's filters. */
+export function scopedJump(hash, milestones) {
+  const [path, query] = hash.split("?");
+  if (!milestones?.length || !(path === "#/" || path === "#/me" || path === "#/people" || path.startsWith("#/people/"))) return hash;
+  const params = new URLSearchParams(query);
+  if (["milestone", "msTitle", "msNone", "msUnknown"].some((key) => params.has(key))) return hash;
+  appendMilestones(params, milestones);
+  return `${path}?${params}`;
+}
+
 /** Replace some filters and navigate; history keeps one entry per change. */
 export function setFilters(path, filters, change, opts) {
   const next = { ...filters, ...change };

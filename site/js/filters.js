@@ -57,6 +57,14 @@ export function facetCounts(prs, keys) {
   return counts;
 }
 
+/** Locate the equivalent control after a redraw, including a facet whose selected option disappeared. */
+export function rememberControl(active) {
+  const doc = active?.ownerDocument;
+  const id = active?.id;
+  const facet = active?.closest("details.facet")?.id;
+  return () => (id && doc.getElementById(id)) || (facet && doc.getElementById(`${facet}-toggle`)) || null;
+}
+
 function checklist(id, name, selected, groups, change) {
   const clear = () => change(null);
   const details = h("details", { class: "field facet", id },

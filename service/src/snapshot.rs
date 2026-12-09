@@ -257,7 +257,7 @@ fn validate_review_observation(
                 || f.reported_reply.as_ref().is_some_and(|id| !positive_id(id))
                 || f.reported_by.is_some() != f.reported_reply.is_some()
                 || (f.disposition == Disposition::Confirmed
-                    && (!f.replies_complete || f.revision.is_none()))
+                    && (!f.resolved || !f.replies_complete || f.revision.is_none()))
             {
                 return invalid(format!("{at}: invalid finding identity or evidence"));
             }

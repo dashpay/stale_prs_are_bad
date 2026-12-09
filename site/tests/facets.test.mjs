@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { prepare, personHref, milestoneKey } from "../js/model.js";
-import { buildHash, parseHash } from "../js/state.js";
-import { facetCounts, filterPrs } from "../js/filters.js";
+import { buildHash, parseHash, scopedJump } from "../js/state.js";
+import { facetCounts, filterPrs, rememberControl } from "../js/filters.js";
 import { summarize } from "../js/people.js";
 
 const raw = JSON.parse(readFileSync(new URL("../fixtures/dashboard.sample.json", import.meta.url)));
@@ -62,4 +62,30 @@ test("milestone unavailable is distinct from unassigned and leaves review slots 
   }
   assert.equal(milestoneKey({ milestoneRead: false, milestone: null }), "unknown");
   assert.equal(milestoneKey({ milestoneRead: true, milestone: null }), "none");
+});
+
+test("palette repository and late jumps keep legacy and multiselect milestone scopes", () => {
+  for (const source of ["#/?milestone=none", "#/?msTitle=gone&msTitle=v5.0.0"]) {
+    const { milestone } = parse(source);
+    for (const target of [{ repo: "example/alpha" }, { late: true }]) {
+      const destination = parse(scopedJump(buildHash("/", target), milestone));
+      assert.deepEqual(destination.milestone, milestone);
+      for (const [key, value] of Object.entries(target)) assert.equal(destination[key], value);
+    }
+    assert.equal(scopedJump("#/privacy", milestone), "#/privacy");
+    assert.equal(scopedJump("#/me?msNone=1", milestone), "#/me?msNone=1");
+  }
+});
+
+test("a selected option that disappears on redraw returns focus to its own facet disclosure", () => {
+  const controls = new Map();
+  const facet = { id: "f-milestone" };
+  const active = { id: "f-milestone-title%3Agone", closest: () => facet, ownerDocument: { getElementById: (id) => controls.get(id) } };
+  const toggle = { id: "f-milestone-toggle" };
+  controls.set(active.id, active);
+  controls.set(toggle.id, toggle);
+  const afterRedraw = rememberControl(active);
+  assert.equal(afterRedraw(), active);
+  controls.delete(active.id);
+  assert.equal(afterRedraw(), toggle);
 });
