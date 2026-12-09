@@ -299,11 +299,25 @@ pub fn person(view: &View, person: &PersonOut) -> String {
 
     if !person.wip.is_empty() {
         let _ = writeln!(out);
-        let _ = writeln!(out, "Open PRs against review slots:");
+        let _ = writeln!(out, "Open non-draft PRs (WIP):");
         for (repo, wip) in &person.wip {
+            let _ = writeln!(out, "- {repo}: {wip}");
+        }
+    }
+    if !person.review_slots.is_empty() {
+        let _ = writeln!(out, "Review slots per repository:");
+        for (repo, slots) in &person.review_slots {
             let limit = view.repo(repo).map_or(5, |r| r.slot_limit);
-            let over = if *wip > limit { ", over the limit" } else { "" };
-            let _ = writeln!(out, "- {repo}: {wip} of {limit}{over}");
+            let qualifier = if slots.complete {
+                ""
+            } else {
+                " observed; partial evidence"
+            };
+            let _ = writeln!(
+                out,
+                "- {repo}: {} of {limit} occupied; {} queued{qualifier}",
+                slots.occupied, slots.queued
+            );
         }
     }
     out

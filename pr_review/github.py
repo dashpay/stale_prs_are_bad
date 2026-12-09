@@ -1145,6 +1145,8 @@ class GitHub:
                 users.update(group.get("reviewers", []))
             users.update(review["user"] for review in reviews)
             users.update(thread["author"] for thread in result["threads"])
+            users.update(voice["user"] for thread in result["threads"]
+                         for voice in thread.get("voices") or [])
             # Whoever tells this controller to stop waiting for the bots has to
             # be someone it can vouch for, so their access is read like a
             # reviewer's. Anyone else's comment is nobody's business here.
@@ -1409,18 +1411,19 @@ class GitHub:
             return None
         return self.request("POST", f"{self.root}/pulls/{number}/requested_reviewers", {"reviewers": list(users)})
 
-    def review_requesters(self, number):
+    def review_requesters(self, number, requested=None):
         """Who made each review request: requested login, lowercased, to the requester's login.
 
         The newest request for a person is the one standing. A requester GitHub
-        no longer resolves, a deleted account, reads as None, and so does a
-        request older than the hundred newest: neither is this controller's.
+        no longer resolves reads as None. Missing outstanding people trigger
+        bounded older-page reads; absent evidence never establishes ownership.
         """
         owner, repo = self.repo.split("/")
-        query = """query($owner:String!, $repo:String!, $number:Int!) {
+        query = """query($owner:String!, $repo:String!, $number:Int!, $before:String) {
           repository(owner:$owner, name:$repo) {
             pullRequest(number:$number) {
-              timelineItems(last:100, itemTypes:[REVIEW_REQUESTED_EVENT]) {
+              timelineItems(last:100, before:$before, itemTypes:[REVIEW_REQUESTED_EVENT]) {
+                pageInfo { hasPreviousPage startCursor }
                 nodes { ... on ReviewRequestedEvent {
                   actor { login __typename }
                   requestedReviewer { ... on User { login } }
@@ -1429,23 +1432,42 @@ class GitHub:
             }
           }
         }"""
-        response = self.request("POST", "graphql", {"query": query, "variables": {
-            "owner": owner, "repo": repo, "number": number}})
-        try:
-            # An event GitHub could not resolve may be somebody's newest
-            # request; reading on without it would credit an older one.
-            if response.get("errors"):
-                raise GitHubError("Incomplete review request timeline")
-            nodes = response["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
-            requesters = {}
-            for node in nodes:
-                login = (node.get("requestedReviewer") or {}).get("login")
-                if isinstance(login, str):
-                    actor = node.get("actor")
-                    requesters[login.lower()] = _graphql_login(actor) if isinstance(actor, dict) else None
-            return requesters
-        except (KeyError, TypeError, AttributeError) as error:
-            raise GitHubError("Incomplete review request timeline") from error
+        wanted = {login.lower() for login in requested or []}
+        requesters, cursors = {}, set()
+        before = None
+        for _ in range(5):
+            response = self.request("POST", "graphql", {"query": query, "variables": {
+                "owner": owner, "repo": repo, "number": number, "before": before}})
+            try:
+                # An unreadable event may be the newest request for somebody;
+                # never credit older ownership after a partial response.
+                if response.get("errors"):
+                    raise GitHubError("Incomplete review request timeline")
+                connection = response["data"]["repository"]["pullRequest"]["timelineItems"]
+                nodes = connection["nodes"]
+                if not isinstance(nodes, list):
+                    raise GitHubError("Incomplete review request timeline")
+                for node in reversed(nodes):
+                    login = (node.get("requestedReviewer") or {}).get("login")
+                    if isinstance(login, str) and login.lower() not in requesters:
+                        actor = node.get("actor")
+                        requesters[login.lower()] = _graphql_login(actor) if isinstance(actor, dict) else None
+                if not wanted - requesters.keys():
+                    return requesters
+                page = connection['pageInfo']
+                if type(page['hasPreviousPage']) is not bool:
+                    raise GitHubError("Incomplete review request timeline")
+                if not page['hasPreviousPage']:
+                    return requesters
+                before = page['startCursor']
+                if not isinstance(before, str) or not before or before in cursors:
+                    raise GitHubError("Incomplete review request timeline cursor")
+                cursors.add(before)
+            except (KeyError, TypeError, AttributeError) as error:
+                raise GitHubError("Incomplete review request timeline") from error
+        print(f"PR #{number}: review-request history limit reached; unresolved ownership for "
+              + ', '.join(sorted(wanted - requesters.keys())), file=sys.stderr)
+        return requesters
 
     def withdraw_reviewers(self, number, users):
         if not users:

@@ -5,7 +5,10 @@ import os
 import sys
 from pathlib import Path
 
-from .github import MANKI_APP
+from .github import MANKI_APP, GitHub, GitHubError, current_checklist
+from .main import periodic_batch, load_histories, BUILD_SCAN_SIZE, BUILD_SCAN_SECONDS
+from .policy import STATE_LABELS, governs, trunk, validate_policy
+from .registry import POLICIES, entry_for, load_registry, policy_path
 from .main import run
 
 
@@ -65,21 +68,91 @@ def selections(kind, event):
     return [['--pr', str(number)] for number in dict.fromkeys(numbers)]
 
 
+def discover(api, policy, kind, event, selected=None):
+    """Freeze a bounded set of numbers; author identity always comes from GitHub."""
+    selected = selections(kind, event) if selected is None else selected
+    if not selected:
+        return []
+    targets = []
+    listing = None
+    for selection in selected:
+        if selection[:1] == ["--pr"]:
+            targets.append(api.pull(int(selection[1])))
+            continue
+        if listing is None:
+            validate_policy(policy)
+            opened = api.open_prs()
+            listing = [p for p in opened if governs(policy, trunk(p))
+                       or set(p.get('labels') or []) & set(STATE_LABELS) or current_checklist(p.get('body'))]
+            if selection != ['--waiting-on-build']:
+                indexed = {p['number'] for p in listing}
+                unmarked = [p for p in opened if p['number'] not in indexed]
+                probes = periodic_batch(unmarked, int(selection[1])) if selection[:1] == ['--batch-size'] else unmarked
+                try:
+                    histories = api.histories([p['number'] for p in probes]) if probes else {}
+                except GitHubError:
+                    histories = {}
+                for pr in probes:
+                    try:
+                        known = load_histories(api, [pr], histories=histories)[0]
+                    except GitHubError:
+                        print(f"PR #{pr['number']}: cleanup discovery history unavailable; retry on a later sweep", file=sys.stderr)
+                        continue
+                    if known.get('controller_state'):
+                        targets.append(known)
+        if selection[:1] == ["--batch-size"]:
+            targets.extend(periodic_batch(listing, int(selection[1])))
+        elif selection == ["--waiting-on-build"]:
+            histories = load_histories(api, [p for p in listing if governs(policy, trunk(p))])
+            waiting = [p for p in histories if ((p.get("controller_state") or {}).get("state")
+                       or api.latest_state_from_status(p["head"])) == "waiting-build"]
+            targets.extend(periodic_batch(waiting, BUILD_SCAN_SIZE, cadence=BUILD_SCAN_SECONDS))
+        else:
+            targets.extend(listing)
+    grouped = {}
+    for pr in targets:
+        author = pr["author"].casefold()
+        if not author or not all(c.isascii() and (c.isalnum() or c in "-[]") for c in author):
+            raise ValueError("Invalid GitHub author")
+        grouped.setdefault(author, set()).add(pr["number"])
+    if len(grouped) > 256:
+        raise ValueError("Author matrix exceeds Actions limit; use bounded batches")
+    failure_scope = ('event' if any(s[:1] == ['--pr'] for s in selected) else
+                     'all' if selected == [[]] else 'bounded')
+    return [dict(author=author, numbers=sorted(numbers), failure_scope=failure_scope)
+            for author, numbers in sorted(grouped.items())]
+
+
 def main():
-    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-    options = ['sync', '--repo', os.environ['GITHUB_REPOSITORY']]
-    if os.environ.get('PR_REVIEW_REPOSITORY_ROOT'):
-        options += ['--repository-root', os.environ['PR_REVIEW_REPOSITORY_ROOT']]
-    if os.environ.get('PR_REVIEW_POLICIES_ROOT'):
-        options += ['--policies-root', os.environ['PR_REVIEW_POLICIES_ROOT']]
-    if os.environ.get('PR_REVIEW_AUTOMATION_ENABLED') == 'true':
-        options.append('--apply')
-    for selection in selections(os.environ['GITHUB_EVENT_NAME'], event):
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    repository = os.environ["GITHUB_REPOSITORY"]
+    if os.environ.get("PR_REVIEW_DISCOVER") == "true":
+        selected = selections(os.environ['GITHUB_EVENT_NAME'], event)
+        policy = None
+        if any(selection[:1] != ['--pr'] for selection in selected):
+            root = Path(os.environ.get("PR_REVIEW_POLICIES_ROOT", POLICIES))
+            policy = json.loads(policy_path(root, entry_for(load_registry(root), repository)).read_text())
+        matrix = discover(GitHub(repository), policy, os.environ["GITHUB_EVENT_NAME"], event, selected)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write("authors=" + json.dumps(matrix, separators=(",", ":")) + "\n")
+        return 0
+    options = ["sync", "--repo", repository]
+    if os.environ.get("PR_REVIEW_REPOSITORY_ROOT"):
+        options += ["--repository-root", os.environ["PR_REVIEW_REPOSITORY_ROOT"]]
+    if os.environ.get("PR_REVIEW_POLICIES_ROOT"):
+        options += ["--policies-root", os.environ["PR_REVIEW_POLICIES_ROOT"]]
+    if os.environ.get("PR_REVIEW_AUTOMATION_ENABLED") == "true":
+        options.append("--apply")
+    author = os.environ.get("PR_REVIEW_SERIALIZED_AUTHOR")
+    if author:
+        return run(options + ["--author", author, "--numbers", os.environ["PR_REVIEW_TARGETS"],
+                              '--failure-scope', os.environ['PR_REVIEW_FAILURE_SCOPE']])
+    for selection in selections(os.environ["GITHUB_EVENT_NAME"], event):
         result = run(options + selection)
         if result:
             return result
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     raise SystemExit(main())

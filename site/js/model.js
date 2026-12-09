@@ -268,6 +268,7 @@ export function prepare(raw) {
       owesList: owes,
       authoredPrs: strs(person.authored).map((k) => data.prByKey.get(k)).filter(Boolean),
       wip: Object.entries(dict(person.wip)).map(([r, n]) => [r, count(n)]),
+      reviewSlots: Object.entries(dict(person.review_slots)).filter(([, s]) => isObj(s)).map(([r, s]) => [r, { occupied: count(s.occupied), queued: count(s.queued), complete: s.complete === true }]),
       areaList: Object.entries(dict(person.areas)).map(([r, ids]) => [r, strs(ids)]),
     };
   });

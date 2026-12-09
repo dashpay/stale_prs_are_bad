@@ -40,3 +40,5 @@ jobs:
           fi
       - name: Dashboard page renders data as text only
         run: bash site/check.sh
+      - name: Dashboard data normalization
+        run: node --test site/tests/*.test.mjs

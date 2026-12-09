@@ -124,6 +124,9 @@ fn verdict(at: &str, v: &PolicyState) -> Result<(), Invalid> {
     if let Some(since) = &v.ready_since {
         text(at, "ready_since", since, 64)?;
     }
+    if let Some(since) = &v.admitted_at {
+        text(at, "admitted_at", since, 64)?;
+    }
     bounded(at, v.approvals.len(), MAX_LIST)?;
     for a in &v.approvals {
         area(at, &a.area)?;

@@ -85,10 +85,17 @@ fn person_part(p: &PersonOut, repo: &str) -> Option<PersonOut> {
             .map(|a| (repo.to_string(), a.clone()))
             .into_iter()
             .collect(),
+        review_slots: p
+            .review_slots
+            .get(repo)
+            .map(|s| (repo.to_string(), s.clone()))
+            .into_iter()
+            .collect(),
     };
     let empty = part.owes.is_empty()
         && part.authored.is_empty()
         && part.wip.is_empty()
+        && part.review_slots.is_empty()
         && part.areas.is_empty();
     (!empty).then_some(part)
 }
@@ -111,6 +118,7 @@ pub fn merge_people(
                 p.owes.extend(part.owes);
                 p.authored.extend(part.authored);
                 p.wip.extend(part.wip);
+                p.review_slots.extend(part.review_slots);
                 p.areas.extend(part.areas);
                 for role in part.roles {
                     if !p.roles.contains(&role) {
@@ -299,7 +307,19 @@ mod tests {
     /// the people and PRs served are exactly the analyzer's.
     #[test]
     fn with_every_repository_read_the_view_is_the_analyzers_own() {
-        let d = all_good(fixture());
+        let mut d = all_good(fixture());
+        for person in &mut d.people {
+            for repo in person.areas.keys().chain(person.wip.keys()) {
+                person.review_slots.insert(
+                    repo.clone(),
+                    pr_hygiene::dashboard::ReviewSlots {
+                        occupied: 1,
+                        queued: 2,
+                        complete: true,
+                    },
+                );
+            }
+        }
         let view = assemble(&d, 1, d.generated_at, &kept_from(&d));
         assert_eq!(view.people, d.people);
         assert_eq!(view.prs, d.prs);
@@ -336,6 +356,7 @@ mod tests {
             owes: vec![],
             authored: authored.into_iter().map(String::from).collect(),
             wip: BTreeMap::new(),
+            review_slots: BTreeMap::new(),
             areas: BTreeMap::new(),
         };
         let merged = merge_people(&[], vec![bot(vec![])]);

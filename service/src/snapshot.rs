@@ -307,6 +307,14 @@ fn person(p: &PersonOut, known: &impl Fn(&str) -> bool) -> Result<(), Invalid> {
             return invalid(format!("{}: wip names an unlisted repository", at()));
         }
     }
+    for repo in p.review_slots.keys() {
+        if !known(repo) {
+            return invalid(format!(
+                "{}: review slots name an unlisted repository",
+                at()
+            ));
+        }
+    }
     for (repo, areas) in &p.areas {
         if !known(repo) {
             return invalid(format!("{}: areas name an unlisted repository", at()));

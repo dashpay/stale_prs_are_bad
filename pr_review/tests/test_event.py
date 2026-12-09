@@ -11,6 +11,18 @@ from pr_review.event import BUILD_SCAN_CRON, selections
 
 
 class EventTests(unittest.TestCase):
+    def test_serialized_matrix_preserves_frozen_targets_and_failure_origin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            payload = Path(directory) / 'event.json'
+            payload.write_text(json.dumps({'pull_request': {'number': 7}}))
+            environment = dict(GITHUB_EVENT_PATH=str(payload), GITHUB_EVENT_NAME='pull_request_target',
+                               GITHUB_REPOSITORY='dashpay/platform', PR_REVIEW_SERIALIZED_AUTHOR='alice',
+                               PR_REVIEW_TARGETS='[7]', PR_REVIEW_FAILURE_SCOPE='bounded')
+            with patch.dict(os.environ, environment), patch.object(event, 'run', return_value=0) as run:
+                self.assertEqual(event.main(), 0)
+            options = run.call_args.args[0]
+            self.assertEqual(options[-6:], ['--author', 'alice', '--numbers', '[7]', '--failure-scope', 'bounded'])
+
     def test_schedule_push_and_dispatch_are_bounded(self):
         for kind in ['schedule','push','workflow_dispatch']:
             self.assertEqual(selections(kind,{}),[['--batch-size','6']])

@@ -286,6 +286,8 @@ pub struct PrOut {
     pub idle: bool,
     pub stage: Stage,
     pub engine_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_occupied: Option<bool>,
     /// What unblocks it, in the engine's words: its first blocker.
     pub next_action: Option<String>,
     pub blockers: Vec<String>,
@@ -357,13 +359,22 @@ pub struct PersonOut {
     pub roles: Vec<Role>,
     pub owes: Vec<Owed>,
     pub authored: Vec<String>,
-    /// Open, non-draft PRs on governed branches per repository, whether or
-    /// not the board itself tracks them — the engine's five review slots are
-    /// counted that way, per repository.
+    /// Open, non-draft PRs on governed branches per repository.
     pub wip: BTreeMap<String, u32>,
+    /// Observed reservations and waiters; absent for older snapshots.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub review_slots: BTreeMap<String, ReviewSlots>,
     /// Areas this person owns or reviews per repository, from the policies;
     /// `fallback` is the files no area claims.
     pub areas: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSlots {
+    pub occupied: u32,
+    pub queued: u32,
+    /// False if any open PR by this author lacks slot evidence.
+    pub complete: bool,
 }
 
 pub struct Inputs<'a> {
@@ -502,6 +513,7 @@ fn tracked_pr(s: &ScoredPr, inp: &Inputs<'_>) -> PrOut {
         idle: (inp.now - raw.updated_at).num_days() >= inp.cfg.idle_days,
         stage,
         engine_state: state.map(|p| p.state.clone()),
+        slot_occupied: state.and_then(|p| p.slot_occupied),
         next_action: state.and_then(|p| p.blockers.first().cloned()),
         blockers: state.map(|p| p.blockers.clone()).unwrap_or_default(),
         since,
@@ -559,6 +571,7 @@ fn engine_only_pr(repo: &str, number: u64, state: &PolicyState, inp: &Inputs<'_>
         idle: false,
         stage,
         engine_state: Some(state.state.clone()),
+        slot_occupied: state.slot_occupied,
         next_action: state.blockers.first().cloned(),
         blockers: state.blockers.clone(),
         since,
@@ -602,6 +615,7 @@ pub fn stage(
     };
     match state.state.as_str() {
         "draft" => Stage::Draft,
+        "not-governed" => Stage::NotGoverned,
         "waiting-bots" => Stage::Bots,
         "waiting-author" | "waiting-self-review" => Stage::SelfReview,
         // A failed build is the author's to fix; a running one is nobody's.
@@ -629,6 +643,20 @@ fn entered(
     number: u64,
     inp: &Inputs<'_>,
 ) -> Option<DateTime<Utc>> {
+    if let Some(state) = state.filter(|s| s.slot_occupied.is_some()) {
+        if stage == Stage::Review {
+            if let Some(at) = review_started(state) {
+                return Some(at);
+            }
+        }
+        let stamp = match stage {
+            Stage::Queued => state.ready_since.as_ref(),
+            _ => None,
+        };
+        if let Some(at) = stamp.and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
+            return Some(at.with_timezone(&Utc));
+        }
+    }
     if !stage.entry_recorded() {
         return None;
     }
@@ -643,7 +671,9 @@ fn entered(
             return match evidence.map(|e| stages::engine_since(e, &state.state, governs)) {
                 Some(Recorded::Since(at)) => Some(at),
                 Some(Recorded::Not) => None,
-                None | Some(Recorded::Unreadable) if stage == Stage::Review => ready_since(state),
+                None | Some(Recorded::Unreadable) if stage == Stage::Review => {
+                    review_started(state)
+                }
                 None | Some(Recorded::Unreadable) => None,
             };
         }
@@ -655,10 +685,13 @@ fn entered(
         .map(|(_, at)| at)
 }
 
-fn ready_since(state: &PolicyState) -> Option<DateTime<Utc>> {
+/// Actual review start under either legacy or current export semantics.
+pub fn review_started(state: &PolicyState) -> Option<DateTime<Utc>> {
     state
-        .ready_since
-        .as_deref()
+        .admitted_at
+        .as_ref()
+        .filter(|_| state.slot_occupied.is_some())
+        .or(state.ready_since.as_ref())
         .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
         .map(|t| t.with_timezone(&Utc))
 }
@@ -773,6 +806,7 @@ fn people(prs: &[PrOut], inp: &Inputs<'_>) -> Vec<PersonOut> {
             owes: vec![],
             authored: vec![],
             wip: BTreeMap::new(),
+            review_slots: BTreeMap::new(),
             areas: BTreeMap::new(),
         });
         key
@@ -843,6 +877,7 @@ fn people(prs: &[PrOut], inp: &Inputs<'_>) -> Vec<PersonOut> {
         by_login.get_mut(&key).expect("just inserted").owes.push(o);
     }
     let mut out: Vec<PersonOut> = by_login.into_values().collect();
+    refresh_review_slots(&mut out, prs);
     for person in &mut out {
         if person.kind == Kind::Bot {
             if !person.authored.is_empty() {
@@ -856,6 +891,37 @@ fn people(prs: &[PrOut], inp: &Inputs<'_>) -> Vec<PersonOut> {
         person.authored.sort();
     }
     out
+}
+
+/// Recompute occupancy from per-PR evidence after a snapshot or overlay.
+pub fn refresh_review_slots(people: &mut [PersonOut], prs: &[PrOut]) {
+    for person in people {
+        person.review_slots.clear();
+        let authored: Vec<_> = prs
+            .iter()
+            .filter(|p| {
+                p.author
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&person.login))
+                    && !matches!(p.stage, Stage::Draft | Stage::NotGoverned)
+            })
+            .collect();
+        for p in &authored {
+            if let Some(occupied) = p.slot_occupied {
+                let slots = person.review_slots.entry(p.repo.clone()).or_default();
+                slots.occupied += u32::from(occupied);
+                slots.queued += u32::from(p.stage == Stage::Queued);
+                slots.complete = true;
+            }
+        }
+        for p in authored {
+            if p.slot_occupied.is_none() {
+                if let Some(slots) = person.review_slots.get_mut(&p.repo) {
+                    slots.complete = false;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -944,6 +1010,40 @@ mod tests {
             state: state.into(),
             ..PolicyState::default()
         }
+    }
+
+    #[test]
+    fn review_clock_starts_at_admission_after_waiting_for_a_slot() {
+        let state: PolicyState = serde_json::from_value(serde_json::json!({
+            "state": "ready-for-human", "ready_since": "2026-12-01T00:00:00Z",
+            "admitted_at": "2026-12-08T00:00:00Z", "slot_occupied": true
+        }))
+        .unwrap();
+        assert_eq!(
+            review_started(&state).unwrap().to_rfc3339(),
+            "2026-12-08T00:00:00+00:00"
+        );
+    }
+
+    #[test]
+    fn legacy_review_clock_keeps_the_actual_human_start() {
+        let state: PolicyState = serde_json::from_value(serde_json::json!({
+            "state": "ready-for-human", "ready_since": "2026-12-07T00:00:00Z",
+            "admitted_at": "2026-12-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(
+            review_started(&state).unwrap().to_rfc3339(),
+            "2026-12-07T00:00:00+00:00"
+        );
+    }
+
+    #[test]
+    fn explicit_retarget_verdict_is_outside_governed_wip() {
+        assert_eq!(
+            stage(false, true, true, Some(&engine_state("not-governed"))),
+            Stage::NotGoverned
+        );
     }
 
     fn ready(reviewers: &[&str], approvals: Vec<AreaApproval>, ready_since: &str) -> PolicyState {
@@ -1441,6 +1541,30 @@ mod tests {
             }],
             comments_read: stages::Coverage::All,
         }
+    }
+
+    #[test]
+    fn stranded_review_retains_recorded_entry_when_optional_clocks_are_absent() {
+        let mut state = engine_state("ready-for-human");
+        state.slot_occupied = Some(false);
+        let engine = HashMap::from([(REPO.to_string(), HashMap::from([(1, state.clone())]))]);
+        let scored = vec![scored(1, "alice", "v5.0-dev", Some(state))];
+        let d = board_with(
+            &scored,
+            &engine,
+            vec![recorded(
+                1,
+                &[
+                    (100, "waiting-author"),
+                    (80, "ready-for-human"),
+                    (1, "ready-for-human"),
+                ],
+            )],
+        );
+        let pr = &d.prs[0];
+        assert_eq!(pr.since, Some(now() - chrono::Duration::hours(80)));
+        assert_eq!(pr.since_basis, Some(SinceBasis::Engine));
+        assert!(pr.lateness.is_some());
     }
 
     #[test]

@@ -36,6 +36,7 @@ export function summarize(data, person, { repo = "", milestone = "" } = {}) {
     oldestOpened: oldest ? oldest.since_basis !== "engine" : false,
     prs,
     wip,
+    reviewSlots: person.reviewSlots.filter(([r]) => inRepo(r)).map(([r, s]) => [r, s, data.slotLimit(r)]),
     wipMax: wip.reduce((m, [, n]) => Math.max(m, n), 0),
     unresolved: prs.reduce((s, p) => s + (Number(p.unresolved_comments) || 0), 0),
   };
@@ -86,7 +87,7 @@ export function peopleView(data, f) {
   }
   out.push(h("p", { class: "sub" },
     "Reviews owed: PRs ready for review that wait on the person, with how long the oldest has waited. ",
-    "WIP: open, non-draft PRs on governed branches per repository, against that repository's review-slot limit; ▲ marks one over it.",
+    "WIP: open, non-draft PRs on governed branches per repository. Observed review-slot occupancy is shown on each person's page.",
     f.milestone ? " WIP counts every milestone." : ""));
   return out;
 }
@@ -146,9 +147,8 @@ function stageBar(data, prs, max) {
 
 function wipChips(wip) {
   if (!wip.length) return h("span", { class: "muted" }, "—");
-  return h("span", { class: "chips" }, wip.map(([repo, n, limit]) =>
-    h("span", { class: `chip${n > limit ? " chip-over" : ""}`, title: `${n} of ${limit} review slots${n > limit ? ", over the limit" : ""}` },
-      `${shortRepo(repo)} ${n}${n > limit ? " ▲" : ""}`)));
+  return h("span", { class: "chips" }, wip.map(([repo, n]) =>
+    h("span", { class: "chip", title: `${n} open non-draft PRs on governed branches` }, `${shortRepo(repo)} ${n}`)));
 }
 
 /**
@@ -200,8 +200,9 @@ export function personView(data, login, { isMe = false, note = null, milestone =
     prs(q.yourMove, "mine-h", `${your} PRs on ${isMe ? "your" : "their"} move`, milestone ? `No open PRs on ${isMe ? "your" : "their"} move ${milestoneWords(milestone)}.` : `No open PRs on ${isMe ? "your" : "their"} move.`),
     prs(q.waiting, "waiting-h", `${your} PRs waiting on others`, none),
     prs(q.parked, "parked-h", `${your} parked PRs`, none),
-    section("Review slots per repository", wipList(q.wip),
-      milestone ? h("p", { class: "sub" }, "Slots count every open PR on governed branches, whatever its milestone.") : null),
+    section("Open non-draft PRs (WIP)", wipList(q.wip)),
+    q.reviewSlots.length ? section("Review slots per repository", slotList(q.reviewSlots),
+      h("p", { class: "sub" }, "Slots count active human review across governed branches, whatever the milestone.")) : null,
   ];
 }
 
@@ -228,16 +229,13 @@ function yourPart(o, login, isMe) {
 }
 
 function wipList(wip) {
-  if (!wip.length) return h("p", { class: "muted" }, "No open PRs on governed branches.");
-  return h("ul", { class: "wip" }, wip.map(([repo, n, limit]) => {
-    const meter = h("span", { class: "meter", "aria-hidden": "true" });
-    // Capped so a huge count cannot widen the page; the text says the number.
-    for (let i = 0; i < Math.min(Math.max(limit, n), limit + 10); i++) {
-      meter.append(h("span", { class: `slot${i < n ? " slot-used" : ""}${i >= limit ? " slot-over" : ""}` }));
-    }
-    const text = n > limit ? `${n} of ${limit}, over the limit` : `${n} of ${limit}`;
-    return h("li", {}, h("span", { class: "wip-repo" }, shortRepo(repo)), meter, h("span", { class: n > limit ? "over" : "" }, text));
-  }));
+  if (!wip.length) return h("p", { class: "muted" }, "No open non-draft PRs on governed branches.");
+  return h("ul", {}, wip.map(([repo, n]) => h("li", {}, `${shortRepo(repo)}: ${n}`)));
+}
+
+function slotList(slots) {
+  return h("ul", {}, slots.map(([repo, s, limit]) => h("li", {},
+    `${shortRepo(repo)}: ${s.occupied} of ${limit} occupied; ${s.queued} queued${s.complete ? "" : " (observed; partial evidence)"}`)));
 }
 
 // "Me" is a login kept in this browser. The origin is shared with other

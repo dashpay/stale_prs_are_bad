@@ -1238,6 +1238,7 @@ mod tests {
             idle: false,
             stage,
             engine_state: None,
+            slot_occupied: None,
             next_action: None,
             blockers: vec![],
             since: Some(t(since)),

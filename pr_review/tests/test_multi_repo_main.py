@@ -47,7 +47,7 @@ class MultiRepositoryTests(unittest.TestCase):
 
     def test_explicit_policy_file_cannot_be_applied(self):
         environment = {'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':'dashpay/platform',
-                       'PR_REVIEW_AUTOMATION_ENABLED':'true'}
+                       'PR_REVIEW_AUTOMATION_ENABLED':'true', 'PR_REVIEW_SERIALIZED_AUTHOR':'alice'}
         with patch.dict(os.environ,environment), patch.object(main,'GitHub') as api, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 main.run(['sync','--repo','dashpay/platform','--apply','--policy','/tmp/anything.json'])
@@ -57,19 +57,19 @@ class MultiRepositoryTests(unittest.TestCase):
         api = Mock()
         api.open_prs.return_value = [{'number': 1, 'head': 'a' * 40}]
         environment = {'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':'dashpay/unknown',
-                       'PR_REVIEW_AUTOMATION_ENABLED':'true'}
+                       'PR_REVIEW_AUTOMATION_ENABLED':'true', 'PR_REVIEW_SERIALIZED_AUTHOR':'alice'}
         with patch.dict(os.environ,environment), patch.object(main,'GitHub',return_value=api):
             with self.assertRaises(ValueError):
-                main.run(['sync','--repo','dashpay/unknown','--apply'])
+                main.run(['sync','--repo','dashpay/unknown','--apply','--author','alice','--numbers','[1]'])
         api.open_prs.assert_not_called()
         api.post_status.assert_not_called()
 
     def test_cross_repository_writer_token_is_rejected_before_api_calls(self):
         environment = {'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':'dashpay/platform',
-                       'PR_REVIEW_AUTOMATION_ENABLED':'true'}
+                       'PR_REVIEW_AUTOMATION_ENABLED':'true', 'PR_REVIEW_SERIALIZED_AUTHOR':'alice'}
         with patch.dict(os.environ,environment), patch.object(main,'GitHub') as api, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                main.run(['sync','--repo','dashpay/rust-dashcore','--apply'])
+                main.run(['sync','--repo','dashpay/rust-dashcore','--apply','--author','alice','--numbers','[1]'])
             api.assert_not_called()
 
 
