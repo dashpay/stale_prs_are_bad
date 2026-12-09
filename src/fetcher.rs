@@ -836,11 +836,15 @@ impl Fetcher {
         {
             self.quota.store(n, Ordering::Relaxed);
         } else {
-            let _ = self
-                .quota
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |r| {
-                    Some(r.saturating_sub(cost))
-                });
+            let mut remaining = self.quota.load(Ordering::Relaxed);
+            while let Err(current) = self.quota.compare_exchange_weak(
+                remaining,
+                remaining.saturating_sub(cost),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                remaining = current;
+            }
         }
         self.points.fetch_add(cost, Ordering::Relaxed);
     }
