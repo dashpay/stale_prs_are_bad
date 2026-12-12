@@ -98,6 +98,7 @@ async fn an_unknown_or_malformed_parameter_is_a_400() {
         "/api/v1/stages?x=1",
         "/api/v1/digest?format=json",
         "/api/v1/digest?format=html",
+        "/api/v1/digest?format=slack-blocks",
         "/api/v1/prs/dashpay/platform/3000?expand=all",
         "/api/v1/prs/dashpay/platform/latest",
     ] {
@@ -536,6 +537,66 @@ async fn slack_gets_its_own_layout_of_both_digests() {
         dm.ends_with(&format!("<{AUDIENCE}/#/people/alice|Open your page →>\n")),
         "{dm}"
     );
-    let res = get(&app, "/api/v1/people/nobody-here?format=slack").await;
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    for format in ["slack", "slack-blocks"] {
+        let res = get(&app, &format!("/api/v1/people/nobody-here?format={format}")).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+/// Check the contract at the scheduled sender's outbound Slack boundary.
+#[tokio::test]
+async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
+    let app = app();
+    let mut data = snapshot(5);
+    let template = data.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+    let alice = data.people.iter_mut().find(|p| p.login == "alice").unwrap();
+    let owed = alice.owes[0].clone();
+    alice.owes.clear();
+    for number in 1..=7 {
+        let mut pr = template.clone();
+        pr.key = format!("{PLATFORM}#{number}");
+        pr.number = number;
+        pr.since = Some(data.generated_at - chrono::TimeDelta::hours(number as i64));
+        alice.owes.push(pr_hygiene::dashboard::Owed {
+            pr: pr.key.clone(),
+            ..owed.clone()
+        });
+        data.prs.push(pr);
+    }
+    let mut short = alice.clone();
+    short.login = "short".into();
+    short.owes.truncate(3);
+    let mut busy = alice.clone();
+    busy.login = "busy".into();
+    for review in &mut busy.owes {
+        review.areas[0].others = (0..50).map(|n| format!("long-reviewer-name-{n}")).collect();
+    }
+    data.people.extend([short, busy]);
+    ingest(&app, &data).await;
+    let mut answers = serde_json::Map::new();
+    let mut paths = vec!["/api/v1/digest?format=slack".to_string()];
+    for login in ["alice", "short", "busy"] {
+        paths.push(format!("/api/v1/people/{login}"));
+        paths.push(format!("/api/v1/people/{login}?format=slack-blocks"));
+    }
+    for path in paths {
+        let response = get(&app, &path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        answers.insert(path, Value::String(text_body(response).await));
+    }
+    let file = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(&file, &answers).unwrap();
+    let output = std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/slack_delivery.py"
+        ))
+        .arg(file.path())
+        .output()
+        .expect("python3 for the scheduled digest sender");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

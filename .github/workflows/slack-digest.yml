@@ -20,6 +20,10 @@ on:
         description: Test send to one GitHub login (their DM and the team digest, as DMs); the channel gets nothing
         type: string
         default: ''
+      blocks:
+        description: Preview expandable sections for the one person selected by only
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -51,6 +55,7 @@ jobs:
       - name: Post what is due
         env:
           PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
+          PR_REVIEW_SLACK_DM_BLOCKS: ${{ vars.PR_REVIEW_SLACK_DM_BLOCKS == 'true' || (inputs.only != '' && inputs.blocks) }}
           SEND: ${{ github.event_name == 'schedule' || inputs.send }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
           ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}

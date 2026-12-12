@@ -6,8 +6,8 @@ by the UTC offset Slack reports for them now (09:00 UTC on a UTC weekday
 when their profile has none). Run it every hour: each run
 sends what is due in that hour. A run GitHub skips sends nothing later.
 
-Every message is the PR Hygiene service's own Slack text (`?format=slack`),
-which arrives with Slack's control characters already escaped and its only
+The service supplies the Slack text and optional personal disclosure blocks,
+with Slack's control characters already escaped and its only
 links built by the service. It is sent with `parse: none`
 and no unfurls, so a PR title can neither mention anyone nor forge a link.
 
@@ -48,6 +48,10 @@ LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})')
 
 class Failed(Exception):
     """A message that could not be built or sent; the reason is safe to print."""
+
+
+class BlocksRejected(Failed):
+    """Slack explicitly declined to post the supplied blocks."""
 
 
 def load_config(path=CONFIG):
@@ -101,11 +105,12 @@ def http(method, url, headers, body=None):
 
 
 class Poster:
-    def __init__(self, http, service, token, send):
+    def __init__(self, http, service, token, send, dm_blocks=False):
         self.http = http
         self.service = service.rstrip('/')
         self.token = token
         self.send = send
+        self.dm_blocks = dm_blocks
         self.author_moves = None
 
     def get(self, path):
@@ -134,6 +139,24 @@ class Poster:
         except ValueError:
             raise Failed(f'the service answered {path} with malformed JSON') from None
 
+    def personal_message(self, path):
+        if self.dm_blocks:
+            # An older service rejects the unknown format before reading the view.
+            status, body = self.get(path + '?format=slack-blocks')
+            if status == 200:
+                try:
+                    data = json.loads(body)
+                except ValueError:
+                    data = None
+                if not (isinstance(data, dict) and isinstance(data.get('text'), str)
+                        and data['text'] and isinstance(data.get('blocks'), list)):
+                    raise Failed('the service answered with a malformed Slack digest')
+                return data['text'], data['blocks'], None
+            if status != 400:
+                raise Failed(f'the service answered {path}?format=slack-blocks with HTTP {status}')
+        warning = 'service rejected slack-blocks (HTTP 400)' if self.dm_blocks else None
+        return self.text(path + '?format=slack'), [], warning
+
     def slack(self, method, payload=None, query=None):
         url = f'{SLACK}/{method}'
         headers = {'Authorization': 'Bearer ' + self.token}
@@ -155,6 +178,9 @@ class Poster:
             answer = {}
         if status != 200 or answer.get('ok') is not True:
             error = answer.get('error') if isinstance(answer.get('error'), str) else f'HTTP {status}'
+            if (status == 200 and answer.get('ok') is False and method == 'chat.postMessage'
+                    and error in ('invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long')):
+                raise BlocksRejected(error)
             raise Failed(f'Slack {method}: {error}')
         return answer
 
@@ -182,9 +208,18 @@ class Poster:
         except (KeyError, TypeError):
             raise Failed('the service answered in a shape this script does not know') from None
 
-    def post(self, channel, text):
+    def post(self, channel, text, blocks):
         if self.send:
-            self.slack('chat.postMessage', message(channel, text))
+            payload = message(channel, text)
+            if blocks:
+                try:
+                    self.slack('chat.postMessage', {**payload, 'blocks': blocks})
+                    return None
+                except BlocksRejected as e:
+                    self.slack('chat.postMessage', payload)
+                    return f'Slack rejected blocks ({e})'
+            self.slack('chat.postMessage', payload)
+        return None
 
 
 def fit(text, link):
@@ -228,12 +263,20 @@ def run(now, channel, users, poster, force, summary, only=None):
     if only:
         channel, users, force = users[only], {only: users[only]}, True
 
-    def deliver(target, destination, path, link):
-        text = fit(poster.text(path), link)
-        poster.post(destination, text)
+    def deliver(target, destination, path, link, personal=False):
+        if personal:
+            text, blocks, warning = poster.personal_message(path)
+        else:
+            text, blocks, warning = poster.text(path), [], None
+        text = fit(text, link)
+        warning = poster.post(destination, text, blocks) or warning
         if not poster.send:
             previews.append((target, text))
-        rows.append((target, 'sent' if poster.send else 'previewed'))
+        outcome = 'sent' if poster.send else 'previewed'
+        if warning:
+            print(f'::warning::{target}: using text because {warning}')
+            outcome += f' (text fallback: {warning})'
+        rows.append((target, outcome))
 
     if force or channel_due(now):
         try:
@@ -256,8 +299,8 @@ def run(now, channel, users, poster, force, summary, only=None):
                 rows.append((login, 'skipped: nothing owed or waiting'))
                 continue
             quoted = urllib.parse.quote(login)
-            deliver(login, user, f'/api/v1/people/{quoted}?format=slack',
-                    f'{poster.service}/#/people/{quoted}')
+            deliver(login, user, f'/api/v1/people/{quoted}',
+                    f'{poster.service}/#/people/{quoted}', personal=True)
         except Exception as e:
             rows.append((login, failure(e)))
 
@@ -287,7 +330,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
     send = bool(args.send and token and (channel or args.only))
     if args.send and not send:
         print('Dry run: ' + ('the bot token is not set' if not token else 'slack.json has no channel_id'))
-    poster = Poster(http, args.service, token, send)
+    poster = Poster(http, args.service, token, send, env.get('PR_REVIEW_SLACK_DM_BLOCKS') == 'true')
 
     def summary(text):
         print(text)

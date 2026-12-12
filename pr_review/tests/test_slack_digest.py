@@ -135,8 +135,10 @@ class Run(unittest.TestCase):
         path.write_text(json.dumps({'version': 1, 'channel_id': channel, 'users': users or {}}))
         return path
 
-    def main(self, fake, argv, token=TOKEN, channel='C0123', users=None, now=MONDAY_08):
+    def main(self, fake, argv, token=TOKEN, channel='C0123', users=None, now=MONDAY_08, blocks=False):
         env = {'GITHUB_STEP_SUMMARY': str(self.summary)}
+        if blocks:
+            env['PR_REVIEW_SLACK_DM_BLOCKS'] = 'true'
         if token:
             env['PR_REVIEW_SLACK_BOT_TOKEN'] = token
         out = io.StringIO()
@@ -215,6 +217,62 @@ class Run(unittest.TestCase):
         self.assertIn('| bob | FAILED: Slack chat.postMessage: cannot_dm_bot |', self.summary.read_text())
         self.assertIn('| carol | sent |', self.summary.read_text())
         self.assertIn('::error::Slack digest failed for: bob', out)
+
+    def test_scheduled_personal_blocks_keep_the_mapped_destination_and_delivery_flags(self):
+        class Service(Fake):
+            def __call__(self, method, url, headers, body=None):
+                if url.endswith('/people/alice?format=slack-blocks'):
+                    return 200, json.dumps({
+                        'channel': 'CWRONG', 'parse': 'full', 'text': 'Accessible digest',
+                        'blocks': [{'type': 'section', 'text': {'type': 'mrkdwn', 'text': 'digest'}}],
+                    }).encode()
+                return super().__call__(method, url, headers, body)
+        fake = Service({'alice': person(owes=['p#1'])}, tz={'U0ALICE': 3600})
+        code, _ = self.main(fake, ['--send'], users={'alice': 'U0ALICE'}, blocks=True)
+        self.assertEqual(code, 0)
+        team, dm = fake.posts()
+        self.assertNotIn('blocks', team)
+        self.assertEqual(team['channel'], 'C0123')
+        self.assertEqual(dm['channel'], 'U0ALICE')
+        self.assertEqual(dm['parse'], 'none')
+        self.assertEqual(dm['blocks'][0]['text']['text'], 'digest')
+        self.assertEqual(dm['text'], 'Accessible digest')
+
+    def test_mixed_versions_and_definitive_block_rejections_allow_one_text_fallback(self):
+        for error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long',
+                      'timeout', 'ratelimited', 'malformed digest', 'service unavailable'):
+            with self.subTest(error=error):
+                class Mixed(Fake):
+                    def __call__(self, method, url, headers, body=None):
+                        if url.endswith('?format=slack-blocks'):
+                            if error == 'old service':
+                                return 400, b'unknown format'
+                            if error == 'malformed digest':
+                                return 200, b'{}'
+                            if error == 'service unavailable':
+                                return 503, b''
+                            return 200, b'{"text":"accessible","blocks":[{"type":"section"}]}'
+                        if url.endswith('/chat.postMessage') and 'blocks' in json.loads(body):
+                            self.calls.append((method, url, headers, body))
+                            if error == 'timeout':
+                                raise TimeoutError()
+                            return 200, json.dumps({'ok': False, 'error': error}).encode()
+                        return super().__call__(method, url, headers, body)
+                fake = Mixed({'alice': person()})
+                code, out = self.main(fake, ['--send', '--only', 'alice'], users={'alice': 'U0ALICE'},
+                                      channel=None, blocks=True)
+                team, *dm = fake.posts()
+                self.assertNotIn('blocks', team)
+                self.assertEqual(team['channel'], 'U0ALICE')
+                if error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long'):
+                    self.assertEqual(code, 0)
+                    self.assertNotIn('blocks', dm[-1])
+                    self.assertEqual(len(dm), 1 if error == 'old service' else 2)
+                    self.assertIn('::warning::alice:', out)
+                    self.assertIn('sent (text fallback:', out)
+                else:
+                    self.assertEqual(code, 1)
+                    self.assertEqual(len(dm), int(error in ('timeout', 'ratelimited')))
 
     def test_a_service_outage_fails_the_run_loudly(self):
         def down(method, url, headers, body=None):

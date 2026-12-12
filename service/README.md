@@ -468,7 +468,7 @@ Before the first snapshot, every endpoint answers 503.
 | `GET /prs` | Open PRs. Filters, all optional and combined: `repo` (`owner/name`), `area`, `stage` (`draft`, `bots`, `self-review`, `ci`, `queued`, `review`, `mergeable`, `blocked`, `not-governed`, `unknown`), `author`, `reviewer` (someone who owes a review on it), `late` (`true`/`false`). |
 | `GET /prs/{owner}/{repo}/{n}` | One PR, with the stage changes recorded for it. |
 | `GET /people` | Everyone, sorted by login: what each owes and holds, and their areas. Nothing per person that ranks: no lateness, no "oldest owed". |
-| `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `?format=text`: the digest below; `?format=slack`: its Slack message. |
+| `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `?format=text`: the digest below; `?format=slack`: its compact Slack message. `?format=slack-blocks` returns the personal message as JSON. |
 | `GET /repos` | Each repository: `mode` (`shadow`), `stale`, `data_as_of`, `checked_at`, the latest run's errors, `slot_limit`. |
 | `GET /stages` | Every stage in display order, whose move it is and when it is late. |
 | `GET /digest` | The team digest below, as text; `?format=slack`: the Slack channel's summary. |
@@ -513,6 +513,12 @@ commit type and are cut to about 70 characters. Links are Slack's
 `<url|label>`, built only from a PR's repository and number or the board's
 own address; everything from GitHub is cleaned as in the text digests.
 
+For a personal DM, `?format=slack-blocks` returns `{"text": ..., "blocks": [...]}`.
+Each overflowing list has a natively collapsible container after its first three rows.
+The text field includes all rows when they fit, otherwise a summary with the personal
+dashboard link. An empty blocks array selects a text-only message. See the
+[Slack rollout guide](../guides/PR_REVIEW_OPERATIONS.md#expandable-personal-digests).
+
 ## Trying it locally
 
 `import` stores a snapshot from a file with no token. It needs write access
@@ -532,4 +538,4 @@ curl -s 'localhost:8080/api/v1/people/QuantumExplorer?format=text'
 ```
 
 `cargo test -p pr-hygiene-service` signs tokens with a key generated for the
-test run and serves its own key set in place of GitHub's.
+test run and serves its own key set in place of GitHub's. Its Slack delivery contract test runs the scheduled sender with `python3` and a local test transport.
