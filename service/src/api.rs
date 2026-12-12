@@ -262,6 +262,9 @@ enum Format {
     Text,
     /// Compact, linked and in Slack's markup, for the Slack poster.
     Slack,
+    /// The personal DM as accessible text plus native disclosure blocks.
+    #[serde(rename = "slack-blocks")]
+    SlackBlocks,
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,13 +296,21 @@ pub async fn person(
                     digest::VERSION
                 ),
             ),
-            Format::Json => ApiError::not_found(format!("{login} is not in the PR Hygiene data"))
-                .into_response(),
+            Format::Json | Format::SlackBlocks => {
+                ApiError::not_found(format!("{login} is not in the PR Hygiene data"))
+                    .into_response()
+            }
         });
     };
     let body = match format {
         Format::Text => Some(digest::person(&view, person)),
         Format::Slack => Some(slack::person(&view, person, &state.ingest.audience)),
+        Format::SlackBlocks => {
+            return Ok(json_response(
+                &headers,
+                &slack::person_blocks(&view, person, &state.ingest.audience),
+            ))
+        }
         Format::Json => None,
     };
     if let Some(body) = body {
@@ -338,7 +349,9 @@ pub async fn team_digest(
     let body = match format {
         Format::Text => digest::team(&view, &state.ingest.audience),
         Format::Slack => slack::team(&view, &state.ingest.audience),
-        Format::Json => return Err(ApiError::bad_request("format: text or slack")),
+        Format::Json | Format::SlackBlocks => {
+            return Err(ApiError::bad_request("format: text or slack"))
+        }
     };
     Ok(cacheable(
         &headers,

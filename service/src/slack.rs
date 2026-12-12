@@ -14,11 +14,16 @@ use crate::digest::{
 use crate::view::View;
 use chrono::{DateTime, Utc};
 use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, SinceBasis, Stage};
+use serde_json::{json, Value};
 
-/// The most items a DM section lists; the rest are on the board.
+/// The number of PRs initially visible in a personal digest section.
 const SECTION_ITEMS: usize = 3;
 /// The most late PRs the channel summary lists; the rest are on the board.
 const CHANNEL_ITEMS: usize = 3;
+/// Slack limits each section text object to 3,000 characters.
+const SECTION_CHARS: usize = 3000;
+/// Match the scheduled sender's limit for accessible message text.
+const FALLBACK_CHARS: usize = 3900;
 const TITLE_CHARS: usize = 70;
 const NEXT_CHARS: usize = 90;
 
@@ -107,31 +112,38 @@ fn stale_line(view: &View) -> Option<String> {
         .then(|| format!(":warning: data for {} is stale\n", clean(&stale.join(", "))))
 }
 
-/// A section: its heading, the first `SECTION_ITEMS` of `items`, then how
-/// many more there are.
-fn section(heading: &str, items: &[String]) -> String {
-    let mut out = format!("{heading}\n");
-    for item in items.iter().take(SECTION_ITEMS) {
-        out.push_str(item);
-        out.push('\n');
-    }
-    if items.len() > SECTION_ITEMS {
-        out.push_str(&format!("+{} more\n", items.len() - SECTION_ITEMS));
-    }
-    out
+struct List {
+    heading: String,
+    items: Vec<String>,
+    noun: &'static str,
 }
 
-/// One person's morning DM: the reviews they owe and their PRs that are
-/// theirs to move, each list oldest first and cut to three; the rest are
-/// on the board.
-pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
+struct PersonalDigest {
+    head: String,
+    lists: Vec<List>,
+    foot: String,
+}
+
+fn personal_digest(
+    view: &View,
+    person: &PersonOut,
+    dashboard: &str,
+    block_limits: bool,
+) -> PersonalDigest {
     let now = view.generated_at;
     let mut head = format!(
         "*Good morning, {}!* Your PR Hygiene for today.\n",
         clean(&person.login)
     );
     if let Some(line) = stale_line(view) {
-        head.push_str(&line);
+        if block_limits && line.chars().count() + head.chars().count() > SECTION_CHARS {
+            head.push_str(&format!(
+                ":warning: data for {} repositories is stale\n",
+                view.stale_repos().len()
+            ));
+        } else {
+            head.push_str(&line);
+        }
     }
     let foot = format!(
         "\n{}\n",
@@ -181,13 +193,18 @@ pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
 
     let mut sections = vec![];
     if !owed.is_empty() {
-        sections.push((
-            format!("*Reviews you owe ({})* oldest first", owed.len()),
-            owed,
-        ));
+        sections.push(List {
+            heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
+            items: owed,
+            noun: "review",
+        });
     }
     if !mine.is_empty() {
-        sections.push((format!("*Your move on your PRs ({})*", mine.len()), mine));
+        sections.push(List {
+            heading: format!("*Your move on your PRs ({})*", mine.len()),
+            items: mine,
+            noun: "PR",
+        });
     }
     let queued: Vec<_> = authored(view, person)
         .into_iter()
@@ -195,19 +212,16 @@ pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
         .map(|p| format!("• {} {}", pr_link(p), short_title(&p.title)))
         .collect();
     if !queued.is_empty() {
-        sections.push((
-            format!("*Your PRs queued for review ({})*", queued.len()),
-            queued,
-        ));
+        sections.push(List {
+            heading: format!("*Your PRs queued for review ({})*", queued.len()),
+            items: queued,
+            noun: "PR",
+        });
     }
-    let mut out = head;
     if sections.is_empty() {
-        out.push_str("\nNothing waits on you today.\n");
+        head.push_str("\nNothing waits on you today.\n");
     }
-    for (heading, items) in sections {
-        out.push('\n');
-        out.push_str(&section(&heading, &items));
-    }
+    let mut notes = String::new();
     for (repo, slots) in &person.review_slots {
         let limit = view.repo(repo).map_or(5, |r| r.slot_limit);
         let qualifier = if slots.complete {
@@ -215,15 +229,182 @@ pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
         } else {
             " (observed; partial evidence)"
         };
-        out.push_str(&format!(
+        notes.push_str(&format!(
             "\n{}: {} of {limit} review slots occupied; {} queued{qualifier}\n",
             clean(repo),
             slots.occupied,
             slots.queued
         ));
     }
-    out.push_str(&foot);
-    out
+    // Reserve the destination link and counts even if every repository has
+    // slot data. Keep the full notes in the legacy text representation.
+    if block_limits
+        && (notes.chars().count() + foot.chars().count() > SECTION_CHARS
+            || head.chars().count() + notes.chars().count() + foot.chars().count()
+                > FALLBACK_CHARS - 300)
+    {
+        notes = format!(
+            "\nReview slot details for {} repositories are on your dashboard.\n",
+            person.review_slots.len()
+        );
+    }
+    notes.push_str(&foot);
+    PersonalDigest {
+        head,
+        lists: sections,
+        foot: notes,
+    }
+}
+
+impl PersonalDigest {
+    fn text(&self, limit: usize) -> String {
+        let mut out = self.head.clone();
+        for list in &self.lists {
+            out.push('\n');
+            out.push_str(&list.heading);
+            out.push('\n');
+            for row in list.items.iter().take(limit) {
+                out.push_str(row);
+                out.push('\n');
+            }
+            if list.items.len() > limit {
+                out.push_str(&format!("+{} more\n", list.items.len() - limit));
+            }
+        }
+        out.push_str(&self.foot);
+        out
+    }
+
+    fn accessible_text(&self) -> String {
+        // Try every row first only when the rows alone could fit. Preserve
+        // the later headings, counts and footer when a long list needs trimming.
+        let rows_size: usize = self
+            .lists
+            .iter()
+            .flat_map(|s| &s.items)
+            .map(|s| s.chars().count() + 1)
+            .sum();
+        if rows_size < FALLBACK_CHARS {
+            let full = self.text(usize::MAX);
+            if full.chars().count() <= FALLBACK_CHARS {
+                return full;
+            }
+        }
+        for n in (1..=SECTION_ITEMS).rev() {
+            let compact = self.text(n);
+            if compact.chars().count() <= FALLBACK_CHARS {
+                return compact;
+            }
+        }
+        self.text(0)
+    }
+
+    fn blocks(&self, fallback: &str) -> Vec<Value> {
+        if self.lists.iter().all(|s| s.items.len() <= SECTION_ITEMS) {
+            return vec![];
+        }
+        // Keep room for every visible row, both ends of the DM, the
+        // accessible text, and each disclosure title and dashboard count.
+        let compact = self.text(SECTION_ITEMS);
+        let reserved = fallback.chars().count() + compact.chars().count() + 150 * self.lists.len();
+        let mut room = 40_000usize.saturating_sub(reserved);
+        let mut blocks = Vec::new();
+        let head = self.head.trim_end();
+        let foot = self.foot.trim();
+        if [head, foot]
+            .iter()
+            .any(|s| s.chars().count() > SECTION_CHARS)
+        {
+            return vec![];
+        }
+        blocks.push(text_block(head));
+        for list in &self.lists {
+            let visible = list.items.len().min(SECTION_ITEMS);
+            let preview = std::iter::once(list.heading.as_str())
+                .chain(list.items[..visible].iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if preview.chars().count() <= SECTION_CHARS {
+                blocks.push(text_block(&preview));
+            } else {
+                for line in preview.lines() {
+                    if line.chars().count() > SECTION_CHARS {
+                        return vec![];
+                    }
+                    blocks.push(text_block(line));
+                }
+            }
+            let hidden = &list.items[visible..];
+            let (children, included) = overflow_blocks(hidden, &mut room);
+            if included > 0 {
+                let suffix = if included == 1 { "" } else { "s" };
+                blocks.push(json!({
+                    "type": "container", "width": "full",
+                    "title": {"type": "plain_text", "text": format!("{included} more {}{suffix}", list.noun)},
+                    "is_collapsible": true, "default_collapsed": true,
+                    "child_blocks": children,
+                }));
+            }
+            if included < hidden.len() {
+                blocks.push(text_block(&format!(
+                    "{} more on your dashboard",
+                    hidden.len() - included
+                )));
+            }
+        }
+        blocks.push(text_block(foot));
+        blocks
+    }
+}
+
+fn text_block(text: &str) -> Value {
+    json!({"type": "section", "expand": true, "text": {"type": "mrkdwn", "text": text, "verbatim": true}})
+}
+
+/// Pack whole rows so a truncation cannot split a PR link or an escape.
+fn overflow_blocks(rows: &[String], room: &mut usize) -> (Vec<Value>, usize) {
+    let mut children = Vec::new();
+    let mut chunk = String::new();
+    let mut length = 0;
+    let mut included = 0;
+    for row in rows {
+        let size = row.chars().count();
+        if size > SECTION_CHARS || size + 1 > *room {
+            break;
+        }
+        if length > 0 && length + 1 + size > SECTION_CHARS {
+            children.push(text_block(&chunk));
+            chunk.clear();
+            length = 0;
+            if children.len() == 10 {
+                break;
+            }
+        }
+        if length > 0 {
+            chunk.push('\n');
+            length += 1;
+        }
+        chunk.push_str(row);
+        length += size;
+        *room -= size + 1;
+        included += 1;
+    }
+    if !chunk.is_empty() {
+        children.push(text_block(&chunk));
+    }
+    (children, included)
+}
+
+/// The compact personal message used for text-only delivery.
+pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
+    personal_digest(view, person, dashboard, false).text(SECTION_ITEMS)
+}
+
+/// The personal message with accessible text and independently collapsible lists.
+pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value {
+    let digest = personal_digest(view, person, dashboard, true);
+    let text = digest.accessible_text();
+    json!({"blocks": digest.blocks(&text), "text": text})
 }
 
 /// Who a late PR waits on: its author on the author's move, else the
@@ -539,6 +720,134 @@ mod tests {
         assert!(mine[0].contains("|platform#30>"), "{text}");
         assert!(owed[0].contains(" · waiting 4d"), "{text}");
         only_our_links(&text);
+    }
+
+    #[test]
+    fn seven_reviews_keep_their_order_on_both_sides_of_the_disclosure() {
+        let mut view = fixture_view();
+        view.prs = (1..=7)
+            .map(|n| pr_in(&view, n, "review", n as i64, "late"))
+            .chain((8..=11).map(|n| pr_in(&view, n, "self-review", n as i64, "ok")))
+            .chain(std::iter::once(pr_in(&view, 12, "queued", 0, "ok")))
+            .collect();
+        view.prs[0].title = "<!channel> https://example.org".into();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
+            "owes": (1..=7).map(|n| json!({"pr":format!("dashpay/platform#{n}"),"areas":[],"rereview":false})).collect::<Vec<_>>(),
+            "authored": (8..=12).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+            "review_slots":{"dashpay/platform":{"occupied":3,"queued":1,"complete":true}}
+        })).unwrap();
+        let message = person_blocks(&view, &me, BOARD);
+        let blocks = message["blocks"].as_array().unwrap();
+        assert_eq!(blocks.len(), 7);
+        assert!(blocks[0]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .contains(":warning:"));
+        let links = |b: &Value| {
+            b["text"]["text"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    line.split("|platform#")
+                        .nth(1)?
+                        .split('>')
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(links(&blocks[1]), [7, 6, 5]);
+        assert_eq!(links(&blocks[3]), [11, 10, 9]);
+        assert_eq!(links(&blocks[5]), [12]);
+        for (i, title, ids) in [
+            (2, "4 more reviews", vec![4, 3, 2, 1]),
+            (4, "1 more PR", vec![8]),
+        ] {
+            let container = &blocks[i];
+            assert_eq!(container["type"], "container");
+            assert_eq!(container["title"]["text"], title);
+            assert_eq!(container["default_collapsed"], true);
+            assert_eq!(container["is_collapsible"], true);
+            let children = container["child_blocks"].as_array().unwrap();
+            assert_eq!(children.iter().flat_map(links).collect::<Vec<_>>(), ids);
+            for child in children {
+                assert_eq!(child["expand"], true);
+                assert_eq!(child["text"]["verbatim"], true);
+                only_our_links(child["text"]["text"].as_str().unwrap());
+            }
+        }
+        let text = message["text"].as_str().unwrap();
+        assert!(text.contains("&lt;!channel&gt;"));
+        assert_eq!(text.matches("• ").count(), 12);
+        let foot = blocks.last().unwrap()["text"]["text"].as_str().unwrap();
+        assert!(foot.contains("3 of 5 review slots occupied"));
+        assert!(foot.ends_with("|Open your page →>"));
+    }
+
+    #[test]
+    fn overflow_packs_whole_rows_and_leaves_room_for_other_sections() {
+        let mut digest = PersonalDigest {
+            head: "Good morning\n".into(),
+            lists: vec![
+                List {
+                    heading: "Reviews (10)".into(),
+                    items: vec!["é".repeat(900); 10],
+                    noun: "review",
+                },
+                List {
+                    heading: "Your move (1)".into(),
+                    items: vec!["other PR".into()],
+                    noun: "PR",
+                },
+            ],
+            foot: "\n3 slots occupied\n<https://example.org|Open your page →>\n".into(),
+        };
+        let fallback = digest.accessible_text();
+        assert!(fallback.contains("Your move (1)\nother PR") && fallback.ends_with(&digest.foot));
+        let blocks = digest.blocks(&fallback);
+        assert_eq!(blocks[2]["title"]["text"], "7 more reviews");
+        assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 3);
+        digest.lists[0].items.resize(43, "é".repeat(900));
+        let blocks = digest.blocks(&digest.accessible_text());
+        assert_eq!(blocks[2]["title"]["text"], "30 more reviews");
+        assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 10);
+        assert_eq!(blocks[3]["text"]["text"], "10 more on your dashboard");
+        assert!(blocks[4]["text"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("other PR"));
+        digest.lists[0].items[3] = "x".repeat(3001);
+        let blocks = digest.blocks(&digest.accessible_text());
+        assert_eq!(blocks[2]["text"]["text"], "40 more on your dashboard");
+        digest.lists[0].items.truncate(3);
+        assert!(digest.blocks(&digest.accessible_text()).is_empty());
+    }
+
+    #[test]
+    fn a_busy_workspace_keeps_its_section_counts_and_dashboard_link_in_accessible_text() {
+        let mut view = fixture_view();
+        let mut me = view.person("alice").unwrap().clone();
+        for i in 0..62 {
+            let mut repo = view.repos[0].clone();
+            repo.repo = format!("dashpay/{}-{i}", "long-name-".repeat(8));
+            repo.stale = true;
+            me.review_slots
+                .insert(repo.repo.clone(), Default::default());
+            view.repos.push(repo);
+        }
+        let msg = person_blocks(&view, &me, BOARD);
+        let text = msg["text"].as_str().unwrap();
+        assert!(
+            text.chars().count() <= FALLBACK_CHARS,
+            "{} characters",
+            text.chars().count()
+        );
+        assert!(text.contains("Reviews you owe (1)"));
+        assert!(text.contains("63 repositories") && text.contains("62 repositories"));
+        assert!(text.ends_with("|Open your page →>\n"));
     }
 
     #[test]
