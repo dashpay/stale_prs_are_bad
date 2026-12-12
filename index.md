@@ -1,36 +1,36 @@
 ---
 ---
 # PR Hygiene Report
-*Last updated: 2026-12-11 18:24 UTC · commit 6f58b55*
+*Last updated: 2026-12-12 00:23 UTC · commit 6f58b55*
 
 ## Summary
-- Open PRs: **232** (10 clean · 11 CI failing · 8 changes requested · 39 unresolved comments · 7 deferred · 57 draft · 100 stale)
-- PRs needing author action: **46**
-- Total unresolved comments: **325**
-- dashpay/platform: **133** open (8 clean · 8 CI failing · 3 changes requested · 20 unresolved comments · 6 deferred · 23 draft · 65 stale) · engine: 46 draft · 4 ready-for-human · 2 ready-to-merge · 20 waiting-author · 3 waiting-bots · 7 waiting-build · 12 waiting-self-review · 39 no verdict
-- dashpay/rust-dashcore: **40** open (1 clean · 2 CI failing · 4 changes requested · 4 unresolved comments · 0 deferred · 24 draft · 5 stale) · engine: 24 draft · 2 ready-for-human · 7 waiting-author · 1 waiting-bots · 1 waiting-self-review · 5 no verdict
-- dashpay/tenderdash: **31** open (1 clean · 1 CI failing · 1 changes requested · 6 unresolved comments · 0 deferred · 5 draft · 17 stale) · engine: 21 draft · 1 ready-for-human · 3 waiting-author · 2 waiting-build · 3 waiting-self-review · 1 no verdict
+- Open PRs: **229** (10 clean · 13 CI failing · 7 changes requested · 38 unresolved comments · 7 deferred · 55 draft · 99 stale)
+- PRs needing author action: **44**
+- Total unresolved comments: **331**
+- dashpay/platform: **132** open (8 clean · 11 CI failing · 2 changes requested · 17 unresolved comments · 6 deferred · 23 draft · 65 stale) · engine: 46 draft · 4 ready-for-human · 2 ready-to-merge · 18 waiting-author · 1 waiting-bots · 9 waiting-build · 13 waiting-self-review · 39 no verdict
+- dashpay/rust-dashcore: **39** open (1 clean · 1 CI failing · 4 changes requested · 5 unresolved comments · 0 deferred · 24 draft · 4 stale) · engine: 24 draft · 1 ready-for-human · 10 waiting-author · 4 no verdict
+- dashpay/tenderdash: **30** open (1 clean · 1 CI failing · 1 changes requested · 7 unresolved comments · 0 deferred · 3 draft · 17 stale) · engine: 19 draft · 2 ready-for-human · 4 waiting-author · 2 waiting-build · 2 waiting-self-review · 1 no verdict
 - dashpay/grovedb: **8** open (0 clean · 0 CI failing · 0 changes requested · 1 unresolved comments · 0 deferred · 2 draft · 5 stale) · engine: 2 draft · 1 waiting-self-review · 5 no verdict
-- dashpay/dash-evo-tool: **20** open (0 clean · 0 CI failing · 0 changes requested · 8 unresolved comments · 1 deferred · 3 draft · 8 stale) · engine: 4 draft · 3 ready-for-human · 6 waiting-author · 1 waiting-bots · 6 no verdict
+- dashpay/dash-evo-tool: **20** open (0 clean · 0 CI failing · 0 changes requested · 8 unresolved comments · 1 deferred · 3 draft · 8 stale) · engine: 4 draft · 3 ready-for-human · 7 waiting-author · 6 no verdict
 
 ## Scoreboard
 _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc. Click any number to jump to the specific PRs it covers._
 
 | Author | Open | Clean | CI failing | Unresolved Comments | Changes Requested | Deferred | Draft | Stale | Needs action | Ready for human | Total Unresolved Comments | Ready for Review | Δ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| [@Claudius-Maginificent](#claudius-maginificent) | [62](#claudius-maginificent-open) | — | — | [18](#claudius-maginificent-unresolved-comments) | [1](#claudius-maginificent-changes-requested) | [5](#claudius-maginificent-deferred) | [7](#claudius-maginificent-draft) | [31](#claudius-maginificent-stale) | [19](#claudius-maginificent-needs-action) | [4](#claudius-maginificent-ready-for-human) | [92](#claudius-maginificent-unresolved-comments) | — | ↑ 11 |
-| [@QuantumExplorer](#quantumexplorer) | [25](#quantumexplorer-open) | [2](#quantumexplorer-clean) | — | [4](#quantumexplorer-unresolved-comments) | — | — | [1](#quantumexplorer-draft) | [18](#quantumexplorer-stale) | [4](#quantumexplorer-needs-action) | — | [61](#quantumexplorer-unresolved-comments) | [4](#quantumexplorer-ready-for-review) | ↓ 3 |
-| [@lklimek](#lklimek) | [28](#lklimek-open) | [3](#lklimek-clean) | [1](#lklimek-ci-failing) | [4](#lklimek-unresolved-comments) | — | [2](#lklimek-deferred) | [6](#lklimek-draft) | [12](#lklimek-stale) | [4](#lklimek-needs-action) | [2](#lklimek-ready-for-human) | [15](#lklimek-unresolved-comments) | [1](#lklimek-ready-for-review) | ↓ 2 |
-| [@HashEngineering](#hashengineering) | [7](#hashengineering-open) | — | [1](#hashengineering-ci-failing) | [3](#hashengineering-unresolved-comments) | — | — | [1](#hashengineering-draft) | [2](#hashengineering-stale) | [3](#hashengineering-needs-action) | — | [13](#hashengineering-unresolved-comments) | [5](#hashengineering-ready-for-review) | ↑ 1 |
-| [@llbartekll](#llbartekll) | [10](#llbartekll-open) | [1](#llbartekll-clean) | [6](#llbartekll-ci-failing) | [3](#llbartekll-unresolved-comments) | — | — | — | — | [3](#llbartekll-needs-action) | [1](#llbartekll-ready-for-human) | [21](#llbartekll-unresolved-comments) | [5](#llbartekll-ready-for-review) | ↑ 1 |
-| [@ZocoLini](#zocolini) | [11](#zocolini-open) | [1](#zocolini-clean) | [2](#zocolini-ci-failing) | [2](#zocolini-unresolved-comments) | [4](#zocolini-changes-requested) | — | [1](#zocolini-draft) | [1](#zocolini-stale) | [6](#zocolini-needs-action) | [2](#zocolini-ready-for-human) | [3](#zocolini-unresolved-comments) | [7](#zocolini-ready-for-review) | ↑ 1 |
+| [@Claudius-Maginificent](#claudius-maginificent) | [61](#claudius-maginificent-open) | — | — | [18](#claudius-maginificent-unresolved-comments) | [1](#claudius-maginificent-changes-requested) | [5](#claudius-maginificent-deferred) | [6](#claudius-maginificent-draft) | [31](#claudius-maginificent-stale) | [18](#claudius-maginificent-needs-action) | [5](#claudius-maginificent-ready-for-human) | [93](#claudius-maginificent-unresolved-comments) | — | ↑ 9 |
+| [@lklimek](#lklimek) | [28](#lklimek-open) | [3](#lklimek-clean) | [1](#lklimek-ci-failing) | [5](#lklimek-unresolved-comments) | — | [2](#lklimek-deferred) | [5](#lklimek-draft) | [12](#lklimek-stale) | [5](#lklimek-needs-action) | [2](#lklimek-ready-for-human) | [28](#lklimek-unresolved-comments) | [1](#lklimek-ready-for-review) | ↓ 2 |
+| [@QuantumExplorer](#quantumexplorer) | [25](#quantumexplorer-open) | [2](#quantumexplorer-clean) | — | [4](#quantumexplorer-unresolved-comments) | — | — | [1](#quantumexplorer-draft) | [18](#quantumexplorer-stale) | [4](#quantumexplorer-needs-action) | — | [61](#quantumexplorer-unresolved-comments) | [4](#quantumexplorer-ready-for-review) | ↓ 6 |
+| [@ZocoLini](#zocolini) | [10](#zocolini-open) | [1](#zocolini-clean) | [1](#zocolini-ci-failing) | [3](#zocolini-unresolved-comments) | [4](#zocolini-changes-requested) | — | [1](#zocolini-draft) | — | [8](#zocolini-needs-action) | [1](#zocolini-ready-for-human) | [4](#zocolini-unresolved-comments) | [7](#zocolini-ready-for-review) | ↑ 3 |
+| [@llbartekll](#llbartekll) | [10](#llbartekll-open) | [1](#llbartekll-clean) | [6](#llbartekll-ci-failing) | [3](#llbartekll-unresolved-comments) | — | — | — | — | [3](#llbartekll-needs-action) | [1](#llbartekll-ready-for-human) | [21](#llbartekll-unresolved-comments) | [5](#llbartekll-ready-for-review) | ↑ 3 |
 | [@shumkov](#shumkov) | [15](#shumkov-open) | — | [1](#shumkov-ci-failing) | [1](#shumkov-unresolved-comments) | — | — | [4](#shumkov-draft) | [9](#shumkov-stale) | [1](#shumkov-needs-action) | — | [22](#shumkov-unresolved-comments) | [6](#shumkov-ready-for-review) | ↓ 1 |
-| [@romchornyi](#romchornyi) | [12](#romchornyi-open) | — | — | [1](#romchornyi-unresolved-comments) | — | — | [5](#romchornyi-draft) | [6](#romchornyi-stale) | [1](#romchornyi-needs-action) | — | [58](#romchornyi-unresolved-comments) | [4](#romchornyi-ready-for-review) | — |
-| [@xdustinface](#xdustinface) | [14](#xdustinface-open) | — | — | [1](#xdustinface-unresolved-comments) | — | — | [11](#xdustinface-draft) | [2](#xdustinface-stale) | [1](#xdustinface-needs-action) | — | [1](#xdustinface-unresolved-comments) | [1](#xdustinface-ready-for-review) | ↓ 1 |
+| [@HashEngineering](#hashengineering) | [6](#hashengineering-open) | — | [2](#hashengineering-ci-failing) | [1](#hashengineering-unresolved-comments) | — | — | [1](#hashengineering-draft) | [2](#hashengineering-stale) | [1](#hashengineering-needs-action) | — | [9](#hashengineering-unresolved-comments) | [5](#hashengineering-ready-for-review) | ↓ 1 |
 | [@thepastaclaw](#thepastaclaw) | [1](#thepastaclaw-open) | — | — | [1](#thepastaclaw-unresolved-comments) | — | — | — | — | [1](#thepastaclaw-needs-action) | — | [5](#thepastaclaw-unresolved-comments) | — | — |
 | [@ktechmidas](#ktechmidas) | [6](#ktechmidas-open) | — | — | [1](#ktechmidas-unresolved-comments) | [1](#ktechmidas-changes-requested) | — | — | [4](#ktechmidas-stale) | [1](#ktechmidas-needs-action) | — | [3](#ktechmidas-unresolved-comments) | — | — |
-| [@PastaPastaPasta](#pastapastapasta) | [35](#pastapastapasta-open) | [3](#pastapastapasta-clean) | — | — | [1](#pastapastapasta-changes-requested) | — | [19](#pastapastapasta-draft) | [12](#pastapastapasta-stale) | [1](#pastapastapasta-needs-action) | [3](#pastapastapasta-ready-for-human) | [24](#pastapastapasta-unresolved-comments) | — | ↑ 1 |
+| [@xdustinface](#xdustinface) | [14](#xdustinface-open) | — | — | [1](#xdustinface-unresolved-comments) | — | — | [11](#xdustinface-draft) | [2](#xdustinface-stale) | [1](#xdustinface-needs-action) | — | [1](#xdustinface-unresolved-comments) | — | ↓ 2 |
 | [@DCG-Claude](#dcg-claude) | [3](#dcg-claude-open) | — | — | — | [1](#dcg-claude-changes-requested) | — | — | [2](#dcg-claude-stale) | [1](#dcg-claude-needs-action) | — | — | — | — |
+| [@romchornyi](#romchornyi) | [12](#romchornyi-open) | — | [1](#romchornyi-ci-failing) | — | — | — | [5](#romchornyi-draft) | [6](#romchornyi-stale) | — | — | [53](#romchornyi-unresolved-comments) | [4](#romchornyi-ready-for-review) | ↓ 1 |
+| [@PastaPastaPasta](#pastapastapasta) | [35](#pastapastapasta-open) | [3](#pastapastapasta-clean) | [1](#pastapastapasta-ci-failing) | — | — | — | [19](#pastapastapasta-draft) | [12](#pastapastapasta-stale) | — | [3](#pastapastapasta-ready-for-human) | [24](#pastapastapasta-unresolved-comments) | — | — |
 | [@bfoss765](#bfoss765) | [2](#bfoss765-open) | — | — | — | — | — | [2](#bfoss765-draft) | — | — | — | [7](#bfoss765-unresolved-comments) | — | — |
 | [@thephez](#thephez) | [1](#thephez-open) | — | — | — | — | — | — | [1](#thephez-stale) | — | — | — | — | — |
 
@@ -39,7 +39,7 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 <a id="claudius-maginificent"></a>
 ### @Claudius-Maginificent
 <a id="claudius-maginificent-open"></a>
-#### Open (62)
+#### Open (61)
 - [dashpay/dash-evo-tool#1178 fix(tokens): keep JSON export responsive when the file chooser stalls](https://github.com/dashpay/dash-evo-tool/pull/1178) — 15 unresolved (7 CodeRabbit, 8 bot) · 21 days stale · ✋ changes requested · 📝 draft · areas: fallback · Policy: draft
   - Top thread: "🟡 Suggestion: Exercise a publication failure after staging succeeds**" — 21 days old
   - Blocker: Draft PR does not occupy a review slot
@@ -90,11 +90,14 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1701 fix(p2p): bound MConnection socket writes by the pong timeout](https://github.com/dashpay/tenderdash/pull/1701) — 3 unresolved (3 bot) · 1 days stale · areas: fallback · Policy: ready-for-human
   - Top thread: "🟡 Suggestion: The pong-deadline test can pass without writing a pong**" — 1 days old
   - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#5661 feat: decide which identity keys may be disabled in the wallet, not in the mobile apps](https://github.com/dashpay/platform/pull/5661) — 1 unresolved (1 bot) · 17 days stale · 📝 draft · 🐢 targets fix/platform-wallet-dip11-key-rules · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk · Policy: draft
-  - Top thread: "🟡 Suggestion: The last-TRANSFER test passes even if submission checks the pre-refresh key set**" — 17 days old
+- [dashpay/platform#5661 feat: decide which identity keys may be disabled in the wallet, not in the mobile apps](https://github.com/dashpay/platform/pull/5661) — 1 unresolved (1 bot) · 18 days stale · 📝 draft · 🐢 targets fix/platform-wallet-dip11-key-rules · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk · Policy: draft
+  - Top thread: "🟡 Suggestion: The last-TRANSFER test passes even if submission checks the pre-refresh key set**" — 18 days old
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/platform#5660 refactor(dpp): own the contract-bounds verdict for a document create](https://github.com/dashpay/platform/pull/5660) — 2 unresolved (1 CodeRabbit, 1 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 1 days old
+- [dashpay/dash-evo-tool#1333 fix(wallet): send Platform address transfers and withdrawals through platform-wallet](https://github.com/dashpay/dash-evo-tool/pull/1333) — 2 unresolved (1 CodeRabbit, 1 bot) · 0 days stale · areas: fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+- [dashpay/platform#5660 refactor(dpp): own the contract-bounds verdict for a document create](https://github.com/dashpay/platform/pull/5660) — 2 unresolved (1 CodeRabbit, 1 bot) · 2 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 2 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: coderabbitai left review threads unresolved; resolve them
   - Blocker: thepastaclaw left review threads unresolved; resolve them
@@ -102,8 +105,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: SQLite rebuilds and replaces saved platform-node entries during the same load**" — 0 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/rust-dashcore#1640 feat(dash-spv): let tests install an InstantSend quorum cycle](https://github.com/dashpay/rust-dashcore/pull/1640) — 2 unresolved (2 CodeRabbit) · 0 days stale · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+- [dashpay/rust-dashcore#1640 feat(dash-spv): let tests install an InstantSend quorum cycle](https://github.com/dashpay/rust-dashcore/pull/1640) — 2 unresolved (2 CodeRabbit) · 1 days stale · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 1 days old
   - Blocker: coderabbitai left review threads unresolved; resolve them
 - [dashpay/tenderdash#1673 docs(spec): draft segregated witness for transactions](https://github.com/dashpay/tenderdash/pull/1673) — 2 unresolved (2 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-build
   - Top thread: "✅ **Withdrawn** at \`2a7f462e\`; see the replies below." — 0 days old
@@ -121,16 +124,12 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🔴 Blocking: Oversized carried accounts leave edited contact metadata persisted only locally**" — 2 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/dash-evo-tool#1333 fix(wallet): send Platform address transfers and withdrawals through platform-wallet](https://github.com/dashpay/dash-evo-tool/pull/1333) — 1 unresolved (1 CodeRabbit) · 0 days stale · areas: fallback · Policy: waiting-bots
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
-  - Blocker: thepastaclaw has not reported for the current head
-  - Blocker: coderabbitai left review threads unresolved; resolve them
 - [dashpay/platform#6026 feat(platform-wallet): fetch the key references of any masternode](https://github.com/dashpay/platform/pull/6026) — 1 unresolved (1 bot) · 1 days stale · 🔴 CI failing · areas: rs-platform-wallet, rust-sdk · Policy: waiting-author
   - Top thread: "🔴 Blocking: A tracked node can show its original P2SH address after rewards move to a split payout**" — 1 days old
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/tenderdash#1702 fix(consensus): identify blocks by their complete BlockID, not the header hash](https://github.com/dashpay/tenderdash/pull/1702) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-build
+- [dashpay/tenderdash#1702 fix(consensus): identify blocks by their complete BlockID, not the header hash](https://github.com/dashpay/tenderdash/pull/1702) — 1 unresolved (1 bot) · 0 days stale · areas: fallback · Policy: ready-for-human
   - Top thread: "🟡 Suggestion: The light proxy allocates and hashes block bodies too large for the signed part count**" — 0 days old
-  - Blocker: The build must pass before a human is asked
+  - Blocker: Human approval or objection resolution is required
 - [dashpay/dash-evo-tool#1192 feat(identity): claim token rewards from the identity hub](https://github.com/dashpay/dash-evo-tool/pull/1192) — 📝 draft · 🐢 targets feat/identity-hub-tokens · areas: fallback
 - [dashpay/dash-evo-tool#1195 fix(dashpay): recover contact requests this device could not record](https://github.com/dashpay/dash-evo-tool/pull/1195) — ⚠ merge conflict · 📝 draft · 🐢 targets fix/dashpay-contact-info-keys · areas: fallback
 - [dashpay/dash-evo-tool#1217 feat(identity): token detail page in the identity hub](https://github.com/dashpay/dash-evo-tool/pull/1217) — ⚠ merge conflict · 📝 draft · areas: fallback · Policy: draft
@@ -179,17 +178,17 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
 - [dashpay/tenderdash#1704 feat(mempool)!: hold, check and gossip transactions with their witnesses](https://github.com/dashpay/tenderdash/pull/1704) — 🔴 CI failing · 📝 draft · 🐢 targets feat/witness-sidecar-store · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1705 feat(abci)!: pass witnesses through PrepareProposal and ProcessProposal](https://github.com/dashpay/tenderdash/pull/1705) — 🔴 CI failing · 📝 draft · 🐢 targets feat/mempool-witness · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1705 feat(abci)!: pass witnesses through PrepareProposal and ProcessProposal](https://github.com/dashpay/tenderdash/pull/1705) — 📝 draft · 🐢 targets feat/mempool-witness · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1706 feat(consensus)!: require the sidecar before voting on or applying a block](https://github.com/dashpay/tenderdash/pull/1706) — 🔴 CI failing · 📝 draft · 🐢 targets feat/abci-witnesses · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1706 feat(consensus)!: require the sidecar before voting on or applying a block](https://github.com/dashpay/tenderdash/pull/1706) — 📝 draft · 🐢 targets feat/abci-witnesses · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/tenderdash#1707 feat(consensus)!: gossip witness parts](https://github.com/dashpay/tenderdash/pull/1707) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-require-sidecar · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/tenderdash#1708 feat(blocksync)!: sync and validate sidecars from peers that hold them](https://github.com/dashpay/tenderdash/pull/1708) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-gossip-witness · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1709 feat(consensus)!: replay stored blocks with their sidecars at start-up](https://github.com/dashpay/tenderdash/pull/1709) — 🔴 CI failing · 📝 draft · 🐢 targets feat/blocksync-sidecars · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1709 feat(consensus)!: replay stored blocks with their sidecars at start-up](https://github.com/dashpay/tenderdash/pull/1709) — 📝 draft · 🐢 targets feat/blocksync-sidecars · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1710 feat(store)!: prune sidecars outside the retention window](https://github.com/dashpay/tenderdash/pull/1710) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-replay-sidecars · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1710 feat(store)!: prune sidecars outside the retention window](https://github.com/dashpay/tenderdash/pull/1710) — 📝 draft · 🐢 targets feat/consensus-replay-sidecars · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/tenderdash#1711 feat(rpc): serve witnesses and witness bases](https://github.com/dashpay/tenderdash/pull/1711) — 🔴 CI failing · 📝 draft · 🐢 targets feat/store-prune-sidecars · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
@@ -197,11 +196,9 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/tenderdash#1716 feat(blocksync): omit witnesses below an operator's trust anchor](https://github.com/dashpay/tenderdash/pull/1716) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-enable-version-3 · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1717 chore(deps): update Go to 1.27.5 and golang.org/x/net to 0.64.0](https://github.com/dashpay/tenderdash/pull/1717) — 📝 draft · areas: github, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
 
 <a id="claudius-maginificent-needs-action"></a>
-#### Needs action (19)
+#### Needs action (18)
 - [dashpay/platform#6797 fix(platform): check identity creation keys in the layers that own them](https://github.com/dashpay/platform/pull/6797) — 13 unresolved (3 CodeRabbit, 10 bot) · 2 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: rs-drive-abci, dpp, rs-platform-wallet, rs-platform-wallet-ffi, rust-sdk, js-wasm-sdk, fallback · Policy: waiting-author
   - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 2 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
@@ -234,8 +231,11 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1701 fix(p2p): bound MConnection socket writes by the pong timeout](https://github.com/dashpay/tenderdash/pull/1701) — 3 unresolved (3 bot) · 1 days stale · areas: fallback · Policy: ready-for-human
   - Top thread: "🟡 Suggestion: The pong-deadline test can pass without writing a pong**" — 1 days old
   - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#5660 refactor(dpp): own the contract-bounds verdict for a document create](https://github.com/dashpay/platform/pull/5660) — 2 unresolved (1 CodeRabbit, 1 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 1 days old
+- [dashpay/dash-evo-tool#1333 fix(wallet): send Platform address transfers and withdrawals through platform-wallet](https://github.com/dashpay/dash-evo-tool/pull/1333) — 2 unresolved (1 CodeRabbit, 1 bot) · 0 days stale · areas: fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+- [dashpay/platform#5660 refactor(dpp): own the contract-bounds verdict for a document create](https://github.com/dashpay/platform/pull/5660) — 2 unresolved (1 CodeRabbit, 1 bot) · 2 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 2 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: coderabbitai left review threads unresolved; resolve them
   - Blocker: thepastaclaw left review threads unresolved; resolve them
@@ -243,8 +243,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: SQLite rebuilds and replaces saved platform-node entries during the same load**" — 0 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/rust-dashcore#1640 feat(dash-spv): let tests install an InstantSend quorum cycle](https://github.com/dashpay/rust-dashcore/pull/1640) — 2 unresolved (2 CodeRabbit) · 0 days stale · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+- [dashpay/rust-dashcore#1640 feat(dash-spv): let tests install an InstantSend quorum cycle](https://github.com/dashpay/rust-dashcore/pull/1640) — 2 unresolved (2 CodeRabbit) · 1 days stale · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 1 days old
   - Blocker: coderabbitai left review threads unresolved; resolve them
 - [dashpay/tenderdash#1673 docs(spec): draft segregated witness for transactions](https://github.com/dashpay/tenderdash/pull/1673) — 2 unresolved (2 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-build
   - Top thread: "✅ **Withdrawn** at \`2a7f462e\`; see the replies below." — 0 days old
@@ -259,26 +259,22 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🔴 Blocking: Oversized carried accounts leave edited contact metadata persisted only locally**" — 2 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/dash-evo-tool#1333 fix(wallet): send Platform address transfers and withdrawals through platform-wallet](https://github.com/dashpay/dash-evo-tool/pull/1333) — 1 unresolved (1 CodeRabbit) · 0 days stale · areas: fallback · Policy: waiting-bots
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
-  - Blocker: thepastaclaw has not reported for the current head
-  - Blocker: coderabbitai left review threads unresolved; resolve them
 - [dashpay/platform#6026 feat(platform-wallet): fetch the key references of any masternode](https://github.com/dashpay/platform/pull/6026) — 1 unresolved (1 bot) · 1 days stale · 🔴 CI failing · areas: rs-platform-wallet, rust-sdk · Policy: waiting-author
   - Top thread: "🔴 Blocking: A tracked node can show its original P2SH address after rewards move to a split payout**" — 1 days old
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/tenderdash#1702 fix(consensus): identify blocks by their complete BlockID, not the header hash](https://github.com/dashpay/tenderdash/pull/1702) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-build
-  - Top thread: "🟡 Suggestion: The light proxy allocates and hashes block bodies too large for the signed part count**" — 0 days old
-  - Blocker: The build must pass before a human is asked
 - [dashpay/tenderdash#1651 ci(docker): build release images before publication and promote by digest](https://github.com/dashpay/tenderdash/pull/1651) — ✋ changes requested · 🔴 CI failing · areas: github, fallback · Policy: waiting-author
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
 
 <a id="claudius-maginificent-ready-for-human"></a>
-#### Ready for human (4)
+#### Ready for human (5)
 - [dashpay/dash-evo-tool#1338 fix(wallet): keep legacy secret rewrites out of Clear Database](https://github.com/dashpay/dash-evo-tool/pull/1338) — 4 unresolved (4 bot) · 1 days stale · areas: fallback · Policy: ready-for-human
   - Top thread: "🟡 Suggestion: The tests do not check imported-key Unlock when Clear starts first**" — 1 days old
   - Blocker: Human approval or objection resolution is required
 - [dashpay/tenderdash#1701 fix(p2p): bound MConnection socket writes by the pong timeout](https://github.com/dashpay/tenderdash/pull/1701) — 3 unresolved (3 bot) · 1 days stale · areas: fallback · Policy: ready-for-human
   - Top thread: "🟡 Suggestion: The pong-deadline test can pass without writing a pong**" — 1 days old
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/tenderdash#1702 fix(consensus): identify blocks by their complete BlockID, not the header hash](https://github.com/dashpay/tenderdash/pull/1702) — 1 unresolved (1 bot) · 0 days stale · areas: fallback · Policy: ready-for-human
+  - Top thread: "🟡 Suggestion: The light proxy allocates and hashes block bodies too large for the signed part count**" — 0 days old
   - Blocker: Human approval or objection resolution is required
 - [dashpay/dash-evo-tool#1331 fix(tokens): offer Create in the creator footer](https://github.com/dashpay/dash-evo-tool/pull/1331) — 🐢 targets fix/token-creator-draft-problems · areas: fallback · Policy: ready-for-human
   - Blocker: Human approval or objection resolution is required
@@ -321,8 +317,11 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1701 fix(p2p): bound MConnection socket writes by the pong timeout](https://github.com/dashpay/tenderdash/pull/1701) — 3 unresolved (3 bot) · 1 days stale · areas: fallback · Policy: ready-for-human
   - Top thread: "🟡 Suggestion: The pong-deadline test can pass without writing a pong**" — 1 days old
   - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#5660 refactor(dpp): own the contract-bounds verdict for a document create](https://github.com/dashpay/platform/pull/5660) — 2 unresolved (1 CodeRabbit, 1 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 1 days old
+- [dashpay/dash-evo-tool#1333 fix(wallet): send Platform address transfers and withdrawals through platform-wallet](https://github.com/dashpay/dash-evo-tool/pull/1333) — 2 unresolved (1 CodeRabbit, 1 bot) · 0 days stale · areas: fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+- [dashpay/platform#5660 refactor(dpp): own the contract-bounds verdict for a document create](https://github.com/dashpay/platform/pull/5660) — 2 unresolved (1 CodeRabbit, 1 bot) · 2 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 2 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: coderabbitai left review threads unresolved; resolve them
   - Blocker: thepastaclaw left review threads unresolved; resolve them
@@ -330,8 +329,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: SQLite rebuilds and replaces saved platform-node entries during the same load**" — 0 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/rust-dashcore#1640 feat(dash-spv): let tests install an InstantSend quorum cycle](https://github.com/dashpay/rust-dashcore/pull/1640) — 2 unresolved (2 CodeRabbit) · 0 days stale · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+- [dashpay/rust-dashcore#1640 feat(dash-spv): let tests install an InstantSend quorum cycle](https://github.com/dashpay/rust-dashcore/pull/1640) — 2 unresolved (2 CodeRabbit) · 1 days stale · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 1 days old
   - Blocker: coderabbitai left review threads unresolved; resolve them
 - [dashpay/tenderdash#1673 docs(spec): draft segregated witness for transactions](https://github.com/dashpay/tenderdash/pull/1673) — 2 unresolved (2 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-build
   - Top thread: "✅ **Withdrawn** at \`2a7f462e\`; see the replies below." — 0 days old
@@ -346,16 +345,12 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🔴 Blocking: Oversized carried accounts leave edited contact metadata persisted only locally**" — 2 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/dash-evo-tool#1333 fix(wallet): send Platform address transfers and withdrawals through platform-wallet](https://github.com/dashpay/dash-evo-tool/pull/1333) — 1 unresolved (1 CodeRabbit) · 0 days stale · areas: fallback · Policy: waiting-bots
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
-  - Blocker: thepastaclaw has not reported for the current head
-  - Blocker: coderabbitai left review threads unresolved; resolve them
 - [dashpay/platform#6026 feat(platform-wallet): fetch the key references of any masternode](https://github.com/dashpay/platform/pull/6026) — 1 unresolved (1 bot) · 1 days stale · 🔴 CI failing · areas: rs-platform-wallet, rust-sdk · Policy: waiting-author
   - Top thread: "🔴 Blocking: A tracked node can show its original P2SH address after rewards move to a split payout**" — 1 days old
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/tenderdash#1702 fix(consensus): identify blocks by their complete BlockID, not the header hash](https://github.com/dashpay/tenderdash/pull/1702) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-build
+- [dashpay/tenderdash#1702 fix(consensus): identify blocks by their complete BlockID, not the header hash](https://github.com/dashpay/tenderdash/pull/1702) — 1 unresolved (1 bot) · 0 days stale · areas: fallback · Policy: ready-for-human
   - Top thread: "🟡 Suggestion: The light proxy allocates and hashes block bodies too large for the signed part count**" — 0 days old
-  - Blocker: The build must pass before a human is asked
+  - Blocker: Human approval or objection resolution is required
 
 <a id="claudius-maginificent-changes-requested"></a>
 #### Changes Requested (1)
@@ -377,7 +372,7 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Blocker: Draft PR does not occupy a review slot
 
 <a id="claudius-maginificent-draft"></a>
-#### Draft (7)
+#### Draft (6)
 - [dashpay/dash-evo-tool#1178 fix(tokens): keep JSON export responsive when the file chooser stalls](https://github.com/dashpay/dash-evo-tool/pull/1178) — 15 unresolved (7 CodeRabbit, 8 bot) · 21 days stale · ✋ changes requested · 📝 draft · areas: fallback · Policy: draft
   - Top thread: "🟡 Suggestion: Exercise a publication failure after staging succeeds**" — 21 days old
   - Blocker: Draft PR does not occupy a review slot
@@ -394,8 +389,6 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/dash-evo-tool#1339 chore(deps)!: bump dashpay/platform to v5.2-dev e6456e49](https://github.com/dashpay/dash-evo-tool/pull/1339) — 📝 draft · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1717 chore(deps): update Go to 1.27.5 and golang.org/x/net to 0.64.0](https://github.com/dashpay/tenderdash/pull/1717) — 📝 draft · areas: github, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
 
 <a id="claudius-maginificent-stale"></a>
 #### Stale (31)
@@ -408,8 +401,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/platform#5981 refactor(platform-wallet-storage): drop the unreachable rehydration gap-refill guard](https://github.com/dashpay/platform/pull/5981) — 1 unresolved (1 bot) · 23 days stale · ✋ changes requested · 📝 draft · 🐢 targets refactor/platform-node-pool-single-owner · areas: wallet-storage · Policy: draft
   - Top thread: "🔴 Blocking: Preserve script-based ownership after a failed refill**" — 23 days old
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/platform#5661 feat: decide which identity keys may be disabled in the wallet, not in the mobile apps](https://github.com/dashpay/platform/pull/5661) — 1 unresolved (1 bot) · 17 days stale · 📝 draft · 🐢 targets fix/platform-wallet-dip11-key-rules · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk · Policy: draft
-  - Top thread: "🟡 Suggestion: The last-TRANSFER test passes even if submission checks the pre-refresh key set**" — 17 days old
+- [dashpay/platform#5661 feat: decide which identity keys may be disabled in the wallet, not in the mobile apps](https://github.com/dashpay/platform/pull/5661) — 1 unresolved (1 bot) · 18 days stale · 📝 draft · 🐢 targets fix/platform-wallet-dip11-key-rules · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk · Policy: draft
+  - Top thread: "🟡 Suggestion: The last-TRANSFER test passes even if submission checks the pre-refresh key set**" — 18 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/dash-evo-tool#1192 feat(identity): claim token rewards from the identity hub](https://github.com/dashpay/dash-evo-tool/pull/1192) — 📝 draft · 🐢 targets feat/identity-hub-tokens · areas: fallback
 - [dashpay/dash-evo-tool#1195 fix(dashpay): recover contact requests this device could not record](https://github.com/dashpay/dash-evo-tool/pull/1195) — ⚠ merge conflict · 📝 draft · 🐢 targets fix/dashpay-contact-info-keys · areas: fallback
@@ -442,17 +435,17 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/platform#6799 fix(platform-wallet): keep saving notes and spends when the shielded tree is inconsistent](https://github.com/dashpay/platform/pull/6799) — 📝 draft · 🐢 targets fix/platform-wallet-rebuild-host-intents · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk
 - [dashpay/tenderdash#1704 feat(mempool)!: hold, check and gossip transactions with their witnesses](https://github.com/dashpay/tenderdash/pull/1704) — 🔴 CI failing · 📝 draft · 🐢 targets feat/witness-sidecar-store · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1705 feat(abci)!: pass witnesses through PrepareProposal and ProcessProposal](https://github.com/dashpay/tenderdash/pull/1705) — 🔴 CI failing · 📝 draft · 🐢 targets feat/mempool-witness · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1705 feat(abci)!: pass witnesses through PrepareProposal and ProcessProposal](https://github.com/dashpay/tenderdash/pull/1705) — 📝 draft · 🐢 targets feat/mempool-witness · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1706 feat(consensus)!: require the sidecar before voting on or applying a block](https://github.com/dashpay/tenderdash/pull/1706) — 🔴 CI failing · 📝 draft · 🐢 targets feat/abci-witnesses · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1706 feat(consensus)!: require the sidecar before voting on or applying a block](https://github.com/dashpay/tenderdash/pull/1706) — 📝 draft · 🐢 targets feat/abci-witnesses · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/tenderdash#1707 feat(consensus)!: gossip witness parts](https://github.com/dashpay/tenderdash/pull/1707) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-require-sidecar · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/tenderdash#1708 feat(blocksync)!: sync and validate sidecars from peers that hold them](https://github.com/dashpay/tenderdash/pull/1708) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-gossip-witness · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1709 feat(consensus)!: replay stored blocks with their sidecars at start-up](https://github.com/dashpay/tenderdash/pull/1709) — 🔴 CI failing · 📝 draft · 🐢 targets feat/blocksync-sidecars · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1709 feat(consensus)!: replay stored blocks with their sidecars at start-up](https://github.com/dashpay/tenderdash/pull/1709) — 📝 draft · 🐢 targets feat/blocksync-sidecars · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1710 feat(store)!: prune sidecars outside the retention window](https://github.com/dashpay/tenderdash/pull/1710) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-replay-sidecars · areas: fallback · Policy: draft
+- [dashpay/tenderdash#1710 feat(store)!: prune sidecars outside the retention window](https://github.com/dashpay/tenderdash/pull/1710) — 📝 draft · 🐢 targets feat/consensus-replay-sidecars · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/tenderdash#1711 feat(rpc): serve witnesses and witness bases](https://github.com/dashpay/tenderdash/pull/1711) — 🔴 CI failing · 📝 draft · 🐢 targets feat/store-prune-sidecars · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
@@ -461,12 +454,198 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1716 feat(blocksync): omit witnesses below an operator's trust anchor](https://github.com/dashpay/tenderdash/pull/1716) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-enable-version-3 · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 
+<a id="lklimek"></a>
+### @lklimek
+<a id="lklimek-open"></a>
+#### Open (28)
+- [dashpay/platform#6469 fix(platform-wallet): count in-flight blocking persister reads in the shutdown report](https://github.com/dashpay/platform/pull/6469) — 3 unresolved (3 bot) · 8 days stale · 🐢 targets feat/platform-wallet-cancel-asset-lock-finality-wait · areas: rs-platform-wallet, rs-platform-wallet-ffi, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The raw task tracker lets new read paths bypass shutdown admission**" — 8 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 847bb611c36049cf3afb280d32cd2629ca8e9ce7
+- [dashpay/tenderdash#1663 ci: route test parts by a per-slot runner list with hosted fallback](https://github.com/dashpay/tenderdash/pull/1663) — 2 unresolved (2 bot) · 13 days stale · 🔴 CI failing · 📝 draft · areas: github · Policy: draft
+  - Top thread: "🟡 Suggestion: The deferred multi-runner allocation remains an untracked TODO**" — 13 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1671 fix(p2p): bound total receive-path buffer memory with a shared byte budget](https://github.com/dashpay/tenderdash/pull/1671) — 3 unresolved (3 bot) · 4 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: A budget larger than a valid block response can still prevent it from being received**" — 4 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/dash-evo-tool#1254 fix(dpns): hold the balance Platform reserves before it admits a name](https://github.com/dashpay/dash-evo-tool/pull/1254) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🔴 Blocking: The new balance check can block an affordable retry after the preorder was paid**" — 8 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/tenderdash#1696 refactor(state)!: remove the application version from node state](https://github.com/dashpay/tenderdash/pull/1696) — 4 unresolved (4 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-activation · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The node version test never exercises a restart with different advertised and active versions**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1697 feat(types)!: add the witness envelope, the sidecar and their wire schema](https://github.com/dashpay/tenderdash/pull/1697) — 4 unresolved (4 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/remove-node-state-app-version · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The witness commitment helper rejects headers before version 3 instead of ignoring them**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1593 docs(spec): Tenderdash side of the full parameter commitment and app version removal](https://github.com/dashpay/tenderdash/pull/1593) — 3 unresolved (3 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The update acceptance criteria retain scalars that a supplied group resets**" — 0 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 412447e523b609b6942b266d4b6d81e664323063
+- [dashpay/tenderdash#1694 feat(types)!: commit the complete HashedParamsV2 snapshot at consensus version 3](https://github.com/dashpay/tenderdash/pull/1694) — 2 unresolved (2 bot) · 0 days stale · 📝 draft · 🐢 targets feat/consensus-params-v3-validate · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The shared vectors never distinguish proposal and vote timeout deltas**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1695 feat(state)!: require a complete update to activate consensus version 3](https://github.com/dashpay/tenderdash/pull/1695) — 2 unresolved (2 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-hash · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The restart matrix misses recovery after the app has committed the activating block**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/dash-evo-tool#1307 feat(ci): exercise release GUI flows with funded Testnet fixtures](https://github.com/dashpay/dash-evo-tool/pull/1307) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🟡 Suggestion: A malformed identity row can make the report say zero identities were skipped**" — 1 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+- [dashpay/platform#6386 feat(platform-wallet)!: cancel pending asset-lock finality waits](https://github.com/dashpay/platform/pull/6386) — 1 unresolved (1 bot) · 2 days stale · ⚠ merge conflict · areas: rs-platform-wallet, rs-platform-wallet-ffi · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: Cancellation rejects a finality proof on a Built or Broadcast lock before the resume can use it**" — 2 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed e9cff2ae8b7d6dd5bf227022bcd822e46d78dab1
+- [dashpay/tenderdash#1692 feat(types)!: validate and merge consensus parameters for version 3](https://github.com/dashpay/tenderdash/pull/1692) — 1 unresolved (1 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🔴 Blocking: Application replay stops after a quorum-hash change that keeps the same validators**" — 0 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+- [dashpay/platform#5220 fix(platform-wallet)!: replay recorded transaction history on load for every persister](https://github.com/dashpay/platform/pull/5220) — 📝 draft · ⏸ deferred · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk, fallback
+- [dashpay/platform#6396 fix(platform-wallet)!: reject invalid identity key bounds before funding](https://github.com/dashpay/platform/pull/6396) — ⚠ merge conflict · 📝 draft · 🐢 targets fix/platform-wallet-dip11-identity-key-layout · areas: rs-drive-abci, dpp, rs-platform-wallet, fallback
+- [dashpay/platform#6481 fix(platform-wallet): report a note beyond the rebuilt tree as retryable while a scan is pending](https://github.com/dashpay/platform/pull/6481) — 🐢 targets fix/shielded-tree-consistency · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk
+- [dashpay/platform#6482 test(platform-wallet): cover restored spend write-back through the bind path](https://github.com/dashpay/platform/pull/6482) — 📝 draft · 🐢 targets fix/shielded-retryable-witness-after-rebuild · areas: rs-platform-wallet
+- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6670 refactor(dpp): define the key types Platform verifies identity signatures by once, in dpp](https://github.com/dashpay/platform/pull/6670) — areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 8aff6a073e0afc01cbc25324d6152e30b453b33d
+- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6674 feat(platform-wallet): state each operation's signing rule once as a public SigningRequirement](https://github.com/dashpay/platform/pull/6674) — ⚠ merge conflict · 📝 draft · 🐢 targets refactor/dpp-security-level-strongest · areas: rs-platform-wallet · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/platform#6676 ci: scan the commits a pull request adds for secrets with gitleaks](https://github.com/dashpay/platform/pull/6676) — 📝 draft · ⏸ deferred · areas: github · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1448 fix(dash-spv): keep \`QRInfo\` catch-up across cycles](https://github.com/dashpay/rust-dashcore/pull/1448) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1465 feat(key-wallet): find a provider key by its hash](https://github.com/dashpay/rust-dashcore/pull/1465) — 📝 draft · areas: key-wallet · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1466 feat(dash-spv): read the masternode list only while it is current](https://github.com/dashpay/rust-dashcore/pull/1466) — 📝 draft · 🐢 targets feat/provider-key-lookup-by-hash · areas: dash-spv
+- [dashpay/tenderdash#1655 chore(e2e): remove the unused ci network](https://github.com/dashpay/tenderdash/pull/1655) — 🔴 CI failing · areas: fallback · Policy: waiting-build
+  - Blocker: The build must pass before this can merge
+- [dashpay/tenderdash#1672 fix(p2p): bound inbound channel queue memory by bytes](https://github.com/dashpay/tenderdash/pull/1672) — 📝 draft · 🐢 targets fix/p2p-recv-byte-budget · areas: fallback
+- [dashpay/tenderdash#1690 chore(p2p): remove the simple-priority queue and default to priority](https://github.com/dashpay/tenderdash/pull/1690) — ⚠ merge conflict · 📝 draft · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1698 feat(store): store witness sidecars and a witness status beside blocks](https://github.com/dashpay/tenderdash/pull/1698) — 📝 draft · 🐢 targets feat/witness-envelope-schema · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+
+<a id="lklimek-needs-action"></a>
+#### Needs action (5)
+- [dashpay/dash-evo-tool#1254 fix(dpns): hold the balance Platform reserves before it admits a name](https://github.com/dashpay/dash-evo-tool/pull/1254) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🔴 Blocking: The new balance check can block an affordable retry after the preorder was paid**" — 8 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/tenderdash#1593 docs(spec): Tenderdash side of the full parameter commitment and app version removal](https://github.com/dashpay/tenderdash/pull/1593) — 3 unresolved (3 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The update acceptance criteria retain scalars that a supplied group resets**" — 0 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 412447e523b609b6942b266d4b6d81e664323063
+- [dashpay/dash-evo-tool#1307 feat(ci): exercise release GUI flows with funded Testnet fixtures](https://github.com/dashpay/dash-evo-tool/pull/1307) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🟡 Suggestion: A malformed identity row can make the report say zero identities were skipped**" — 1 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+- [dashpay/platform#6386 feat(platform-wallet)!: cancel pending asset-lock finality waits](https://github.com/dashpay/platform/pull/6386) — 1 unresolved (1 bot) · 2 days stale · ⚠ merge conflict · areas: rs-platform-wallet, rs-platform-wallet-ffi · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: Cancellation rejects a finality proof on a Built or Broadcast lock before the resume can use it**" — 2 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed e9cff2ae8b7d6dd5bf227022bcd822e46d78dab1
+- [dashpay/tenderdash#1692 feat(types)!: validate and merge consensus parameters for version 3](https://github.com/dashpay/tenderdash/pull/1692) — 1 unresolved (1 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🔴 Blocking: Application replay stops after a quorum-hash change that keeps the same validators**" — 0 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+
+<a id="lklimek-ready-for-human"></a>
+#### Ready for human (2)
+- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+
+<a id="lklimek-unresolved-comments"></a>
+#### Unresolved Comments (5)
+- [dashpay/dash-evo-tool#1254 fix(dpns): hold the balance Platform reserves before it admits a name](https://github.com/dashpay/dash-evo-tool/pull/1254) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🔴 Blocking: The new balance check can block an affordable retry after the preorder was paid**" — 8 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/tenderdash#1593 docs(spec): Tenderdash side of the full parameter commitment and app version removal](https://github.com/dashpay/tenderdash/pull/1593) — 3 unresolved (3 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The update acceptance criteria retain scalars that a supplied group resets**" — 0 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 412447e523b609b6942b266d4b6d81e664323063
+- [dashpay/dash-evo-tool#1307 feat(ci): exercise release GUI flows with funded Testnet fixtures](https://github.com/dashpay/dash-evo-tool/pull/1307) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🟡 Suggestion: A malformed identity row can make the report say zero identities were skipped**" — 1 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+- [dashpay/platform#6386 feat(platform-wallet)!: cancel pending asset-lock finality waits](https://github.com/dashpay/platform/pull/6386) — 1 unresolved (1 bot) · 2 days stale · ⚠ merge conflict · areas: rs-platform-wallet, rs-platform-wallet-ffi · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: Cancellation rejects a finality proof on a Built or Broadcast lock before the resume can use it**" — 2 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed e9cff2ae8b7d6dd5bf227022bcd822e46d78dab1
+- [dashpay/tenderdash#1692 feat(types)!: validate and merge consensus parameters for version 3](https://github.com/dashpay/tenderdash/pull/1692) — 1 unresolved (1 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
+  - Top thread: "🔴 Blocking: Application replay stops after a quorum-hash change that keeps the same validators**" — 0 days old
+  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+
+<a id="lklimek-ci-failing"></a>
+#### CI Failing (1)
+- [dashpay/tenderdash#1655 chore(e2e): remove the unused ci network](https://github.com/dashpay/tenderdash/pull/1655) — 🔴 CI failing · areas: fallback · Policy: waiting-build
+  - Blocker: The build must pass before this can merge
+
+<a id="lklimek-deferred"></a>
+#### Deferred (2)
+- [dashpay/platform#5220 fix(platform-wallet)!: replay recorded transaction history on load for every persister](https://github.com/dashpay/platform/pull/5220) — 📝 draft · ⏸ deferred · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk, fallback
+- [dashpay/platform#6676 ci: scan the commits a pull request adds for secrets with gitleaks](https://github.com/dashpay/platform/pull/6676) — 📝 draft · ⏸ deferred · areas: github · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+
+<a id="lklimek-draft"></a>
+#### Draft (5)
+- [dashpay/tenderdash#1663 ci: route test parts by a per-slot runner list with hosted fallback](https://github.com/dashpay/tenderdash/pull/1663) — 2 unresolved (2 bot) · 13 days stale · 🔴 CI failing · 📝 draft · areas: github · Policy: draft
+  - Top thread: "🟡 Suggestion: The deferred multi-runner allocation remains an untracked TODO**" — 13 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1671 fix(p2p): bound total receive-path buffer memory with a shared byte budget](https://github.com/dashpay/tenderdash/pull/1671) — 3 unresolved (3 bot) · 4 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: A budget larger than a valid block response can still prevent it from being received**" — 4 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1448 fix(dash-spv): keep \`QRInfo\` catch-up across cycles](https://github.com/dashpay/rust-dashcore/pull/1448) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1465 feat(key-wallet): find a provider key by its hash](https://github.com/dashpay/rust-dashcore/pull/1465) — 📝 draft · areas: key-wallet · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1690 chore(p2p): remove the simple-priority queue and default to priority](https://github.com/dashpay/tenderdash/pull/1690) — ⚠ merge conflict · 📝 draft · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+
+<a id="lklimek-stale"></a>
+#### Stale (12)
+- [dashpay/platform#6469 fix(platform-wallet): count in-flight blocking persister reads in the shutdown report](https://github.com/dashpay/platform/pull/6469) — 3 unresolved (3 bot) · 8 days stale · 🐢 targets feat/platform-wallet-cancel-asset-lock-finality-wait · areas: rs-platform-wallet, rs-platform-wallet-ffi, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The raw task tracker lets new read paths bypass shutdown admission**" — 8 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 847bb611c36049cf3afb280d32cd2629ca8e9ce7
+- [dashpay/tenderdash#1696 refactor(state)!: remove the application version from node state](https://github.com/dashpay/tenderdash/pull/1696) — 4 unresolved (4 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-activation · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The node version test never exercises a restart with different advertised and active versions**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1697 feat(types)!: add the witness envelope, the sidecar and their wire schema](https://github.com/dashpay/tenderdash/pull/1697) — 4 unresolved (4 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/remove-node-state-app-version · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The witness commitment helper rejects headers before version 3 instead of ignoring them**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1694 feat(types)!: commit the complete HashedParamsV2 snapshot at consensus version 3](https://github.com/dashpay/tenderdash/pull/1694) — 2 unresolved (2 bot) · 0 days stale · 📝 draft · 🐢 targets feat/consensus-params-v3-validate · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The shared vectors never distinguish proposal and vote timeout deltas**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/tenderdash#1695 feat(state)!: require a complete update to activate consensus version 3](https://github.com/dashpay/tenderdash/pull/1695) — 2 unresolved (2 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-hash · areas: fallback · Policy: draft
+  - Top thread: "🟡 Suggestion: The restart matrix misses recovery after the app has committed the activating block**" — 0 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/platform#6396 fix(platform-wallet)!: reject invalid identity key bounds before funding](https://github.com/dashpay/platform/pull/6396) — ⚠ merge conflict · 📝 draft · 🐢 targets fix/platform-wallet-dip11-identity-key-layout · areas: rs-drive-abci, dpp, rs-platform-wallet, fallback
+- [dashpay/platform#6481 fix(platform-wallet): report a note beyond the rebuilt tree as retryable while a scan is pending](https://github.com/dashpay/platform/pull/6481) — 🐢 targets fix/shielded-tree-consistency · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk
+- [dashpay/platform#6482 test(platform-wallet): cover restored spend write-back through the bind path](https://github.com/dashpay/platform/pull/6482) — 📝 draft · 🐢 targets fix/shielded-retryable-witness-after-rebuild · areas: rs-platform-wallet
+- [dashpay/platform#6674 feat(platform-wallet): state each operation's signing rule once as a public SigningRequirement](https://github.com/dashpay/platform/pull/6674) — ⚠ merge conflict · 📝 draft · 🐢 targets refactor/dpp-security-level-strongest · areas: rs-platform-wallet · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1466 feat(dash-spv): read the masternode list only while it is current](https://github.com/dashpay/rust-dashcore/pull/1466) — 📝 draft · 🐢 targets feat/provider-key-lookup-by-hash · areas: dash-spv
+- [dashpay/tenderdash#1672 fix(p2p): bound inbound channel queue memory by bytes](https://github.com/dashpay/tenderdash/pull/1672) — 📝 draft · 🐢 targets fix/p2p-recv-byte-budget · areas: fallback
+- [dashpay/tenderdash#1698 feat(store): store witness sidecars and a witness status beside blocks](https://github.com/dashpay/tenderdash/pull/1698) — 📝 draft · 🐢 targets feat/witness-envelope-schema · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+
+<a id="lklimek-clean"></a>
+#### Clean (3)
+- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6670 refactor(dpp): define the key types Platform verifies identity signatures by once, in dpp](https://github.com/dashpay/platform/pull/6670) — areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 8aff6a073e0afc01cbc25324d6152e30b453b33d
+- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+
+<a id="lklimek-ready-for-review"></a>
+#### Ready for Review (1)
+- [dashpay/platform#5934 fix(platform-wallet): own the shielded coordinator and wipe host rows inside Clear](https://github.com/dashpay/platform/pull/5934) — by @PastaPastaPasta · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+
 <a id="quantumexplorer"></a>
 ### @QuantumExplorer
 <a id="quantumexplorer-open"></a>
 #### Open (25)
-- [dashpay/tenderdash#1583 feat(consensus)!: recover a beacon from prevotes and sign precommits over the randomness-applied app hash](https://github.com/dashpay/tenderdash/pull/1583) — 14 unresolved (6 human, 8 bot) · 9 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/abci-apply-block-randomness · areas: fallback · Policy: draft
-  - Top thread: "DOC-002** · LOW — **Specs and vote_signer comment contradict consensus-version-3 behavior (ExtendVote, StateID, round-sk…" — 9 days old
+- [dashpay/tenderdash#1583 feat(consensus)!: recover a beacon from prevotes and sign precommits over the randomness-applied app hash](https://github.com/dashpay/tenderdash/pull/1583) — 14 unresolved (6 human, 8 bot) · 10 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/abci-apply-block-randomness · areas: fallback · Policy: draft
+  - Top thread: "DOC-002** · LOW — **Specs and vote_signer comment contradict consensus-version-3 behavior (ExtendVote, StateID, round-sk…" — 10 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#5750 feat(platform)!: random token transfer and mint amounts](https://github.com/dashpay/platform/pull/5750) — 12 unresolved (12 bot) · 38 days stale · 🔴 CI failing · 🐢 targets claude/platform-tenderdash-randomness-149e4e · areas: rs-drive, dpp, rs-platform-wallet, rust-sdk, rust-sdk-ffi, fallback
   - Top thread: "✅ **Resolved** at \`f8fcc8fd\`; see the replies below." — 38 days old
@@ -474,8 +653,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "✅ **Resolved** at \`0ead2b47\`; see the replies below." — 38 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#5753 feat(drive-abci)!: apply block randomness through the ApplyBlockRandomness ABCI method](https://github.com/dashpay/platform/pull/5753) — 6 unresolved (6 bot) · 37 days stale · ✋ changes requested · 🔴 CI failing · 🐢 targets claude/random-token-amounts · areas: rs-drive, rs-drive-abci, dpp, fallback
-  - Top thread: "🟡 Suggestion: Exercise the protocol upgrade with signed commits**" — 37 days old
+- [dashpay/platform#5753 feat(drive-abci)!: apply block randomness through the ApplyBlockRandomness ABCI method](https://github.com/dashpay/platform/pull/5753) — 6 unresolved (6 bot) · 38 days stale · ✋ changes requested · 🔴 CI failing · 🐢 targets claude/random-token-amounts · areas: rs-drive, rs-drive-abci, dpp, fallback
+  - Top thread: "🟡 Suggestion: Exercise the protocol upgrade with signed commits**" — 38 days old
 - [dashpay/platform#5529 feat(platform)!: token marketplace listings (PV17)](https://github.com/dashpay/platform/pull/5529) — 6 unresolved (6 bot) · 6 days stale · ✋ changes requested · 🐢 targets v5.3-dev · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, system-contracts, kotlin-sdk, sdk-parity, fallback · Policy: waiting-self-review
   - Top thread: "🟡 Suggestion: The pre-PV17 escrow test counts an unreadable parent as a missing child**" — 6 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed 38ccca0659a6620b09b51d3a0ca327e7454c0ae1
@@ -484,8 +663,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1582 feat(abci)!: add the ApplyBlockRandomness method and commit beacon fields](https://github.com/dashpay/tenderdash/pull/1582) — 1 unresolved (1 bot) · 35 days stale · areas: fallback · Policy: waiting-author
   - Top thread: "✅ **Resolved** at \`cd6b4ec8\`; see the replies below." — 35 days old
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#6845 feat(platform)!: add a key exchange system contract at protocol version 16](https://github.com/dashpay/platform/pull/6845) — 2 unresolved (2 bot) · 0 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rust-sdk, rust-sdk-ffi, js-wasm-sdk, system-contracts, github, claude, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: A valid recovery tag does not identify a particular exchange document**" — 0 days old
+- [dashpay/platform#6845 feat(platform)!: add a key exchange system contract at protocol version 16](https://github.com/dashpay/platform/pull/6845) — 2 unresolved (2 bot) · 1 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rust-sdk, rust-sdk-ffi, js-wasm-sdk, system-contracts, github, claude, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: A valid recovery tag does not identify a particular exchange document**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed 288bb4dd1516ade666cd7c092b76ec4954500460
 - [dashpay/platform#5531 feat(platform)!: record token marketplace events in token history (PV17)](https://github.com/dashpay/platform/pull/5531) — 1 unresolved (1 bot) · 5 days stale · 🐢 targets claude/token-market-offers · areas: rs-drive, rs-drive-abci, dpp, system-contracts, fallback
   - Top thread: "🟡 Suggestion: The direct PV13-to-PV17 upgrade test skips the post-commit history write**" — 5 days old
@@ -497,10 +676,10 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: Scanning in storage order can still miss a late payment if its unseen tag was dropped**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed ed2deee783ac639d991fb077787de8d9c98ae430
   - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/platform#6840 feat(platform-wallet): send and read contact requests that name a key exchange](https://github.com/dashpay/platform/pull/6840) — 1 unresolved (1 bot) · 0 days stale · ✋ changes requested · 🐢 targets feat/dashpay-hybrid-contact-request-client · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, rust-sdk, rust-sdk-ffi, fallback
-  - Top thread: "🔴 Blocking: A private request after a public V2 request can cost a fee without changing how either wallet handles the co…" — 0 days old
-- [dashpay/platform#6863 feat(platform)!: private document types in buckets at protocol version 16](https://github.com/dashpay/platform/pull/6863) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The schema builder’s uncapped protocol-15 behavior is missing from the replay notes and tests**" — 0 days old
+- [dashpay/platform#6840 feat(platform-wallet): send and read contact requests that name a key exchange](https://github.com/dashpay/platform/pull/6840) — 1 unresolved (1 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · 🐢 targets feat/dashpay-hybrid-contact-request-client · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, rust-sdk, rust-sdk-ffi, fallback
+  - Top thread: "🔴 Blocking: A private request after a public V2 request can cost a fee without changing how either wallet handles the co…" — 1 days old
+- [dashpay/platform#6863 feat(platform)!: private document types in buckets at protocol version 16](https://github.com/dashpay/platform/pull/6863) — 1 unresolved (1 bot) · 1 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The schema builder’s uncapped protocol-15 behavior is missing from the replay notes and tests**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed d21d20f6aaed5a756adcf83aa658513ea1f4247d
 - [dashpay/grovedb#1094 PERF-03-F5: a seeded hasher for the maps of a write](https://github.com/dashpay/grovedb/pull/1094) — 🐢 targets feat/LigninDB · areas: fallback
 - [dashpay/grovedb#1101 GROVE-11: grove version 6 is listed, with the tests that follow the latest version and its corpus (third of three)](https://github.com/dashpay/grovedb/pull/1101) — ✋ changes requested · 🔴 CI failing · 🐢 targets feat/LigninDB · areas: github, fallback
@@ -524,15 +703,15 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1582 feat(abci)!: add the ApplyBlockRandomness method and commit beacon fields](https://github.com/dashpay/tenderdash/pull/1582) — 1 unresolved (1 bot) · 35 days stale · areas: fallback · Policy: waiting-author
   - Top thread: "✅ **Resolved** at \`cd6b4ec8\`; see the replies below." — 35 days old
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#6845 feat(platform)!: add a key exchange system contract at protocol version 16](https://github.com/dashpay/platform/pull/6845) — 2 unresolved (2 bot) · 0 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rust-sdk, rust-sdk-ffi, js-wasm-sdk, system-contracts, github, claude, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: A valid recovery tag does not identify a particular exchange document**" — 0 days old
+- [dashpay/platform#6845 feat(platform)!: add a key exchange system contract at protocol version 16](https://github.com/dashpay/platform/pull/6845) — 2 unresolved (2 bot) · 1 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rust-sdk, rust-sdk-ffi, js-wasm-sdk, system-contracts, github, claude, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: A valid recovery tag does not identify a particular exchange document**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed 288bb4dd1516ade666cd7c092b76ec4954500460
 - [dashpay/grovedb#1104 docs(book): sync the quantum cryptography chapter's translations](https://github.com/dashpay/grovedb/pull/1104) — 1 unresolved (1 bot) · 1 days stale · areas: fallback · Policy: waiting-self-review
   - Top thread: "🟡 Suggestion: Scanning in storage order can still miss a late payment if its unseen tag was dropped**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed ed2deee783ac639d991fb077787de8d9c98ae430
   - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/platform#6863 feat(platform)!: private document types in buckets at protocol version 16](https://github.com/dashpay/platform/pull/6863) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The schema builder’s uncapped protocol-15 behavior is missing from the replay notes and tests**" — 0 days old
+- [dashpay/platform#6863 feat(platform)!: private document types in buckets at protocol version 16](https://github.com/dashpay/platform/pull/6863) — 1 unresolved (1 bot) · 1 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The schema builder’s uncapped protocol-15 behavior is missing from the replay notes and tests**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed d21d20f6aaed5a756adcf83aa658513ea1f4247d
 
 <a id="quantumexplorer-unresolved-comments"></a>
@@ -540,15 +719,15 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1582 feat(abci)!: add the ApplyBlockRandomness method and commit beacon fields](https://github.com/dashpay/tenderdash/pull/1582) — 1 unresolved (1 bot) · 35 days stale · areas: fallback · Policy: waiting-author
   - Top thread: "✅ **Resolved** at \`cd6b4ec8\`; see the replies below." — 35 days old
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#6845 feat(platform)!: add a key exchange system contract at protocol version 16](https://github.com/dashpay/platform/pull/6845) — 2 unresolved (2 bot) · 0 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rust-sdk, rust-sdk-ffi, js-wasm-sdk, system-contracts, github, claude, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: A valid recovery tag does not identify a particular exchange document**" — 0 days old
+- [dashpay/platform#6845 feat(platform)!: add a key exchange system contract at protocol version 16](https://github.com/dashpay/platform/pull/6845) — 2 unresolved (2 bot) · 1 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rust-sdk, rust-sdk-ffi, js-wasm-sdk, system-contracts, github, claude, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: A valid recovery tag does not identify a particular exchange document**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed 288bb4dd1516ade666cd7c092b76ec4954500460
 - [dashpay/grovedb#1104 docs(book): sync the quantum cryptography chapter's translations](https://github.com/dashpay/grovedb/pull/1104) — 1 unresolved (1 bot) · 1 days stale · areas: fallback · Policy: waiting-self-review
   - Top thread: "🟡 Suggestion: Scanning in storage order can still miss a late payment if its unseen tag was dropped**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed ed2deee783ac639d991fb077787de8d9c98ae430
   - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/platform#6863 feat(platform)!: private document types in buckets at protocol version 16](https://github.com/dashpay/platform/pull/6863) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The schema builder’s uncapped protocol-15 behavior is missing from the replay notes and tests**" — 0 days old
+- [dashpay/platform#6863 feat(platform)!: private document types in buckets at protocol version 16](https://github.com/dashpay/platform/pull/6863) — 1 unresolved (1 bot) · 1 days stale · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, fallback · Policy: waiting-self-review
+  - Top thread: "🟡 Suggestion: The schema builder’s uncapped protocol-15 behavior is missing from the replay notes and tests**" — 1 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed d21d20f6aaed5a756adcf83aa658513ea1f4247d
 
 <a id="quantumexplorer-draft"></a>
@@ -558,8 +737,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 
 <a id="quantumexplorer-stale"></a>
 #### Stale (18)
-- [dashpay/tenderdash#1583 feat(consensus)!: recover a beacon from prevotes and sign precommits over the randomness-applied app hash](https://github.com/dashpay/tenderdash/pull/1583) — 14 unresolved (6 human, 8 bot) · 9 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/abci-apply-block-randomness · areas: fallback · Policy: draft
-  - Top thread: "DOC-002** · LOW — **Specs and vote_signer comment contradict consensus-version-3 behavior (ExtendVote, StateID, round-sk…" — 9 days old
+- [dashpay/tenderdash#1583 feat(consensus)!: recover a beacon from prevotes and sign precommits over the randomness-applied app hash](https://github.com/dashpay/tenderdash/pull/1583) — 14 unresolved (6 human, 8 bot) · 10 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · 🐢 targets feat/abci-apply-block-randomness · areas: fallback · Policy: draft
+  - Top thread: "DOC-002** · LOW — **Specs and vote_signer comment contradict consensus-version-3 behavior (ExtendVote, StateID, round-sk…" — 10 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#5750 feat(platform)!: random token transfer and mint amounts](https://github.com/dashpay/platform/pull/5750) — 12 unresolved (12 bot) · 38 days stale · 🔴 CI failing · 🐢 targets claude/platform-tenderdash-randomness-149e4e · areas: rs-drive, dpp, rs-platform-wallet, rust-sdk, rust-sdk-ffi, fallback
   - Top thread: "✅ **Resolved** at \`f8fcc8fd\`; see the replies below." — 38 days old
@@ -567,8 +746,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "✅ **Resolved** at \`0ead2b47\`; see the replies below." — 38 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#5753 feat(drive-abci)!: apply block randomness through the ApplyBlockRandomness ABCI method](https://github.com/dashpay/platform/pull/5753) — 6 unresolved (6 bot) · 37 days stale · ✋ changes requested · 🔴 CI failing · 🐢 targets claude/random-token-amounts · areas: rs-drive, rs-drive-abci, dpp, fallback
-  - Top thread: "🟡 Suggestion: Exercise the protocol upgrade with signed commits**" — 37 days old
+- [dashpay/platform#5753 feat(drive-abci)!: apply block randomness through the ApplyBlockRandomness ABCI method](https://github.com/dashpay/platform/pull/5753) — 6 unresolved (6 bot) · 38 days stale · ✋ changes requested · 🔴 CI failing · 🐢 targets claude/random-token-amounts · areas: rs-drive, rs-drive-abci, dpp, fallback
+  - Top thread: "🟡 Suggestion: Exercise the protocol upgrade with signed commits**" — 38 days old
 - [dashpay/platform#5529 feat(platform)!: token marketplace listings (PV17)](https://github.com/dashpay/platform/pull/5529) — 6 unresolved (6 bot) · 6 days stale · ✋ changes requested · 🐢 targets v5.3-dev · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, system-contracts, kotlin-sdk, sdk-parity, fallback · Policy: waiting-self-review
   - Top thread: "🟡 Suggestion: The pre-PV17 escrow test counts an unreadable parent as a missing child**" — 6 days old
   - Blocker: Author must tick the Self-review box or post /self-reviewed 38ccca0659a6620b09b51d3a0ca327e7454c0ae1
@@ -580,8 +759,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: The frozen-account example shows listing escrow left behind at PV16, before listings exist**" — 5 days old
 - [dashpay/platform#5751 feat(sdk): random token amounts in wasm-sdk and js-evo-sdk](https://github.com/dashpay/platform/pull/5751) — 1 unresolved (1 bot) · 5 days stale · 🐢 targets claude/random-token-amounts · areas: js-wasm-sdk
   - Top thread: "🟡 Suggestion: The JavaScript docs don’t distinguish protocol 17 from random-amount activation**" — 5 days old
-- [dashpay/platform#6840 feat(platform-wallet): send and read contact requests that name a key exchange](https://github.com/dashpay/platform/pull/6840) — 1 unresolved (1 bot) · 0 days stale · ✋ changes requested · 🐢 targets feat/dashpay-hybrid-contact-request-client · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, rust-sdk, rust-sdk-ffi, fallback
-  - Top thread: "🔴 Blocking: A private request after a public V2 request can cost a fee without changing how either wallet handles the co…" — 0 days old
+- [dashpay/platform#6840 feat(platform-wallet): send and read contact requests that name a key exchange](https://github.com/dashpay/platform/pull/6840) — 1 unresolved (1 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · 🐢 targets feat/dashpay-hybrid-contact-request-client · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, rust-sdk, rust-sdk-ffi, fallback
+  - Top thread: "🔴 Blocking: A private request after a public V2 request can cost a fee without changing how either wallet handles the co…" — 1 days old
 - [dashpay/grovedb#1094 PERF-03-F5: a seeded hasher for the maps of a write](https://github.com/dashpay/grovedb/pull/1094) — 🐢 targets feat/LigninDB · areas: fallback
 - [dashpay/grovedb#1101 GROVE-11: grove version 6 is listed, with the tests that follow the latest version and its corpus (third of three)](https://github.com/dashpay/grovedb/pull/1101) — ✋ changes requested · 🔴 CI failing · 🐢 targets feat/LigninDB · areas: github, fallback
 - [dashpay/platform#4730 feat(platform)!: delta-based data contract update transition for protocol version 15](https://github.com/dashpay/platform/pull/4730) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · 🐢 targets v5.3-dev · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, fallback · Policy: draft
@@ -611,247 +790,129 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/platform#6814 fix(platform-wallet)!: use the wallet's P2PQKH addresses only from protocol version 16](https://github.com/dashpay/platform/pull/6814) — by @llbartekll · areas: rs-platform-wallet, fallback · Policy: ready-for-human
   - Blocker: Human approval or objection resolution is required
 
-<a id="lklimek"></a>
-### @lklimek
-<a id="lklimek-open"></a>
-#### Open (28)
-- [dashpay/platform#6469 fix(platform-wallet): count in-flight blocking persister reads in the shutdown report](https://github.com/dashpay/platform/pull/6469) — 3 unresolved (3 bot) · 8 days stale · 🐢 targets feat/platform-wallet-cancel-asset-lock-finality-wait · areas: rs-platform-wallet, rs-platform-wallet-ffi, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The raw task tracker lets new read paths bypass shutdown admission**" — 8 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 847bb611c36049cf3afb280d32cd2629ca8e9ce7
-- [dashpay/tenderdash#1663 ci: route test parts by a per-slot runner list with hosted fallback](https://github.com/dashpay/tenderdash/pull/1663) — 2 unresolved (2 bot) · 12 days stale · 🔴 CI failing · 📝 draft · areas: github · Policy: draft
-  - Top thread: "🟡 Suggestion: The deferred multi-runner allocation remains an untracked TODO**" — 12 days old
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1671 fix(p2p): bound total receive-path buffer memory with a shared byte budget](https://github.com/dashpay/tenderdash/pull/1671) — 3 unresolved (3 bot) · 4 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
-  - Top thread: "🟡 Suggestion: A budget larger than a valid block response can still prevent it from being received**" — 4 days old
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/dash-evo-tool#1254 fix(dpns): hold the balance Platform reserves before it admits a name](https://github.com/dashpay/dash-evo-tool/pull/1254) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
-  - Top thread: "🔴 Blocking: The new balance check can block an affordable retry after the preorder was paid**" — 8 days old
-  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/tenderdash#1593 docs(spec): Tenderdash side of the full parameter commitment and app version removal](https://github.com/dashpay/tenderdash/pull/1593) — 3 unresolved (3 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The update acceptance criteria retain scalars that a supplied group resets**" — 0 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 412447e523b609b6942b266d4b6d81e664323063
-- [dashpay/dash-evo-tool#1307 feat(ci): exercise release GUI flows with funded Testnet fixtures](https://github.com/dashpay/dash-evo-tool/pull/1307) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
-  - Top thread: "🟡 Suggestion: A malformed identity row can make the report say zero identities were skipped**" — 1 days old
-  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
-- [dashpay/platform#6386 feat(platform-wallet)!: cancel pending asset-lock finality waits](https://github.com/dashpay/platform/pull/6386) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · areas: rs-platform-wallet, rs-platform-wallet-ffi · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: Cancellation rejects a finality proof on a Built or Broadcast lock before the resume can use it**" — 1 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed e9cff2ae8b7d6dd5bf227022bcd822e46d78dab1
-- [dashpay/platform#5220 fix(platform-wallet)!: replay recorded transaction history on load for every persister](https://github.com/dashpay/platform/pull/5220) — 📝 draft · ⏸ deferred · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk, fallback
-- [dashpay/platform#6396 fix(platform-wallet)!: reject invalid identity key bounds before funding](https://github.com/dashpay/platform/pull/6396) — ⚠ merge conflict · 📝 draft · 🐢 targets fix/platform-wallet-dip11-identity-key-layout · areas: rs-drive-abci, dpp, rs-platform-wallet, fallback
-- [dashpay/platform#6481 fix(platform-wallet): report a note beyond the rebuilt tree as retryable while a scan is pending](https://github.com/dashpay/platform/pull/6481) — 🐢 targets fix/shielded-tree-consistency · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk
-- [dashpay/platform#6482 test(platform-wallet): cover restored spend write-back through the bind path](https://github.com/dashpay/platform/pull/6482) — 📝 draft · 🐢 targets fix/shielded-retryable-witness-after-rebuild · areas: rs-platform-wallet
-- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6670 refactor(dpp): define the key types Platform verifies identity signatures by once, in dpp](https://github.com/dashpay/platform/pull/6670) — areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 8aff6a073e0afc01cbc25324d6152e30b453b33d
-- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6674 feat(platform-wallet): state each operation's signing rule once as a public SigningRequirement](https://github.com/dashpay/platform/pull/6674) — ⚠ merge conflict · 📝 draft · 🐢 targets refactor/dpp-security-level-strongest · areas: rs-platform-wallet · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/platform#6676 ci: scan the commits a pull request adds for secrets with gitleaks](https://github.com/dashpay/platform/pull/6676) — 📝 draft · ⏸ deferred · areas: github · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1448 fix(dash-spv): keep \`QRInfo\` catch-up across cycles](https://github.com/dashpay/rust-dashcore/pull/1448) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1465 feat(key-wallet): find a provider key by its hash](https://github.com/dashpay/rust-dashcore/pull/1465) — 📝 draft · areas: key-wallet · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1466 feat(dash-spv): read the masternode list only while it is current](https://github.com/dashpay/rust-dashcore/pull/1466) — 📝 draft · 🐢 targets feat/provider-key-lookup-by-hash · areas: dash-spv
-- [dashpay/tenderdash#1655 chore(e2e): remove the unused ci network](https://github.com/dashpay/tenderdash/pull/1655) — 🔴 CI failing · areas: fallback · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 56284179e66c8adca5220221c1a39b3fb6a0aa5b
-- [dashpay/tenderdash#1672 fix(p2p): bound inbound channel queue memory by bytes](https://github.com/dashpay/tenderdash/pull/1672) — 📝 draft · 🐢 targets fix/p2p-recv-byte-budget · areas: fallback
-- [dashpay/tenderdash#1690 chore(p2p): remove the simple-priority queue and default to priority](https://github.com/dashpay/tenderdash/pull/1690) — ⚠ merge conflict · 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1692 feat(types)!: validate and merge consensus parameters for version 3](https://github.com/dashpay/tenderdash/pull/1692) — ✋ changes requested · 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1694 feat(types)!: commit the complete HashedParamsV2 snapshot at consensus version 3](https://github.com/dashpay/tenderdash/pull/1694) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-validate · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1695 feat(state)!: require a complete update to activate consensus version 3](https://github.com/dashpay/tenderdash/pull/1695) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-hash · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1696 refactor(state)!: remove the application version from node state](https://github.com/dashpay/tenderdash/pull/1696) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-activation · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1697 feat(types)!: add the witness envelope, the sidecar and their wire schema](https://github.com/dashpay/tenderdash/pull/1697) — 🔴 CI failing · 📝 draft · 🐢 targets feat/remove-node-state-app-version · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1698 feat(store): store witness sidecars and a witness status beside blocks](https://github.com/dashpay/tenderdash/pull/1698) — 🔴 CI failing · 📝 draft · 🐢 targets feat/witness-envelope-schema · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-
-<a id="lklimek-needs-action"></a>
-#### Needs action (4)
-- [dashpay/dash-evo-tool#1254 fix(dpns): hold the balance Platform reserves before it admits a name](https://github.com/dashpay/dash-evo-tool/pull/1254) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
-  - Top thread: "🔴 Blocking: The new balance check can block an affordable retry after the preorder was paid**" — 8 days old
-  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/tenderdash#1593 docs(spec): Tenderdash side of the full parameter commitment and app version removal](https://github.com/dashpay/tenderdash/pull/1593) — 3 unresolved (3 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The update acceptance criteria retain scalars that a supplied group resets**" — 0 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 412447e523b609b6942b266d4b6d81e664323063
-- [dashpay/dash-evo-tool#1307 feat(ci): exercise release GUI flows with funded Testnet fixtures](https://github.com/dashpay/dash-evo-tool/pull/1307) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
-  - Top thread: "🟡 Suggestion: A malformed identity row can make the report say zero identities were skipped**" — 1 days old
-  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
-- [dashpay/platform#6386 feat(platform-wallet)!: cancel pending asset-lock finality waits](https://github.com/dashpay/platform/pull/6386) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · areas: rs-platform-wallet, rs-platform-wallet-ffi · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: Cancellation rejects a finality proof on a Built or Broadcast lock before the resume can use it**" — 1 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed e9cff2ae8b7d6dd5bf227022bcd822e46d78dab1
-
-<a id="lklimek-ready-for-human"></a>
-#### Ready for human (2)
-- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-
-<a id="lklimek-unresolved-comments"></a>
-#### Unresolved Comments (4)
-- [dashpay/dash-evo-tool#1254 fix(dpns): hold the balance Platform reserves before it admits a name](https://github.com/dashpay/dash-evo-tool/pull/1254) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
-  - Top thread: "🔴 Blocking: The new balance check can block an affordable retry after the preorder was paid**" — 8 days old
-  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/tenderdash#1593 docs(spec): Tenderdash side of the full parameter commitment and app version removal](https://github.com/dashpay/tenderdash/pull/1593) — 3 unresolved (3 bot) · 0 days stale · 🔴 CI failing · areas: fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The update acceptance criteria retain scalars that a supplied group resets**" — 0 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 412447e523b609b6942b266d4b6d81e664323063
-- [dashpay/dash-evo-tool#1307 feat(ci): exercise release GUI flows with funded Testnet fixtures](https://github.com/dashpay/dash-evo-tool/pull/1307) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: fallback · Policy: waiting-author
-  - Top thread: "🟡 Suggestion: A malformed identity row can make the report say zero identities were skipped**" — 1 days old
-  - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
-- [dashpay/platform#6386 feat(platform-wallet)!: cancel pending asset-lock finality waits](https://github.com/dashpay/platform/pull/6386) — 1 unresolved (1 bot) · 1 days stale · ⚠ merge conflict · areas: rs-platform-wallet, rs-platform-wallet-ffi · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: Cancellation rejects a finality proof on a Built or Broadcast lock before the resume can use it**" — 1 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed e9cff2ae8b7d6dd5bf227022bcd822e46d78dab1
-
-<a id="lklimek-ci-failing"></a>
-#### CI Failing (1)
-- [dashpay/tenderdash#1655 chore(e2e): remove the unused ci network](https://github.com/dashpay/tenderdash/pull/1655) — 🔴 CI failing · areas: fallback · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 56284179e66c8adca5220221c1a39b3fb6a0aa5b
-
-<a id="lklimek-deferred"></a>
-#### Deferred (2)
-- [dashpay/platform#5220 fix(platform-wallet)!: replay recorded transaction history on load for every persister](https://github.com/dashpay/platform/pull/5220) — 📝 draft · ⏸ deferred · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk, fallback
-- [dashpay/platform#6676 ci: scan the commits a pull request adds for secrets with gitleaks](https://github.com/dashpay/platform/pull/6676) — 📝 draft · ⏸ deferred · areas: github · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-
-<a id="lklimek-draft"></a>
-#### Draft (6)
-- [dashpay/tenderdash#1663 ci: route test parts by a per-slot runner list with hosted fallback](https://github.com/dashpay/tenderdash/pull/1663) — 2 unresolved (2 bot) · 12 days stale · 🔴 CI failing · 📝 draft · areas: github · Policy: draft
-  - Top thread: "🟡 Suggestion: The deferred multi-runner allocation remains an untracked TODO**" — 12 days old
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1671 fix(p2p): bound total receive-path buffer memory with a shared byte budget](https://github.com/dashpay/tenderdash/pull/1671) — 3 unresolved (3 bot) · 4 days stale · ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
-  - Top thread: "🟡 Suggestion: A budget larger than a valid block response can still prevent it from being received**" — 4 days old
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1448 fix(dash-spv): keep \`QRInfo\` catch-up across cycles](https://github.com/dashpay/rust-dashcore/pull/1448) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1465 feat(key-wallet): find a provider key by its hash](https://github.com/dashpay/rust-dashcore/pull/1465) — 📝 draft · areas: key-wallet · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1690 chore(p2p): remove the simple-priority queue and default to priority](https://github.com/dashpay/tenderdash/pull/1690) — ⚠ merge conflict · 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1692 feat(types)!: validate and merge consensus parameters for version 3](https://github.com/dashpay/tenderdash/pull/1692) — ✋ changes requested · 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-
-<a id="lklimek-stale"></a>
-#### Stale (12)
-- [dashpay/platform#6469 fix(platform-wallet): count in-flight blocking persister reads in the shutdown report](https://github.com/dashpay/platform/pull/6469) — 3 unresolved (3 bot) · 8 days stale · 🐢 targets feat/platform-wallet-cancel-asset-lock-finality-wait · areas: rs-platform-wallet, rs-platform-wallet-ffi, fallback · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The raw task tracker lets new read paths bypass shutdown admission**" — 8 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 847bb611c36049cf3afb280d32cd2629ca8e9ce7
-- [dashpay/platform#6396 fix(platform-wallet)!: reject invalid identity key bounds before funding](https://github.com/dashpay/platform/pull/6396) — ⚠ merge conflict · 📝 draft · 🐢 targets fix/platform-wallet-dip11-identity-key-layout · areas: rs-drive-abci, dpp, rs-platform-wallet, fallback
-- [dashpay/platform#6481 fix(platform-wallet): report a note beyond the rebuilt tree as retryable while a scan is pending](https://github.com/dashpay/platform/pull/6481) — 🐢 targets fix/shielded-tree-consistency · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk
-- [dashpay/platform#6482 test(platform-wallet): cover restored spend write-back through the bind path](https://github.com/dashpay/platform/pull/6482) — 📝 draft · 🐢 targets fix/shielded-retryable-witness-after-rebuild · areas: rs-platform-wallet
-- [dashpay/platform#6674 feat(platform-wallet): state each operation's signing rule once as a public SigningRequirement](https://github.com/dashpay/platform/pull/6674) — ⚠ merge conflict · 📝 draft · 🐢 targets refactor/dpp-security-level-strongest · areas: rs-platform-wallet · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1466 feat(dash-spv): read the masternode list only while it is current](https://github.com/dashpay/rust-dashcore/pull/1466) — 📝 draft · 🐢 targets feat/provider-key-lookup-by-hash · areas: dash-spv
-- [dashpay/tenderdash#1672 fix(p2p): bound inbound channel queue memory by bytes](https://github.com/dashpay/tenderdash/pull/1672) — 📝 draft · 🐢 targets fix/p2p-recv-byte-budget · areas: fallback
-- [dashpay/tenderdash#1694 feat(types)!: commit the complete HashedParamsV2 snapshot at consensus version 3](https://github.com/dashpay/tenderdash/pull/1694) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-validate · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1695 feat(state)!: require a complete update to activate consensus version 3](https://github.com/dashpay/tenderdash/pull/1695) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-hash · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1696 refactor(state)!: remove the application version from node state](https://github.com/dashpay/tenderdash/pull/1696) — 🔴 CI failing · 📝 draft · 🐢 targets feat/consensus-params-v3-activation · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1697 feat(types)!: add the witness envelope, the sidecar and their wire schema](https://github.com/dashpay/tenderdash/pull/1697) — 🔴 CI failing · 📝 draft · 🐢 targets feat/remove-node-state-app-version · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/tenderdash#1698 feat(store): store witness sidecars and a witness status beside blocks](https://github.com/dashpay/tenderdash/pull/1698) — 🔴 CI failing · 📝 draft · 🐢 targets feat/witness-envelope-schema · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-
-<a id="lklimek-clean"></a>
-#### Clean (3)
-- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6670 refactor(dpp): define the key types Platform verifies identity signatures by once, in dpp](https://github.com/dashpay/platform/pull/6670) — areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 8aff6a073e0afc01cbc25324d6152e30b453b33d
-- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-
-<a id="lklimek-ready-for-review"></a>
-#### Ready for Review (1)
-- [dashpay/platform#5934 fix(platform-wallet): own the shielded coordinator and wipe host rows inside Clear](https://github.com/dashpay/platform/pull/5934) — by @PastaPastaPasta · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-
-<a id="hashengineering"></a>
-### @HashEngineering
-<a id="hashengineering-open"></a>
-#### Open (7)
-- [dashpay/platform#6534 feat(kotlin-sdk): add pooledSpendableBalance and pooledMaxSendable](https://github.com/dashpay/platform/pull/6534) — 5 unresolved (1 CodeRabbit, 4 bot) · 6 days stale · areas: kotlin-sdk · Policy: waiting-author
-  - Top thread: "✅ **Resolved** at \`53755159\`; see the replies below." — 6 days old
+<a id="zocolini"></a>
+### @ZocoLini
+<a id="zocolini-open"></a>
+#### Open (10)
+- [dashpay/rust-dashcore#1645 fix(dash-spv): keep mempool announcements made during spam](https://github.com/dashpay/rust-dashcore/pull/1645) — 2 unresolved (2 CodeRabbit) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 0 days old
   - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#5933 feat(kotlin-sdk): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5933) — 3 unresolved (3 bot) · 11 days stale · 🐢 targets HashEngineering/platform-wallet-top-up-someone-elses-identity-fr · areas: rs-platform-wallet-ffi, kotlin-sdk, sdk-parity
-  - Top thread: "✅ **Resolved** at \`f744b388\`; see the replies below." — 11 days old
-- [dashpay/platform#5931 feat(platform-wallet): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5931) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage · Policy: waiting-bots
-  - Top thread: "✅ **Resolved** at \`36a4dbae\`; see the replies below." — 8 days old
-  - Blocker: thepastaclaw has not reported for the current head
-- [dashpay/platform#5479 feat(platform-wallet-storage): persist DashPay backfill coverage and outbound-account markers](https://github.com/dashpay/platform/pull/5479) — 2 unresolved (2 bot) · 7 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, wallet-storage · Policy: draft
-  - Top thread: "🟡 Suggestion: The schema guide promises a label refresh that healthy restored contacts skip**" — 7 days old
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/platform#6779 feat(kotlin-sdk): page document search with a startAfter document id](https://github.com/dashpay/platform/pull/6779) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: rust-sdk-ffi, kotlin-sdk · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The \`contains\` paging instructions imply a replacement sort is required for array-only indexes**" — 0 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 45b0ef101490d5b6ceaf65ec06e300560f535faa
-- [dashpay/platform#6571 fix(platform-wallet)!: pay 144 duffs/byte on credit withdrawals by default](https://github.com/dashpay/platform/pull/6571) — 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk, rust-sdk-ffi, js-wasm-sdk, kotlin-sdk · Policy: waiting-build
-  - Blocker: The build must pass before a human is asked
-- [dashpay/platform#6881 fix(kotlin-sdk): start SPV and retry the wallet load in KotlinExampleApp](https://github.com/dashpay/platform/pull/6881) — 🔴 CI failing · 📝 draft · 🐢 targets fix/wallet-load-history-replay · areas: kotlin-sdk
-
-<a id="hashengineering-needs-action"></a>
-#### Needs action (3)
-- [dashpay/platform#6534 feat(kotlin-sdk): add pooledSpendableBalance and pooledMaxSendable](https://github.com/dashpay/platform/pull/6534) — 5 unresolved (1 CodeRabbit, 4 bot) · 6 days stale · areas: kotlin-sdk · Policy: waiting-author
-  - Top thread: "✅ **Resolved** at \`53755159\`; see the replies below." — 6 days old
+  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
+- [dashpay/rust-dashcore#1575 fix(dash-spv)!: resync on corrupt storage at startup and in lookups](https://github.com/dashpay/rust-dashcore/pull/1575) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 2 days old
   - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#5931 feat(platform-wallet): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5931) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage · Policy: waiting-bots
-  - Top thread: "✅ **Resolved** at \`36a4dbae\`; see the replies below." — 8 days old
-  - Blocker: thepastaclaw has not reported for the current head
-- [dashpay/platform#6779 feat(kotlin-sdk): page document search with a startAfter document id](https://github.com/dashpay/platform/pull/6779) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: rust-sdk-ffi, kotlin-sdk · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The \`contains\` paging instructions imply a replacement sort is required for array-only indexes**" — 0 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 45b0ef101490d5b6ceaf65ec06e300560f535faa
+- [dashpay/rust-dashcore#1639 feat(dash-spv): expose the InstantLock validator to clients](https://github.com/dashpay/rust-dashcore/pull/1639) — 1 unresolved (1 CodeRabbit) · 0 days stale · ⚠ merge conflict · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
+- [dashpay/rust-dashcore#1199 feat(key-wallet)!: only final coins fund a build](https://github.com/dashpay/rust-dashcore/pull/1199) — ✋ changes requested · areas: dash-spv, key-wallet, key-wallet-manager · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/rust-dashcore#1490 ci: test only the crates a pull request changes](https://github.com/dashpay/rust-dashcore/pull/1490) — ✋ changes requested · areas: github, fallback · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+  - Blocker: Proceeded without coderabbitai: no review within the configured window
+- [dashpay/rust-dashcore#1505 feat(dash-spv)!: carry peer info in peer events](https://github.com/dashpay/rust-dashcore/pull/1505) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dash-spv, fallback · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Needs a human); fix or answer its threads, or post \`/manki review\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/rust-dashcore#1558 fix(dash-spv)!: report quorum lookups the masternode lists do not cover](https://github.com/dashpay/rust-dashcore/pull/1558) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1578 fix(dash-spv)!: keep one verification status per quorum](https://github.com/dashpay/rust-dashcore/pull/1578) — ⚠ merge conflict · areas: dash-spv, fallback · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Approval held: some changed files were not read); if it waits for a person, post \`/skip-bots\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/rust-dashcore#1647 fix(dash-spv)!: handle invalid peer data inside the sync managers](https://github.com/dashpay/rust-dashcore/pull/1647) — 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
 
-<a id="hashengineering-unresolved-comments"></a>
+<a id="zocolini-needs-action"></a>
+#### Needs action (8)
+- [dashpay/rust-dashcore#1645 fix(dash-spv): keep mempool announcements made during spam](https://github.com/dashpay/rust-dashcore/pull/1645) — 2 unresolved (2 CodeRabbit) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 0 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
+- [dashpay/rust-dashcore#1575 fix(dash-spv)!: resync on corrupt storage at startup and in lookups](https://github.com/dashpay/rust-dashcore/pull/1575) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 2 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+- [dashpay/rust-dashcore#1639 feat(dash-spv): expose the InstantLock validator to clients](https://github.com/dashpay/rust-dashcore/pull/1639) — 1 unresolved (1 CodeRabbit) · 0 days stale · ⚠ merge conflict · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
+- [dashpay/rust-dashcore#1199 feat(key-wallet)!: only final coins fund a build](https://github.com/dashpay/rust-dashcore/pull/1199) — ✋ changes requested · areas: dash-spv, key-wallet, key-wallet-manager · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/rust-dashcore#1490 ci: test only the crates a pull request changes](https://github.com/dashpay/rust-dashcore/pull/1490) — ✋ changes requested · areas: github, fallback · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+  - Blocker: Proceeded without coderabbitai: no review within the configured window
+- [dashpay/rust-dashcore#1505 feat(dash-spv)!: carry peer info in peer events](https://github.com/dashpay/rust-dashcore/pull/1505) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dash-spv, fallback · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Needs a human); fix or answer its threads, or post \`/manki review\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/rust-dashcore#1578 fix(dash-spv)!: keep one verification status per quorum](https://github.com/dashpay/rust-dashcore/pull/1578) — ⚠ merge conflict · areas: dash-spv, fallback · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Approval held: some changed files were not read); if it waits for a person, post \`/skip-bots\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+
+<a id="zocolini-ready-for-human"></a>
+#### Ready for human (1)
+- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+
+<a id="zocolini-unresolved-comments"></a>
 #### Unresolved Comments (3)
-- [dashpay/platform#6534 feat(kotlin-sdk): add pooledSpendableBalance and pooledMaxSendable](https://github.com/dashpay/platform/pull/6534) — 5 unresolved (1 CodeRabbit, 4 bot) · 6 days stale · areas: kotlin-sdk · Policy: waiting-author
-  - Top thread: "✅ **Resolved** at \`53755159\`; see the replies below." — 6 days old
+- [dashpay/rust-dashcore#1645 fix(dash-spv): keep mempool announcements made during spam](https://github.com/dashpay/rust-dashcore/pull/1645) — 2 unresolved (2 CodeRabbit) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 0 days old
   - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#5931 feat(platform-wallet): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5931) — 2 unresolved (2 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage · Policy: waiting-bots
-  - Top thread: "✅ **Resolved** at \`36a4dbae\`; see the replies below." — 8 days old
-  - Blocker: thepastaclaw has not reported for the current head
-- [dashpay/platform#6779 feat(kotlin-sdk): page document search with a startAfter document id](https://github.com/dashpay/platform/pull/6779) — 1 unresolved (1 bot) · 0 days stale · 🔴 CI failing · areas: rust-sdk-ffi, kotlin-sdk · Policy: waiting-self-review
-  - Top thread: "🟡 Suggestion: The \`contains\` paging instructions imply a replacement sort is required for array-only indexes**" — 0 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 45b0ef101490d5b6ceaf65ec06e300560f535faa
+  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
+- [dashpay/rust-dashcore#1575 fix(dash-spv)!: resync on corrupt storage at startup and in lookups](https://github.com/dashpay/rust-dashcore/pull/1575) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 2 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+- [dashpay/rust-dashcore#1639 feat(dash-spv): expose the InstantLock validator to clients](https://github.com/dashpay/rust-dashcore/pull/1639) — 1 unresolved (1 CodeRabbit) · 0 days stale · ⚠ merge conflict · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 0 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
 
-<a id="hashengineering-ci-failing"></a>
+<a id="zocolini-changes-requested"></a>
+#### Changes Requested (4)
+- [dashpay/rust-dashcore#1199 feat(key-wallet)!: only final coins fund a build](https://github.com/dashpay/rust-dashcore/pull/1199) — ✋ changes requested · areas: dash-spv, key-wallet, key-wallet-manager · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+- [dashpay/rust-dashcore#1490 ci: test only the crates a pull request changes](https://github.com/dashpay/rust-dashcore/pull/1490) — ✋ changes requested · areas: github, fallback · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+  - Blocker: Proceeded without coderabbitai: no review within the configured window
+- [dashpay/rust-dashcore#1505 feat(dash-spv)!: carry peer info in peer events](https://github.com/dashpay/rust-dashcore/pull/1505) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dash-spv, fallback · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Needs a human); fix or answer its threads, or post \`/manki review\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
+
+<a id="zocolini-ci-failing"></a>
 #### CI Failing (1)
-- [dashpay/platform#6571 fix(platform-wallet)!: pay 144 duffs/byte on credit withdrawals by default](https://github.com/dashpay/platform/pull/6571) — 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk, rust-sdk-ffi, js-wasm-sdk, kotlin-sdk · Policy: waiting-build
-  - Blocker: The build must pass before a human is asked
+- [dashpay/rust-dashcore#1647 fix(dash-spv)!: handle invalid peer data inside the sync managers](https://github.com/dashpay/rust-dashcore/pull/1647) — 🔴 CI failing · areas: dash-spv · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
 
-<a id="hashengineering-draft"></a>
+<a id="zocolini-draft"></a>
 #### Draft (1)
-- [dashpay/platform#5479 feat(platform-wallet-storage): persist DashPay backfill coverage and outbound-account markers](https://github.com/dashpay/platform/pull/5479) — 2 unresolved (2 bot) · 7 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, wallet-storage · Policy: draft
-  - Top thread: "🟡 Suggestion: The schema guide promises a label refresh that healthy restored contacts skip**" — 7 days old
+- [dashpay/rust-dashcore#1558 fix(dash-spv)!: report quorum lookups the masternode lists do not cover](https://github.com/dashpay/rust-dashcore/pull/1558) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 
-<a id="hashengineering-stale"></a>
-#### Stale (2)
-- [dashpay/platform#5933 feat(kotlin-sdk): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5933) — 3 unresolved (3 bot) · 11 days stale · 🐢 targets HashEngineering/platform-wallet-top-up-someone-elses-identity-fr · areas: rs-platform-wallet-ffi, kotlin-sdk, sdk-parity
-  - Top thread: "✅ **Resolved** at \`f744b388\`; see the replies below." — 11 days old
-- [dashpay/platform#6881 fix(kotlin-sdk): start SPV and retry the wallet load in KotlinExampleApp](https://github.com/dashpay/platform/pull/6881) — 🔴 CI failing · 📝 draft · 🐢 targets fix/wallet-load-history-replay · areas: kotlin-sdk
+<a id="zocolini-clean"></a>
+#### Clean (1)
+- [dashpay/rust-dashcore#1578 fix(dash-spv)!: keep one verification status per quorum](https://github.com/dashpay/rust-dashcore/pull/1578) — ⚠ merge conflict · areas: dash-spv, fallback · Policy: waiting-author
+  - Blocker: manki-review did not approve this head (Approval held: some changed files were not read); if it waits for a person, post \`/skip-bots\`
+  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
 
-<a id="hashengineering-ready-for-review"></a>
-#### Ready for Review (5)
+<a id="zocolini-ready-for-review"></a>
+#### Ready for Review (7)
 - [dashpay/platform#5934 fix(platform-wallet): own the shielded coordinator and wipe host rows inside Clear](https://github.com/dashpay/platform/pull/5934) — by @PastaPastaPasta · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk · Policy: ready-for-human
   - Blocker: Human approval or objection resolution is required
 - [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — by @lklimek · areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6670 refactor(dpp): define the key types Platform verifies identity signatures by once, in dpp](https://github.com/dashpay/platform/pull/6670) — by @lklimek · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 8aff6a073e0afc01cbc25324d6152e30b453b33d
+- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — by @lklimek · areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
   - Blocker: Human approval or objection resolution is required
 - [dashpay/platform#6814 fix(platform-wallet)!: use the wallet's P2PQKH addresses only from protocol version 16](https://github.com/dashpay/platform/pull/6814) — by @llbartekll · areas: rs-platform-wallet, fallback · Policy: ready-for-human
   - Blocker: Human approval or objection resolution is required
@@ -872,8 +933,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: Custom restore callbacks built with older headers can hand the new library unreadable key rows**" — 1 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#6862 feat(platform-wallet): top up an identity from automatically selected addresses](https://github.com/dashpay/platform/pull/6862) — 5 unresolved (5 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-author
-  - Top thread: "🔴 Blocking: An automatic top-up can leave too little to verify four composite-key inputs**" — 0 days old
+- [dashpay/platform#6862 feat(platform-wallet): top up an identity from automatically selected addresses](https://github.com/dashpay/platform/pull/6862) — 5 unresolved (5 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-author
+  - Top thread: "🔴 Blocking: An automatic top-up can leave too little to verify four composite-key inputs**" — 1 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
 - [dashpay/platform#6768 feat(platform-wallet): support an optional BIP-39 passphrase for mnemonic wallets](https://github.com/dashpay/platform/pull/6768) — 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, rust-sdk-ffi · Policy: waiting-build
@@ -901,8 +962,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: Custom restore callbacks built with older headers can hand the new library unreadable key rows**" — 1 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#6862 feat(platform-wallet): top up an identity from automatically selected addresses](https://github.com/dashpay/platform/pull/6862) — 5 unresolved (5 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-author
-  - Top thread: "🔴 Blocking: An automatic top-up can leave too little to verify four composite-key inputs**" — 0 days old
+- [dashpay/platform#6862 feat(platform-wallet): top up an identity from automatically selected addresses](https://github.com/dashpay/platform/pull/6862) — 5 unresolved (5 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-author
+  - Top thread: "🔴 Blocking: An automatic top-up can leave too little to verify four composite-key inputs**" — 1 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
 
@@ -921,8 +982,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "🟡 Suggestion: Custom restore callbacks built with older headers can hand the new library unreadable key rows**" — 1 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
-- [dashpay/platform#6862 feat(platform-wallet): top up an identity from automatically selected addresses](https://github.com/dashpay/platform/pull/6862) — 5 unresolved (5 bot) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-author
-  - Top thread: "🔴 Blocking: An automatic top-up can leave too little to verify four composite-key inputs**" — 0 days old
+- [dashpay/platform#6862 feat(platform-wallet): top up an identity from automatically selected addresses](https://github.com/dashpay/platform/pull/6862) — 5 unresolved (5 bot) · 1 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-author
+  - Top thread: "🔴 Blocking: An automatic top-up can leave too little to verify four composite-key inputs**" — 1 days old
   - Blocker: thepastaclaw requested changes on this head; dismiss the review or push a fix
   - Blocker: thepastaclaw left review threads unresolved; resolve them
 
@@ -953,132 +1014,6 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/platform#6670 refactor(dpp): define the key types Platform verifies identity signatures by once, in dpp](https://github.com/dashpay/platform/pull/6670) — by @lklimek · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-self-review
   - Blocker: Author must tick the Self-review box or post /self-reviewed 8aff6a073e0afc01cbc25324d6152e30b453b33d
 - [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — by @lklimek · areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6853 fix(platform-wallet): report a failed withdrawal planning read as not sent](https://github.com/dashpay/platform/pull/6853) — by @PastaPastaPasta · areas: rs-platform-wallet · Policy: ready-to-merge
-  - Blocker: All policy requirements are satisfied
-- [dashpay/platform#6855 fix(platform-wallet): sign an automatic withdrawal with the planner's nonces](https://github.com/dashpay/platform/pull/6855) — by @PastaPastaPasta · areas: rs-platform-wallet · Policy: ready-to-merge
-  - Blocker: All policy requirements are satisfied
-
-<a id="zocolini"></a>
-### @ZocoLini
-<a id="zocolini-open"></a>
-#### Open (11)
-- [dashpay/rust-dashcore#1645 fix(dash-spv): keep mempool announcements made during spam](https://github.com/dashpay/rust-dashcore/pull/1645) — 2 unresolved (2 CodeRabbit) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 0 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
-- [dashpay/rust-dashcore#1575 fix(dash-spv)!: resync on corrupt storage at startup and in lookups](https://github.com/dashpay/rust-dashcore/pull/1575) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 2 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-- [dashpay/rust-dashcore#1199 feat(key-wallet)!: only final coins fund a build](https://github.com/dashpay/rust-dashcore/pull/1199) — ✋ changes requested · areas: dash-spv, key-wallet, key-wallet-manager · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/rust-dashcore#1490 ci: test only the crates a pull request changes](https://github.com/dashpay/rust-dashcore/pull/1490) — ✋ changes requested · areas: github, fallback · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: no review within the configured window
-- [dashpay/rust-dashcore#1505 feat(dash-spv)!: carry peer info in peer events](https://github.com/dashpay/rust-dashcore/pull/1505) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dash-spv, fallback · Policy: waiting-author
-  - Blocker: manki-review did not approve this head (Needs a human); fix or answer its threads, or post \`/manki review\`
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/rust-dashcore#1558 fix(dash-spv)!: report quorum lookups the masternode lists do not cover](https://github.com/dashpay/rust-dashcore/pull/1558) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1578 fix(dash-spv)!: keep one verification status per quorum](https://github.com/dashpay/rust-dashcore/pull/1578) — areas: dash-spv, fallback · Policy: waiting-author
-  - Blocker: manki-review did not approve this head (Approval held: some changed files were not read); if it waits for a person, post \`/skip-bots\`
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/rust-dashcore#1639 feat(dash-spv): expose the InstantLock validator to clients](https://github.com/dashpay/rust-dashcore/pull/1639) — 🔴 CI failing · areas: dash-spv · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed cebd061711b1be663ddae3a73538c2acaa73c217
-- [dashpay/rust-dashcore#1646 refactor(dash-spv)!: give each validator its own error type](https://github.com/dashpay/rust-dashcore/pull/1646) — 🔴 CI failing · areas: dash-spv · Policy: waiting-bots
-  - Blocker: coderabbitai has not reported for the current head
-- [dashpay/rust-dashcore#1647 fix(dash-spv): handle invalid peer data inside the sync managers](https://github.com/dashpay/rust-dashcore/pull/1647) — 📝 draft · 🐢 targets refactor/validator-errors · areas: dash-spv
-
-<a id="zocolini-needs-action"></a>
-#### Needs action (6)
-- [dashpay/rust-dashcore#1645 fix(dash-spv): keep mempool announcements made during spam](https://github.com/dashpay/rust-dashcore/pull/1645) — 2 unresolved (2 CodeRabbit) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 0 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
-- [dashpay/rust-dashcore#1575 fix(dash-spv)!: resync on corrupt storage at startup and in lookups](https://github.com/dashpay/rust-dashcore/pull/1575) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 2 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-- [dashpay/rust-dashcore#1199 feat(key-wallet)!: only final coins fund a build](https://github.com/dashpay/rust-dashcore/pull/1199) — ✋ changes requested · areas: dash-spv, key-wallet, key-wallet-manager · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/rust-dashcore#1490 ci: test only the crates a pull request changes](https://github.com/dashpay/rust-dashcore/pull/1490) — ✋ changes requested · areas: github, fallback · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: no review within the configured window
-- [dashpay/rust-dashcore#1505 feat(dash-spv)!: carry peer info in peer events](https://github.com/dashpay/rust-dashcore/pull/1505) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dash-spv, fallback · Policy: waiting-author
-  - Blocker: manki-review did not approve this head (Needs a human); fix or answer its threads, or post \`/manki review\`
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-
-<a id="zocolini-ready-for-human"></a>
-#### Ready for human (2)
-- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/rust-dashcore#1490 ci: test only the crates a pull request changes](https://github.com/dashpay/rust-dashcore/pull/1490) — ✋ changes requested · areas: github, fallback · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: no review within the configured window
-
-<a id="zocolini-unresolved-comments"></a>
-#### Unresolved Comments (2)
-- [dashpay/rust-dashcore#1645 fix(dash-spv): keep mempool announcements made during spam](https://github.com/dashpay/rust-dashcore/pull/1645) — 2 unresolved (2 CodeRabbit) · 0 days stale · ✋ changes requested · 🔴 CI failing · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 0 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: manki-review did not approve this head (Changes requested); fix or answer its threads, or post \`/manki review\`
-- [dashpay/rust-dashcore#1575 fix(dash-spv)!: resync on corrupt storage at startup and in lookups](https://github.com/dashpay/rust-dashcore/pull/1575) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · areas: dash-spv · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 2 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-
-<a id="zocolini-changes-requested"></a>
-#### Changes Requested (4)
-- [dashpay/rust-dashcore#1199 feat(key-wallet)!: only final coins fund a build](https://github.com/dashpay/rust-dashcore/pull/1199) — ✋ changes requested · areas: dash-spv, key-wallet, key-wallet-manager · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-- [dashpay/rust-dashcore#1398 fix(dash-spv): detect forks with a full block locator](https://github.com/dashpay/rust-dashcore/pull/1398) — ⚠ merge conflict · ✋ changes requested · areas: dash-spv · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-- [dashpay/rust-dashcore#1490 ci: test only the crates a pull request changes](https://github.com/dashpay/rust-dashcore/pull/1490) — ✋ changes requested · areas: github, fallback · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-  - Blocker: Proceeded without coderabbitai: no review within the configured window
-- [dashpay/rust-dashcore#1505 feat(dash-spv)!: carry peer info in peer events](https://github.com/dashpay/rust-dashcore/pull/1505) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dash-spv, fallback · Policy: waiting-author
-  - Blocker: manki-review did not approve this head (Needs a human); fix or answer its threads, or post \`/manki review\`
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-
-<a id="zocolini-ci-failing"></a>
-#### CI Failing (2)
-- [dashpay/rust-dashcore#1639 feat(dash-spv): expose the InstantLock validator to clients](https://github.com/dashpay/rust-dashcore/pull/1639) — 🔴 CI failing · areas: dash-spv · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed cebd061711b1be663ddae3a73538c2acaa73c217
-- [dashpay/rust-dashcore#1646 refactor(dash-spv)!: give each validator its own error type](https://github.com/dashpay/rust-dashcore/pull/1646) — 🔴 CI failing · areas: dash-spv · Policy: waiting-bots
-  - Blocker: coderabbitai has not reported for the current head
-
-<a id="zocolini-draft"></a>
-#### Draft (1)
-- [dashpay/rust-dashcore#1558 fix(dash-spv)!: report quorum lookups the masternode lists do not cover](https://github.com/dashpay/rust-dashcore/pull/1558) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-
-<a id="zocolini-stale"></a>
-#### Stale (1)
-- [dashpay/rust-dashcore#1647 fix(dash-spv): handle invalid peer data inside the sync managers](https://github.com/dashpay/rust-dashcore/pull/1647) — 📝 draft · 🐢 targets refactor/validator-errors · areas: dash-spv
-
-<a id="zocolini-clean"></a>
-#### Clean (1)
-- [dashpay/rust-dashcore#1578 fix(dash-spv)!: keep one verification status per quorum](https://github.com/dashpay/rust-dashcore/pull/1578) — areas: dash-spv, fallback · Policy: waiting-author
-  - Blocker: manki-review did not approve this head (Approval held: some changed files were not read); if it waits for a person, post \`/skip-bots\`
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-
-<a id="zocolini-ready-for-review"></a>
-#### Ready for Review (7)
-- [dashpay/platform#5934 fix(platform-wallet): own the shielded coordinator and wipe host rows inside Clear](https://github.com/dashpay/platform/pull/5934) — by @PastaPastaPasta · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — by @lklimek · areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6670 refactor(dpp): define the key types Platform verifies identity signatures by once, in dpp](https://github.com/dashpay/platform/pull/6670) — by @lklimek · areas: rs-drive-abci, dpp, rs-platform-wallet · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 8aff6a073e0afc01cbc25324d6152e30b453b33d
-- [dashpay/platform#6673 refactor(dpp): combine document security levels with one SecurityLevel::strongest](https://github.com/dashpay/platform/pull/6673) — by @lklimek · areas: dpp, rs-platform-wallet, rust-sdk · Policy: ready-for-human
-  - Blocker: Human approval or objection resolution is required
-- [dashpay/platform#6814 fix(platform-wallet)!: use the wallet's P2PQKH addresses only from protocol version 16](https://github.com/dashpay/platform/pull/6814) — by @llbartekll · areas: rs-platform-wallet, fallback · Policy: ready-for-human
   - Blocker: Human approval or objection resolution is required
 - [dashpay/platform#6853 fix(platform-wallet): report a failed withdrawal planning read as not sent](https://github.com/dashpay/platform/pull/6853) — by @PastaPastaPasta · areas: rs-platform-wallet · Policy: ready-to-merge
   - Blocker: All policy requirements are satisfied
@@ -1184,6 +1119,243 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/tenderdash#1584 fix(statesync): restore LastAppHash of the snapshot height, not the next one](https://github.com/dashpay/tenderdash/pull/1584) — by @QuantumExplorer · areas: fallback · Policy: waiting-self-review
   - Blocker: Author must tick the Self-review box or post /self-reviewed 23c1443e4077c7c7dfedf00f9446c762e669660f
 
+<a id="hashengineering"></a>
+### @HashEngineering
+<a id="hashengineering-open"></a>
+#### Open (6)
+- [dashpay/platform#5931 feat(platform-wallet): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5931) — 4 unresolved (4 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage · Policy: waiting-self-review
+  - Top thread: "✅ **Resolved** at \`36a4dbae\`; see the replies below." — 8 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed c082363338dce9ea8f636b738c00ffafe6998d94
+- [dashpay/platform#5933 feat(kotlin-sdk): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5933) — 3 unresolved (3 bot) · 11 days stale · 🐢 targets HashEngineering/platform-wallet-top-up-someone-elses-identity-fr · areas: rs-platform-wallet-ffi, kotlin-sdk, sdk-parity
+  - Top thread: "✅ **Resolved** at \`f744b388\`; see the replies below." — 11 days old
+- [dashpay/platform#5479 feat(platform-wallet-storage): persist DashPay backfill coverage and outbound-account markers](https://github.com/dashpay/platform/pull/5479) — 2 unresolved (2 bot) · 7 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, wallet-storage · Policy: draft
+  - Top thread: "🟡 Suggestion: The schema guide promises a label refresh that healthy restored contacts skip**" — 7 days old
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/platform#6571 fix(platform-wallet)!: pay 144 duffs/byte on credit withdrawals by default](https://github.com/dashpay/platform/pull/6571) — 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk, rust-sdk-ffi, js-wasm-sdk, kotlin-sdk · Policy: waiting-build
+  - Blocker: The build must pass before a human is asked
+- [dashpay/platform#6779 feat(kotlin-sdk): page document search with a startAfter document id](https://github.com/dashpay/platform/pull/6779) — 🔴 CI failing · areas: rust-sdk-ffi, kotlin-sdk · Policy: waiting-build
+  - Blocker: The build must pass before a human is asked
+- [dashpay/platform#6881 fix(kotlin-sdk): start SPV and retry the wallet load in KotlinExampleApp](https://github.com/dashpay/platform/pull/6881) — 🔴 CI failing · 📝 draft · 🐢 targets fix/wallet-load-history-replay · areas: kotlin-sdk
+
+<a id="hashengineering-needs-action"></a>
+#### Needs action (1)
+- [dashpay/platform#5931 feat(platform-wallet): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5931) — 4 unresolved (4 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage · Policy: waiting-self-review
+  - Top thread: "✅ **Resolved** at \`36a4dbae\`; see the replies below." — 8 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed c082363338dce9ea8f636b738c00ffafe6998d94
+
+<a id="hashengineering-unresolved-comments"></a>
+#### Unresolved Comments (1)
+- [dashpay/platform#5931 feat(platform-wallet): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5931) — 4 unresolved (4 bot) · 8 days stale · ✋ changes requested · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage · Policy: waiting-self-review
+  - Top thread: "✅ **Resolved** at \`36a4dbae\`; see the replies below." — 8 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed c082363338dce9ea8f636b738c00ffafe6998d94
+
+<a id="hashengineering-ci-failing"></a>
+#### CI Failing (2)
+- [dashpay/platform#6571 fix(platform-wallet)!: pay 144 duffs/byte on credit withdrawals by default](https://github.com/dashpay/platform/pull/6571) — 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk, rust-sdk-ffi, js-wasm-sdk, kotlin-sdk · Policy: waiting-build
+  - Blocker: The build must pass before a human is asked
+- [dashpay/platform#6779 feat(kotlin-sdk): page document search with a startAfter document id](https://github.com/dashpay/platform/pull/6779) — 🔴 CI failing · areas: rust-sdk-ffi, kotlin-sdk · Policy: waiting-build
+  - Blocker: The build must pass before a human is asked
+
+<a id="hashengineering-draft"></a>
+#### Draft (1)
+- [dashpay/platform#5479 feat(platform-wallet-storage): persist DashPay backfill coverage and outbound-account markers](https://github.com/dashpay/platform/pull/5479) — 2 unresolved (2 bot) · 7 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, wallet-storage · Policy: draft
+  - Top thread: "🟡 Suggestion: The schema guide promises a label refresh that healthy restored contacts skip**" — 7 days old
+  - Blocker: Draft PR does not occupy a review slot
+
+<a id="hashengineering-stale"></a>
+#### Stale (2)
+- [dashpay/platform#5933 feat(kotlin-sdk): top up someone else's identity from the Core balance](https://github.com/dashpay/platform/pull/5933) — 3 unresolved (3 bot) · 11 days stale · 🐢 targets HashEngineering/platform-wallet-top-up-someone-elses-identity-fr · areas: rs-platform-wallet-ffi, kotlin-sdk, sdk-parity
+  - Top thread: "✅ **Resolved** at \`f744b388\`; see the replies below." — 11 days old
+- [dashpay/platform#6881 fix(kotlin-sdk): start SPV and retry the wallet load in KotlinExampleApp](https://github.com/dashpay/platform/pull/6881) — 🔴 CI failing · 📝 draft · 🐢 targets fix/wallet-load-history-replay · areas: kotlin-sdk
+
+<a id="hashengineering-ready-for-review"></a>
+#### Ready for Review (5)
+- [dashpay/platform#5934 fix(platform-wallet): own the shielded coordinator and wipe host rows inside Clear](https://github.com/dashpay/platform/pull/5934) — by @PastaPastaPasta · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6658 fix: report a refused managed mint as not sent and rank BLS credit keys after wallet key types](https://github.com/dashpay/platform/pull/6658) — by @lklimek · areas: dpp, rs-platform-wallet, swift-sdk, rust-sdk · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6814 fix(platform-wallet)!: use the wallet's P2PQKH addresses only from protocol version 16](https://github.com/dashpay/platform/pull/6814) — by @llbartekll · areas: rs-platform-wallet, fallback · Policy: ready-for-human
+  - Blocker: Human approval or objection resolution is required
+- [dashpay/platform#6853 fix(platform-wallet): report a failed withdrawal planning read as not sent](https://github.com/dashpay/platform/pull/6853) — by @PastaPastaPasta · areas: rs-platform-wallet · Policy: ready-to-merge
+  - Blocker: All policy requirements are satisfied
+- [dashpay/platform#6855 fix(platform-wallet): sign an automatic withdrawal with the planner's nonces](https://github.com/dashpay/platform/pull/6855) — by @PastaPastaPasta · areas: rs-platform-wallet · Policy: ready-to-merge
+  - Blocker: All policy requirements are satisfied
+
+<a id="thepastaclaw"></a>
+### @thepastaclaw
+<a id="thepastaclaw-open"></a>
+#### Open (1)
+- [dashpay/platform#5581 feat(platform): add proof-backed asset lock outpoint query](https://github.com/dashpay/platform/pull/5581) — 5 unresolved (5 CodeRabbit) · 11 days stale · ⚠ merge conflict · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, sdk-parity, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 11 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+
+<a id="thepastaclaw-needs-action"></a>
+#### Needs action (1)
+- [dashpay/platform#5581 feat(platform): add proof-backed asset lock outpoint query](https://github.com/dashpay/platform/pull/5581) — 5 unresolved (5 CodeRabbit) · 11 days stale · ⚠ merge conflict · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, sdk-parity, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 11 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+
+<a id="thepastaclaw-unresolved-comments"></a>
+#### Unresolved Comments (1)
+- [dashpay/platform#5581 feat(platform): add proof-backed asset lock outpoint query](https://github.com/dashpay/platform/pull/5581) — 5 unresolved (5 CodeRabbit) · 11 days stale · ⚠ merge conflict · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, sdk-parity, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 11 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: thepastaclaw left review threads unresolved; resolve them
+
+<a id="ktechmidas"></a>
+### @ktechmidas
+<a id="ktechmidas-open"></a>
+#### Open (6)
+- [dashpay/platform#5188 ci: tolerate optional S3 cache export outages on chore/bump-rust-dashcore-secp-033](https://github.com/dashpay/platform/pull/5188) — 1 unresolved (1 bot) · 74 days stale · 🐢 targets chore/bump-rust-dashcore-secp-033 · areas: github
+  - Top thread: "🟡 Suggestion: New regression tests are not executed by any CI workflow on this branch**" — 74 days old
+- [dashpay/platform#6018 ci: move CI Docker images from ECR to GHCR (saves about $265 a month)](https://github.com/dashpay/platform/pull/6018) — 1 unresolved (1 CodeRabbit) · 12 days stale · areas: github, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 12 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+- [dashpay/platform#5198 ci: bound default Binaryen optimizer threads in NPM builds](https://github.com/dashpay/platform/pull/5198) — 1 unresolved (1 human) · 4 days stale · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
+  - Top thread: "Is the release gonna be way slower? It's a really super slow and we're looking for opportunities to speed this up." — 4 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 23b41b477bc038965b686b4a75412b1c21fc6d98
+- [dashpay/platform#5186 ci: tolerate optional S3 cache export outages on v5.0-dev](https://github.com/dashpay/platform/pull/5186) — 🔴 CI failing · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 843052c2dce26a80065c15b1219bbc8211264161
+- [dashpay/platform#5205 fix(release): install verified cargo-binstall binary directly](https://github.com/dashpay/platform/pull/5205) — 🐢 targets v6.0-dev · areas: fallback · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 8a8ac2c788b5338416e18045001d9115ba3ac80a
+- [dashpay/platform#5866 feat(dashmate): clean up historical Docker images after updates](https://github.com/dashpay/platform/pull/5866) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dashmate · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+
+<a id="ktechmidas-needs-action"></a>
+#### Needs action (1)
+- [dashpay/platform#5866 feat(dashmate): clean up historical Docker images after updates](https://github.com/dashpay/platform/pull/5866) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dashmate · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+
+<a id="ktechmidas-unresolved-comments"></a>
+#### Unresolved Comments (1)
+- [dashpay/platform#6018 ci: move CI Docker images from ECR to GHCR (saves about $265 a month)](https://github.com/dashpay/platform/pull/6018) — 1 unresolved (1 CodeRabbit) · 12 days stale · areas: github, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 12 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+
+<a id="ktechmidas-changes-requested"></a>
+#### Changes Requested (1)
+- [dashpay/platform#5866 feat(dashmate): clean up historical Docker images after updates](https://github.com/dashpay/platform/pull/5866) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dashmate · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+
+<a id="ktechmidas-stale"></a>
+#### Stale (4)
+- [dashpay/platform#5188 ci: tolerate optional S3 cache export outages on chore/bump-rust-dashcore-secp-033](https://github.com/dashpay/platform/pull/5188) — 1 unresolved (1 bot) · 74 days stale · 🐢 targets chore/bump-rust-dashcore-secp-033 · areas: github
+  - Top thread: "🟡 Suggestion: New regression tests are not executed by any CI workflow on this branch**" — 74 days old
+- [dashpay/platform#5198 ci: bound default Binaryen optimizer threads in NPM builds](https://github.com/dashpay/platform/pull/5198) — 1 unresolved (1 human) · 4 days stale · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
+  - Top thread: "Is the release gonna be way slower? It's a really super slow and we're looking for opportunities to speed this up." — 4 days old
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 23b41b477bc038965b686b4a75412b1c21fc6d98
+- [dashpay/platform#5186 ci: tolerate optional S3 cache export outages on v5.0-dev](https://github.com/dashpay/platform/pull/5186) — 🔴 CI failing · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 843052c2dce26a80065c15b1219bbc8211264161
+- [dashpay/platform#5205 fix(release): install verified cargo-binstall binary directly](https://github.com/dashpay/platform/pull/5205) — 🐢 targets v6.0-dev · areas: fallback · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 8a8ac2c788b5338416e18045001d9115ba3ac80a
+
+<a id="xdustinface"></a>
+### @xdustinface
+<a id="xdustinface-open"></a>
+#### Open (14)
+- [dashpay/rust-dashcore#1593 fix(dash-spv): stop banning peers on decode failures](https://github.com/dashpay/rust-dashcore/pull/1593) — 1 unresolved (1 CodeRabbit) · 3 days stale · ⚠ merge conflict · ✋ changes requested · areas: dash-spv, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 3 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
+- [dashpay/rust-dashcore#1375 fix(dash-spv): rank a stalled peer last when routing](https://github.com/dashpay/rust-dashcore/pull/1375) — 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1586 fix(dash-spv): keep parked InstantSend locks on disconnect](https://github.com/dashpay/rust-dashcore/pull/1586) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1587 fix(dash-spv): reclaim expired entries in the ban table](https://github.com/dashpay/rust-dashcore/pull/1587) — 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1588 fix(dash-spv)!: stop header segments at their target](https://github.com/dashpay/rust-dashcore/pull/1588) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1594 fix(dash-spv)!: request InstantSend locks through the broker](https://github.com/dashpay/rust-dashcore/pull/1594) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1596 fix(key-wallet-manager): register accounts made by \`create_account\`](https://github.com/dashpay/rust-dashcore/pull/1596) — 📝 draft · areas: key-wallet, key-wallet-manager · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1600 fix(key-wallet)!: refuse caller outputs on an asset lock](https://github.com/dashpay/rust-dashcore/pull/1600) — ⚠ merge conflict · 📝 draft · areas: key-wallet · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1602 fix(dash-spv)!: match new scripts against recent committed filters](https://github.com/dashpay/rust-dashcore/pull/1602) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv, key-wallet, key-wallet-manager · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1603 feat(key-wallet-manager)!: add a \`SyncHeightRewound\` event](https://github.com/dashpay/rust-dashcore/pull/1603) — 📝 draft · 🐢 targets fix/derived-script-lookback · areas: dash-spv, key-wallet-manager
+- [dashpay/rust-dashcore#1638 test: use the compacted regtest fixtures](https://github.com/dashpay/rust-dashcore/pull/1638) — 🔴 CI failing · 📝 draft · areas: github, fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1642 feat(dashcore-rpc)!: choose the wallet type in \`create_wallet\`](https://github.com/dashpay/rust-dashcore/pull/1642) — 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1643 fix(rpc-json)!: parse the RPC output of Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1643) — 📝 draft · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1644 test: run the dashd tests on Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1644) — 📝 draft · 🐢 targets test/compacted-regtest-fixtures · areas: github, fallback
+
+<a id="xdustinface-needs-action"></a>
+#### Needs action (1)
+- [dashpay/rust-dashcore#1593 fix(dash-spv): stop banning peers on decode failures](https://github.com/dashpay/rust-dashcore/pull/1593) — 1 unresolved (1 CodeRabbit) · 3 days stale · ⚠ merge conflict · ✋ changes requested · areas: dash-spv, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 3 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
+
+<a id="xdustinface-unresolved-comments"></a>
+#### Unresolved Comments (1)
+- [dashpay/rust-dashcore#1593 fix(dash-spv): stop banning peers on decode failures](https://github.com/dashpay/rust-dashcore/pull/1593) — 1 unresolved (1 CodeRabbit) · 3 days stale · ⚠ merge conflict · ✋ changes requested · areas: dash-spv, fallback · Policy: waiting-author
+  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 3 days old
+  - Blocker: coderabbitai left review threads unresolved; resolve them
+  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
+
+<a id="xdustinface-draft"></a>
+#### Draft (11)
+- [dashpay/rust-dashcore#1375 fix(dash-spv): rank a stalled peer last when routing](https://github.com/dashpay/rust-dashcore/pull/1375) — 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1586 fix(dash-spv): keep parked InstantSend locks on disconnect](https://github.com/dashpay/rust-dashcore/pull/1586) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1587 fix(dash-spv): reclaim expired entries in the ban table](https://github.com/dashpay/rust-dashcore/pull/1587) — 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1588 fix(dash-spv)!: stop header segments at their target](https://github.com/dashpay/rust-dashcore/pull/1588) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1594 fix(dash-spv)!: request InstantSend locks through the broker](https://github.com/dashpay/rust-dashcore/pull/1594) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1596 fix(key-wallet-manager): register accounts made by \`create_account\`](https://github.com/dashpay/rust-dashcore/pull/1596) — 📝 draft · areas: key-wallet, key-wallet-manager · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1600 fix(key-wallet)!: refuse caller outputs on an asset lock](https://github.com/dashpay/rust-dashcore/pull/1600) — ⚠ merge conflict · 📝 draft · areas: key-wallet · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1602 fix(dash-spv)!: match new scripts against recent committed filters](https://github.com/dashpay/rust-dashcore/pull/1602) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv, key-wallet, key-wallet-manager · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1638 test: use the compacted regtest fixtures](https://github.com/dashpay/rust-dashcore/pull/1638) — 🔴 CI failing · 📝 draft · areas: github, fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1642 feat(dashcore-rpc)!: choose the wallet type in \`create_wallet\`](https://github.com/dashpay/rust-dashcore/pull/1642) — 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/rust-dashcore#1643 fix(rpc-json)!: parse the RPC output of Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1643) — 📝 draft · areas: fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+
+<a id="xdustinface-stale"></a>
+#### Stale (2)
+- [dashpay/rust-dashcore#1603 feat(key-wallet-manager)!: add a \`SyncHeightRewound\` event](https://github.com/dashpay/rust-dashcore/pull/1603) — 📝 draft · 🐢 targets fix/derived-script-lookback · areas: dash-spv, key-wallet-manager
+- [dashpay/rust-dashcore#1644 test: run the dashd tests on Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1644) — 📝 draft · 🐢 targets test/compacted-regtest-fixtures · areas: github, fallback
+
+<a id="dcg-claude"></a>
+### @DCG-Claude
+<a id="dcg-claude-open"></a>
+#### Open (3)
+- [dashpay/platform#4794 feat: pin contract configuration vectors and mirror them in wasm-dpp2 and the sdk ffi](https://github.com/dashpay/platform/pull/4794) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dpp, rust-sdk-ffi, fallback · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+- [dashpay/platform#4934 docs: correct the smart-contract target, version counts, transition list and mobile sdk availability](https://github.com/dashpay/platform/pull/4934) — 📝 draft · 🐢 targets v6.0-dev · areas: swift-sdk, fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/platform#4938 docs(platform): distinguish current-state proofs, stored receipts and execution result text](https://github.com/dashpay/platform/pull/4938) — 📝 draft · 🐢 targets v6.0-dev · areas: dpp, rust-sdk, fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+
+<a id="dcg-claude-needs-action"></a>
+#### Needs action (1)
+- [dashpay/platform#4794 feat: pin contract configuration vectors and mirror them in wasm-dpp2 and the sdk ffi](https://github.com/dashpay/platform/pull/4794) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dpp, rust-sdk-ffi, fallback · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+
+<a id="dcg-claude-changes-requested"></a>
+#### Changes Requested (1)
+- [dashpay/platform#4794 feat: pin contract configuration vectors and mirror them in wasm-dpp2 and the sdk ffi](https://github.com/dashpay/platform/pull/4794) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dpp, rust-sdk-ffi, fallback · Policy: waiting-author
+  - Blocker: Author response is required after the latest human objection
+
+<a id="dcg-claude-stale"></a>
+#### Stale (2)
+- [dashpay/platform#4934 docs: correct the smart-contract target, version counts, transition list and mobile sdk availability](https://github.com/dashpay/platform/pull/4934) — 📝 draft · 🐢 targets v6.0-dev · areas: swift-sdk, fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+- [dashpay/platform#4938 docs(platform): distinguish current-state proofs, stored receipts and execution result text](https://github.com/dashpay/platform/pull/4938) — 📝 draft · 🐢 targets v6.0-dev · areas: dpp, rust-sdk, fallback · Policy: draft
+  - Blocker: Draft PR does not occupy a review slot
+
 <a id="romchornyi"></a>
 ### @romchornyi
 <a id="romchornyi-open"></a>
@@ -1198,8 +1370,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "✅ **Resolved** at \`c154235e\`; see the replies below." — 16 days old
 - [dashpay/platform#6519 feat(platform-wallet)!: store the Platform-address recipients of an asset lock](https://github.com/dashpay/platform/pull/6519) — 7 unresolved (7 bot) · 7 days stale · ✋ changes requested · 📝 draft · 🐢 targets HashEngineering/platform-wallet-top-up-someone-elses-identity-fr · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage
   - Top thread: "✅ **Resolved** at \`6bda1ff0\`; see the replies below." — 7 days old
-- [dashpay/platform#5258 feat(platform-wallet): probe the network about sends with an unknown broadcast outcome](https://github.com/dashpay/platform/pull/5258) — 3 unresolved (3 human) · 56 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk · Policy: draft
-  - Top thread: "\[P2\] Carry the originating wallet generation in probe events" — 56 days old
+- [dashpay/platform#5258 feat(platform-wallet): probe the network about sends with an unknown broadcast outcome](https://github.com/dashpay/platform/pull/5258) — 3 unresolved (3 human) · 57 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk · Policy: draft
+  - Top thread: "\[P2\] Carry the originating wallet generation in probe events" — 57 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#5540 fix(platform-wallet): store externally supplied identity keys without a derivation breadcrumb](https://github.com/dashpay/platform/pull/5540) — 3 unresolved (3 bot) · 50 days stale · ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk · Policy: draft
   - Top thread: "✅ **Resolved** at \`b25b2543\`; see the replies below." — 50 days old
@@ -1207,31 +1379,23 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/platform#5549 fix(platform-wallet-storage): restore DashPay contact address pools on SQLite load](https://github.com/dashpay/platform/pull/5549) — 3 unresolved (3 bot) · 49 days stale · ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: wallet-storage · Policy: draft
   - Top thread: "✅ **Withdrawn** at \`2bee2705\`; see the replies below." — 49 days old
   - Blocker: Draft PR does not occupy a review slot
-- [dashpay/platform#6848 fix(platform-wallet)!: refresh contact profiles once a minute](https://github.com/dashpay/platform/pull/6848) — 5 unresolved (5 bot) · 0 days stale · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, rust-sdk · Policy: waiting-author
-  - Top thread: "✅ **Resolved** at \`88699ad8\`; see the replies below." — 0 days old
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
 - [dashpay/platform#6014 feat(platform-wallet)!: give identity slots one wallet-owned lease](https://github.com/dashpay/platform/pull/6014) — ⚠ merge conflict · ✋ changes requested · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk, kotlin-sdk, sdk-parity · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#6549 feat(platform-wallet): send a shielded tip against a confirmed spend plan](https://github.com/dashpay/platform/pull/6549) — 🔴 CI failing · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, sdk-parity · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#6736 feat(platform-wallet)!: type the shielded tip's missing name, missing address and changed recipient](https://github.com/dashpay/platform/pull/6736) — 📝 draft · 🐢 targets feat/plan-bound-shielded-tip · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk
+- [dashpay/platform#6848 fix(platform-wallet)!: refresh contact profiles once a minute](https://github.com/dashpay/platform/pull/6848) — 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, rust-sdk, fallback · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 0056efdb3364f370416b63bcd5c04fd1811a040e
 
-<a id="romchornyi-needs-action"></a>
-#### Needs action (1)
-- [dashpay/platform#6848 fix(platform-wallet)!: refresh contact profiles once a minute](https://github.com/dashpay/platform/pull/6848) — 5 unresolved (5 bot) · 0 days stale · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, rust-sdk · Policy: waiting-author
-  - Top thread: "✅ **Resolved** at \`88699ad8\`; see the replies below." — 0 days old
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-
-<a id="romchornyi-unresolved-comments"></a>
-#### Unresolved Comments (1)
-- [dashpay/platform#6848 fix(platform-wallet)!: refresh contact profiles once a minute](https://github.com/dashpay/platform/pull/6848) — 5 unresolved (5 bot) · 0 days stale · 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, rust-sdk · Policy: waiting-author
-  - Top thread: "✅ **Resolved** at \`88699ad8\`; see the replies below." — 0 days old
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
+<a id="romchornyi-ci-failing"></a>
+#### CI Failing (1)
+- [dashpay/platform#6848 fix(platform-wallet)!: refresh contact profiles once a minute](https://github.com/dashpay/platform/pull/6848) — 🔴 CI failing · areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, rust-sdk, fallback · Policy: waiting-self-review
+  - Blocker: Author must tick the Self-review box or post /self-reviewed 0056efdb3364f370416b63bcd5c04fd1811a040e
 
 <a id="romchornyi-draft"></a>
 #### Draft (5)
-- [dashpay/platform#5258 feat(platform-wallet): probe the network about sends with an unknown broadcast outcome](https://github.com/dashpay/platform/pull/5258) — 3 unresolved (3 human) · 56 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk · Policy: draft
-  - Top thread: "\[P2\] Carry the originating wallet generation in probe events" — 56 days old
+- [dashpay/platform#5258 feat(platform-wallet): probe the network about sends with an unknown broadcast outcome](https://github.com/dashpay/platform/pull/5258) — 3 unresolved (3 human) · 57 days stale · ⚠ merge conflict · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, rust-sdk · Policy: draft
+  - Top thread: "\[P2\] Carry the originating wallet generation in probe events" — 57 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#5540 fix(platform-wallet): store externally supplied identity keys without a derivation breadcrumb](https://github.com/dashpay/platform/pull/5540) — 3 unresolved (3 bot) · 50 days stale · ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: rs-platform-wallet, rs-platform-wallet-ffi, swift-sdk, kotlin-sdk · Policy: draft
   - Top thread: "✅ **Resolved** at \`b25b2543\`; see the replies below." — 50 days old
@@ -1269,159 +1433,6 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/platform#6814 fix(platform-wallet)!: use the wallet's P2PQKH addresses only from protocol version 16](https://github.com/dashpay/platform/pull/6814) — by @llbartekll · areas: rs-platform-wallet, fallback · Policy: ready-for-human
   - Blocker: Human approval or objection resolution is required
 
-<a id="xdustinface"></a>
-### @xdustinface
-<a id="xdustinface-open"></a>
-#### Open (14)
-- [dashpay/rust-dashcore#1593 fix(dash-spv): stop banning peers on decode failures](https://github.com/dashpay/rust-dashcore/pull/1593) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · ✋ changes requested · areas: dash-spv, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 2 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
-- [dashpay/rust-dashcore#1375 fix(dash-spv): rank a stalled peer last when routing](https://github.com/dashpay/rust-dashcore/pull/1375) — 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1586 fix(dash-spv): keep parked InstantSend locks on disconnect](https://github.com/dashpay/rust-dashcore/pull/1586) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1587 fix(dash-spv): reclaim expired entries in the ban table](https://github.com/dashpay/rust-dashcore/pull/1587) — 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1588 fix(dash-spv)!: stop header segments at their target](https://github.com/dashpay/rust-dashcore/pull/1588) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1594 fix(dash-spv)!: request InstantSend locks through the broker](https://github.com/dashpay/rust-dashcore/pull/1594) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1596 fix(key-wallet-manager): register accounts made by \`create_account\`](https://github.com/dashpay/rust-dashcore/pull/1596) — 📝 draft · areas: key-wallet, key-wallet-manager · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1600 fix(key-wallet)!: refuse caller outputs on an asset lock](https://github.com/dashpay/rust-dashcore/pull/1600) — ⚠ merge conflict · 📝 draft · areas: key-wallet · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1602 fix(dash-spv)!: match new scripts against recent committed filters](https://github.com/dashpay/rust-dashcore/pull/1602) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv, key-wallet, key-wallet-manager · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1603 feat(key-wallet-manager)!: add a \`SyncHeightRewound\` event](https://github.com/dashpay/rust-dashcore/pull/1603) — 📝 draft · 🐢 targets fix/derived-script-lookback · areas: dash-spv, key-wallet-manager
-- [dashpay/rust-dashcore#1638 test: use the compacted regtest fixtures](https://github.com/dashpay/rust-dashcore/pull/1638) — 🔴 CI failing · 📝 draft · areas: github, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1642 feat(dashcore-rpc)!: choose the wallet type in \`create_wallet\`](https://github.com/dashpay/rust-dashcore/pull/1642) — 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1643 fix(rpc-json)!: parse the RPC output of Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1643) — 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1644 test: run the dashd tests on Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1644) — 📝 draft · 🐢 targets test/compacted-regtest-fixtures · areas: github, fallback
-
-<a id="xdustinface-needs-action"></a>
-#### Needs action (1)
-- [dashpay/rust-dashcore#1593 fix(dash-spv): stop banning peers on decode failures](https://github.com/dashpay/rust-dashcore/pull/1593) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · ✋ changes requested · areas: dash-spv, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 2 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
-
-<a id="xdustinface-unresolved-comments"></a>
-#### Unresolved Comments (1)
-- [dashpay/rust-dashcore#1593 fix(dash-spv): stop banning peers on decode failures](https://github.com/dashpay/rust-dashcore/pull/1593) — 1 unresolved (1 CodeRabbit) · 2 days stale · ⚠ merge conflict · ✋ changes requested · areas: dash-spv, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/major-16.svg" width="…" — 2 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: manki-review did not approve this head (Approval held: warnings wait for a fix or an accepted answer); if it waits for a person, post \`/skip-bots\`
-
-<a id="xdustinface-draft"></a>
-#### Draft (11)
-- [dashpay/rust-dashcore#1375 fix(dash-spv): rank a stalled peer last when routing](https://github.com/dashpay/rust-dashcore/pull/1375) — 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1586 fix(dash-spv): keep parked InstantSend locks on disconnect](https://github.com/dashpay/rust-dashcore/pull/1586) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1587 fix(dash-spv): reclaim expired entries in the ban table](https://github.com/dashpay/rust-dashcore/pull/1587) — 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1588 fix(dash-spv)!: stop header segments at their target](https://github.com/dashpay/rust-dashcore/pull/1588) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1594 fix(dash-spv)!: request InstantSend locks through the broker](https://github.com/dashpay/rust-dashcore/pull/1594) — ⚠ merge conflict · 📝 draft · areas: dash-spv · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1596 fix(key-wallet-manager): register accounts made by \`create_account\`](https://github.com/dashpay/rust-dashcore/pull/1596) — 📝 draft · areas: key-wallet, key-wallet-manager · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1600 fix(key-wallet)!: refuse caller outputs on an asset lock](https://github.com/dashpay/rust-dashcore/pull/1600) — ⚠ merge conflict · 📝 draft · areas: key-wallet · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1602 fix(dash-spv)!: match new scripts against recent committed filters](https://github.com/dashpay/rust-dashcore/pull/1602) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv, key-wallet, key-wallet-manager · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1638 test: use the compacted regtest fixtures](https://github.com/dashpay/rust-dashcore/pull/1638) — 🔴 CI failing · 📝 draft · areas: github, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1642 feat(dashcore-rpc)!: choose the wallet type in \`create_wallet\`](https://github.com/dashpay/rust-dashcore/pull/1642) — 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/rust-dashcore#1643 fix(rpc-json)!: parse the RPC output of Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1643) — 📝 draft · areas: fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-
-<a id="xdustinface-stale"></a>
-#### Stale (2)
-- [dashpay/rust-dashcore#1603 feat(key-wallet-manager)!: add a \`SyncHeightRewound\` event](https://github.com/dashpay/rust-dashcore/pull/1603) — 📝 draft · 🐢 targets fix/derived-script-lookback · areas: dash-spv, key-wallet-manager
-- [dashpay/rust-dashcore#1644 test: run the dashd tests on Dash Core 24](https://github.com/dashpay/rust-dashcore/pull/1644) — 📝 draft · 🐢 targets test/compacted-regtest-fixtures · areas: github, fallback
-
-<a id="xdustinface-ready-for-review"></a>
-#### Ready for Review (1)
-- [dashpay/rust-dashcore#1578 fix(dash-spv)!: keep one verification status per quorum](https://github.com/dashpay/rust-dashcore/pull/1578) — by @ZocoLini · areas: dash-spv, fallback · Policy: waiting-author
-  - Blocker: manki-review did not approve this head (Approval held: some changed files were not read); if it waits for a person, post \`/skip-bots\`
-  - Blocker: Proceeded without coderabbitai: it reported a rate limit and did not return
-
-<a id="thepastaclaw"></a>
-### @thepastaclaw
-<a id="thepastaclaw-open"></a>
-#### Open (1)
-- [dashpay/platform#5581 feat(platform): add proof-backed asset lock outpoint query](https://github.com/dashpay/platform/pull/5581) — 5 unresolved (5 CodeRabbit) · 11 days stale · ⚠ merge conflict · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, sdk-parity, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 11 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-
-<a id="thepastaclaw-needs-action"></a>
-#### Needs action (1)
-- [dashpay/platform#5581 feat(platform): add proof-backed asset lock outpoint query](https://github.com/dashpay/platform/pull/5581) — 5 unresolved (5 CodeRabbit) · 11 days stale · ⚠ merge conflict · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, sdk-parity, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 11 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-
-<a id="thepastaclaw-unresolved-comments"></a>
-#### Unresolved Comments (1)
-- [dashpay/platform#5581 feat(platform): add proof-backed asset lock outpoint query](https://github.com/dashpay/platform/pull/5581) — 5 unresolved (5 CodeRabbit) · 11 days stale · ⚠ merge conflict · 🔴 CI failing · areas: rs-drive, rs-drive-abci, dpp, rs-platform-wallet, rust-sdk, rust-dapi, sdk-parity, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 11 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-  - Blocker: thepastaclaw left review threads unresolved; resolve them
-
-<a id="ktechmidas"></a>
-### @ktechmidas
-<a id="ktechmidas-open"></a>
-#### Open (6)
-- [dashpay/platform#5188 ci: tolerate optional S3 cache export outages on chore/bump-rust-dashcore-secp-033](https://github.com/dashpay/platform/pull/5188) — 1 unresolved (1 bot) · 73 days stale · 🐢 targets chore/bump-rust-dashcore-secp-033 · areas: github
-  - Top thread: "🟡 Suggestion: New regression tests are not executed by any CI workflow on this branch**" — 73 days old
-- [dashpay/platform#6018 ci: move CI Docker images from ECR to GHCR (saves about $265 a month)](https://github.com/dashpay/platform/pull/6018) — 1 unresolved (1 CodeRabbit) · 12 days stale · areas: github, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 12 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-- [dashpay/platform#5198 ci: bound default Binaryen optimizer threads in NPM builds](https://github.com/dashpay/platform/pull/5198) — 1 unresolved (1 human) · 3 days stale · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
-  - Top thread: "Is the release gonna be way slower? It's a really super slow and we're looking for opportunities to speed this up." — 3 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 23b41b477bc038965b686b4a75412b1c21fc6d98
-- [dashpay/platform#5186 ci: tolerate optional S3 cache export outages on v5.0-dev](https://github.com/dashpay/platform/pull/5186) — 🔴 CI failing · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 843052c2dce26a80065c15b1219bbc8211264161
-- [dashpay/platform#5205 fix(release): install verified cargo-binstall binary directly](https://github.com/dashpay/platform/pull/5205) — 🐢 targets v6.0-dev · areas: fallback · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 8a8ac2c788b5338416e18045001d9115ba3ac80a
-- [dashpay/platform#5866 feat(dashmate): clean up historical Docker images after updates](https://github.com/dashpay/platform/pull/5866) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dashmate · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-
-<a id="ktechmidas-needs-action"></a>
-#### Needs action (1)
-- [dashpay/platform#5866 feat(dashmate): clean up historical Docker images after updates](https://github.com/dashpay/platform/pull/5866) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dashmate · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-
-<a id="ktechmidas-unresolved-comments"></a>
-#### Unresolved Comments (1)
-- [dashpay/platform#6018 ci: move CI Docker images from ECR to GHCR (saves about $265 a month)](https://github.com/dashpay/platform/pull/6018) — 1 unresolved (1 CodeRabbit) · 12 days stale · areas: github, fallback · Policy: waiting-author
-  - Top thread: "&lt;picture&gt;&lt;img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="…" — 12 days old
-  - Blocker: coderabbitai left review threads unresolved; resolve them
-
-<a id="ktechmidas-changes-requested"></a>
-#### Changes Requested (1)
-- [dashpay/platform#5866 feat(dashmate): clean up historical Docker images after updates](https://github.com/dashpay/platform/pull/5866) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dashmate · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-
-<a id="ktechmidas-stale"></a>
-#### Stale (4)
-- [dashpay/platform#5188 ci: tolerate optional S3 cache export outages on chore/bump-rust-dashcore-secp-033](https://github.com/dashpay/platform/pull/5188) — 1 unresolved (1 bot) · 73 days stale · 🐢 targets chore/bump-rust-dashcore-secp-033 · areas: github
-  - Top thread: "🟡 Suggestion: New regression tests are not executed by any CI workflow on this branch**" — 73 days old
-- [dashpay/platform#5198 ci: bound default Binaryen optimizer threads in NPM builds](https://github.com/dashpay/platform/pull/5198) — 1 unresolved (1 human) · 3 days stale · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
-  - Top thread: "Is the release gonna be way slower? It's a really super slow and we're looking for opportunities to speed this up." — 3 days old
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 23b41b477bc038965b686b4a75412b1c21fc6d98
-- [dashpay/platform#5186 ci: tolerate optional S3 cache export outages on v5.0-dev](https://github.com/dashpay/platform/pull/5186) — 🔴 CI failing · 🐢 targets v6.0-dev · areas: github · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 843052c2dce26a80065c15b1219bbc8211264161
-- [dashpay/platform#5205 fix(release): install verified cargo-binstall binary directly](https://github.com/dashpay/platform/pull/5205) — 🐢 targets v6.0-dev · areas: fallback · Policy: waiting-self-review
-  - Blocker: Author must tick the Self-review box or post /self-reviewed 8a8ac2c788b5338416e18045001d9115ba3ac80a
-
 <a id="pastapastapasta"></a>
 ### @PastaPastaPasta
 <a id="pastapastapasta-open"></a>
@@ -1431,16 +1442,16 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#6370 feat(drive-abci): replay without a Core node, with a report of every block](https://github.com/dashpay/platform/pull/6370) — 10 unresolved (10 bot) · 14 days stale · 🐢 targets feat/lignindb-engine · areas: rs-drive-abci, fallback
   - Top thread: "⏭️ **Deferred** (maintainer decision; not blocking; tracked in https://github.com/dashpay/platform/issues/6374) at \`d3ed…" — 14 days old
-- [dashpay/platform#5786 feat(sdk): tri-state quorum lookups, bounded funding retries and a DPNS contest policy in dash-sdk-cxx](https://github.com/dashpay/platform/pull/5786) — 3 unresolved (3 bot) · 34 days stale · ⚠ merge conflict · 📝 draft · areas: rs-drive, rs-platform-wallet, rust-sdk, js-wasm-sdk, fallback · Policy: draft
-  - Top thread: "✅ **Resolved** at \`e46d43eb\`; see the replies below." — 34 days old
+- [dashpay/platform#5786 feat(sdk): tri-state quorum lookups, bounded funding retries and a DPNS contest policy in dash-sdk-cxx](https://github.com/dashpay/platform/pull/5786) — 3 unresolved (3 bot) · 35 days stale · ⚠ merge conflict · 📝 draft · areas: rs-drive, rs-platform-wallet, rust-sdk, js-wasm-sdk, fallback · Policy: draft
+  - Top thread: "✅ **Resolved** at \`e46d43eb\`; see the replies below." — 35 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#4965 test(sdk): cargo-fuzz harness over drive-proof-verifier FromProof](https://github.com/dashpay/platform/pull/4965) — 1 unresolved (1 bot) · 66 days stale · 📝 draft · areas: github, fallback · Policy: draft
   - Top thread: "🟡 Suggestion: Correct the claim that PV13 reaches the V0 proof decoder**" — 66 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#6356 feat(drive-abci): shadow mode, a second database on the other storage engine](https://github.com/dashpay/platform/pull/6356) — 1 unresolved (1 bot) · 13 days stale · 🐢 targets feat/lignindb-engine · areas: rs-drive, rs-drive-abci
   - Top thread: "🟡 Suggestion: Shadow-enabled strategy tests leak every shadow Platform until process exit**" — 13 days old
-- [dashpay/grovedb#1091 perf(lignindb): ~20% fewer page reads per transition; warm point get ~5% slower (gate flag)](https://github.com/dashpay/grovedb/pull/1091) — 1 unresolved (1 bot) · 12 days stale · 🐢 targets perf/lignindb-hillclimb · areas: fallback
-  - Top thread: "🟡 Suggestion: Reacquiring the last listed value leaves a stale high-water mark**" — 12 days old
+- [dashpay/grovedb#1091 perf(lignindb): ~20% fewer page reads per transition; warm point get ~5% slower (gate flag)](https://github.com/dashpay/grovedb/pull/1091) — 1 unresolved (1 bot) · 13 days stale · 🐢 targets perf/lignindb-hillclimb · areas: fallback
+  - Top thread: "🟡 Suggestion: Reacquiring the last listed value leaves a stale high-water mark**" — 13 days old
 - [dashpay/grovedb#1007 build(deps)!: use dashpay/orchard with the faster prover](https://github.com/dashpay/grovedb/pull/1007) — 🔴 CI failing · 📝 draft · areas: fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/grovedb#1054 feat: LigninDB storage engine (tracking, do not merge)](https://github.com/dashpay/grovedb/pull/1054) — 📝 draft · areas: github, fallback · Policy: draft
@@ -1473,8 +1484,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#6293 feat(platform-wallet-storage): persist the wallet's dismissed transactions](https://github.com/dashpay/platform/pull/6293) — 📝 draft · 🐢 targets fix/storage-verified-instant-locks · areas: rs-platform-wallet, wallet-storage
 - [dashpay/platform#6302 fix(platform-wallet): store key-wallet's dismissals and restore them on load](https://github.com/dashpay/platform/pull/6302) — 📝 draft · 🐢 targets integration/dashwallet-desktop-6 · areas: rs-platform-wallet, wallet-storage
-- [dashpay/platform#6750 feat(platform-wallet): allow pooled drain asset lock proofs without change](https://github.com/dashpay/platform/pull/6750) — ✋ changes requested · areas: rs-platform-wallet · Policy: waiting-bots
-  - Blocker: thepastaclaw has not reported for the current head
+- [dashpay/platform#6750 feat(platform-wallet): allow pooled drain asset lock proofs without change](https://github.com/dashpay/platform/pull/6750) — 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-build
+  - Blocker: The build must pass before a human is asked
 - [dashpay/platform#6853 fix(platform-wallet): report a failed withdrawal planning read as not sent](https://github.com/dashpay/platform/pull/6853) — areas: rs-platform-wallet · Policy: ready-to-merge
   - Blocker: All policy requirements are satisfied
 - [dashpay/platform#6855 fix(platform-wallet): sign an automatic withdrawal with the planner's nonces](https://github.com/dashpay/platform/pull/6855) — areas: rs-platform-wallet · Policy: ready-to-merge
@@ -1494,11 +1505,6 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/rust-dashcore#1523 fix(key-wallet): a pending spend needs its owner's signature](https://github.com/dashpay/rust-dashcore/pull/1523) — ⚠ merge conflict · 🔴 CI failing · 📝 draft · areas: dash-spv, key-wallet, key-wallet-manager, fallback · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
 
-<a id="pastapastapasta-needs-action"></a>
-#### Needs action (1)
-- [dashpay/platform#6750 feat(platform-wallet): allow pooled drain asset lock proofs without change](https://github.com/dashpay/platform/pull/6750) — ✋ changes requested · areas: rs-platform-wallet · Policy: waiting-bots
-  - Blocker: thepastaclaw has not reported for the current head
-
 <a id="pastapastapasta-ready-for-human"></a>
 #### Ready for human (3)
 - [dashpay/platform#5934 fix(platform-wallet): own the shielded coordinator and wipe host rows inside Clear](https://github.com/dashpay/platform/pull/5934) — areas: rs-platform-wallet, rs-platform-wallet-ffi, wallet-storage, swift-sdk, kotlin-sdk · Policy: ready-for-human
@@ -1508,15 +1514,15 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
 - [dashpay/platform#6855 fix(platform-wallet): sign an automatic withdrawal with the planner's nonces](https://github.com/dashpay/platform/pull/6855) — areas: rs-platform-wallet · Policy: ready-to-merge
   - Blocker: All policy requirements are satisfied
 
-<a id="pastapastapasta-changes-requested"></a>
-#### Changes Requested (1)
-- [dashpay/platform#6750 feat(platform-wallet): allow pooled drain asset lock proofs without change](https://github.com/dashpay/platform/pull/6750) — ✋ changes requested · areas: rs-platform-wallet · Policy: waiting-bots
-  - Blocker: thepastaclaw has not reported for the current head
+<a id="pastapastapasta-ci-failing"></a>
+#### CI Failing (1)
+- [dashpay/platform#6750 feat(platform-wallet): allow pooled drain asset lock proofs without change](https://github.com/dashpay/platform/pull/6750) — 🔴 CI failing · areas: rs-platform-wallet · Policy: waiting-build
+  - Blocker: The build must pass before a human is asked
 
 <a id="pastapastapasta-draft"></a>
 #### Draft (19)
-- [dashpay/platform#5786 feat(sdk): tri-state quorum lookups, bounded funding retries and a DPNS contest policy in dash-sdk-cxx](https://github.com/dashpay/platform/pull/5786) — 3 unresolved (3 bot) · 34 days stale · ⚠ merge conflict · 📝 draft · areas: rs-drive, rs-platform-wallet, rust-sdk, js-wasm-sdk, fallback · Policy: draft
-  - Top thread: "✅ **Resolved** at \`e46d43eb\`; see the replies below." — 34 days old
+- [dashpay/platform#5786 feat(sdk): tri-state quorum lookups, bounded funding retries and a DPNS contest policy in dash-sdk-cxx](https://github.com/dashpay/platform/pull/5786) — 3 unresolved (3 bot) · 35 days stale · ⚠ merge conflict · 📝 draft · areas: rs-drive, rs-platform-wallet, rust-sdk, js-wasm-sdk, fallback · Policy: draft
+  - Top thread: "✅ **Resolved** at \`e46d43eb\`; see the replies below." — 35 days old
   - Blocker: Draft PR does not occupy a review slot
 - [dashpay/platform#4965 test(sdk): cargo-fuzz harness over drive-proof-verifier FromProof](https://github.com/dashpay/platform/pull/4965) — 1 unresolved (1 bot) · 66 days stale · 📝 draft · areas: github, fallback · Policy: draft
   - Top thread: "🟡 Suggestion: Correct the claim that PV13 reaches the V0 proof decoder**" — 66 days old
@@ -1565,8 +1571,8 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Top thread: "⏭️ **Deferred** (maintainer decision; not blocking; tracked in https://github.com/dashpay/platform/issues/6374) at \`d3ed…" — 14 days old
 - [dashpay/platform#6356 feat(drive-abci): shadow mode, a second database on the other storage engine](https://github.com/dashpay/platform/pull/6356) — 1 unresolved (1 bot) · 13 days stale · 🐢 targets feat/lignindb-engine · areas: rs-drive, rs-drive-abci
   - Top thread: "🟡 Suggestion: Shadow-enabled strategy tests leak every shadow Platform until process exit**" — 13 days old
-- [dashpay/grovedb#1091 perf(lignindb): ~20% fewer page reads per transition; warm point get ~5% slower (gate flag)](https://github.com/dashpay/grovedb/pull/1091) — 1 unresolved (1 bot) · 12 days stale · 🐢 targets perf/lignindb-hillclimb · areas: fallback
-  - Top thread: "🟡 Suggestion: Reacquiring the last listed value leaves a stale high-water mark**" — 12 days old
+- [dashpay/grovedb#1091 perf(lignindb): ~20% fewer page reads per transition; warm point get ~5% slower (gate flag)](https://github.com/dashpay/grovedb/pull/1091) — 1 unresolved (1 bot) · 13 days stale · 🐢 targets perf/lignindb-hillclimb · areas: fallback
+  - Top thread: "🟡 Suggestion: Reacquiring the last listed value leaves a stale high-water mark**" — 13 days old
 - [dashpay/grovedb#1090 perf(lignindb): log 24 to 30% fewer bytes per transition, within the accept in every phase](https://github.com/dashpay/grovedb/pull/1090) — 🐢 targets perf/lignindb-hillclimb · areas: fallback
 - [dashpay/platform#5292 feat(dashmate): state sync configuration for tenderdash and drive snapshots](https://github.com/dashpay/platform/pull/5292) — ⚠ merge conflict · 📝 draft · 🐢 targets v5.3-dev · areas: dashmate · Policy: draft
   - Blocker: Draft PR does not occupy a review slot
@@ -1586,34 +1592,6 @@ _Sort: unresolved-comments desc → needs-action desc → ready-for-review desc.
   - Blocker: All policy requirements are satisfied
 - [dashpay/platform#6855 fix(platform-wallet): sign an automatic withdrawal with the planner's nonces](https://github.com/dashpay/platform/pull/6855) — areas: rs-platform-wallet · Policy: ready-to-merge
   - Blocker: All policy requirements are satisfied
-
-<a id="dcg-claude"></a>
-### @DCG-Claude
-<a id="dcg-claude-open"></a>
-#### Open (3)
-- [dashpay/platform#4794 feat: pin contract configuration vectors and mirror them in wasm-dpp2 and the sdk ffi](https://github.com/dashpay/platform/pull/4794) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dpp, rust-sdk-ffi, fallback · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-- [dashpay/platform#4934 docs: correct the smart-contract target, version counts, transition list and mobile sdk availability](https://github.com/dashpay/platform/pull/4934) — 📝 draft · 🐢 targets v6.0-dev · areas: swift-sdk, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/platform#4938 docs(platform): distinguish current-state proofs, stored receipts and execution result text](https://github.com/dashpay/platform/pull/4938) — 📝 draft · 🐢 targets v6.0-dev · areas: dpp, rust-sdk, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-
-<a id="dcg-claude-needs-action"></a>
-#### Needs action (1)
-- [dashpay/platform#4794 feat: pin contract configuration vectors and mirror them in wasm-dpp2 and the sdk ffi](https://github.com/dashpay/platform/pull/4794) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dpp, rust-sdk-ffi, fallback · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-
-<a id="dcg-claude-changes-requested"></a>
-#### Changes Requested (1)
-- [dashpay/platform#4794 feat: pin contract configuration vectors and mirror them in wasm-dpp2 and the sdk ffi](https://github.com/dashpay/platform/pull/4794) — ⚠ merge conflict · ✋ changes requested · 🔴 CI failing · areas: dpp, rust-sdk-ffi, fallback · Policy: waiting-author
-  - Blocker: Author response is required after the latest human objection
-
-<a id="dcg-claude-stale"></a>
-#### Stale (2)
-- [dashpay/platform#4934 docs: correct the smart-contract target, version counts, transition list and mobile sdk availability](https://github.com/dashpay/platform/pull/4934) — 📝 draft · 🐢 targets v6.0-dev · areas: swift-sdk, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
-- [dashpay/platform#4938 docs(platform): distinguish current-state proofs, stored receipts and execution result text](https://github.com/dashpay/platform/pull/4938) — 📝 draft · 🐢 targets v6.0-dev · areas: dpp, rust-sdk, fallback · Policy: draft
-  - Blocker: Draft PR does not occupy a review slot
 
 <a id="bfoss765"></a>
 ### @bfoss765
