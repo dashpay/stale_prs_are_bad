@@ -18,13 +18,17 @@ Validate positive numbers, unique positions, sizes up to 10,000 and consistent t
 
 ```text
 Reviews you owe (3)
-  platform stack 6913 (snapshot) · 2 of 7 layers shown · 0 of 2 policy-ready
+  ▸ platform stack 6913 (snapshot) · 2 of 7 layers shown · 0 of 2 policy-ready
+    #6800: Review consensus changes
+  On expansion:
     layer 2  #6800   Review consensus changes        waiting 6d
     layer 6  #6834   Re-review your objection        waiting 2d
   #7070              Review storage changes          waiting 1d
 ```
 
-Apply to Team open PRs and close/revive, People/Me owed and authored sections, text digests and Slack DM/channel PR lists. Keep recipients' lists distinct. Cut existing capped lists by PR priority before grouping. Preserve the exact oldest-three preview and disclosure membership, original PR counts, bounds, individual links and fallback. Group each displayed slice separately and use positions so split groups remain legible. Compact Slack can show a summary on the first row of a group. Preserve standalone formatting including the disclosure strings maintained in PR #163.
+Apply to Team open PRs and close/revive, People/Me owed and authored sections, text digests and Slack DM/channel PR lists. Keep recipients' lists distinct. Cut existing capped lists by PR priority before grouping. Preserve the exact first three references in each existing priority order (oldest wait first in review queues), counts, bounds and individual links on expansion. On the dashboard, use a closed native details/summary per stack per filtered list. Select the first eligible actionable obligation or blocker before native layer sorting. In owed lists, use the reviewer’s own part. Use the recorded stage when no action is available. Opening it reveals the original rows with their own detail buttons and GitHub links. The j/k shortcuts focus the summary and skip folded members. Enter and Space toggle it. A search jump opens the target stack before focusing the PR.
+
+In a personal DM, assign preview eligibility before grouping. A stack that touches the first three eligible entries gets one initially collapsed top-level Slack container. Put the preview numbers, visible/total layers, policy progress and the next action in the 150-character plain-text title (Slack shows only the title when folded). If the first actionable blocker belongs to a younger member, identify it by layer position alongside the original preview PR references. Bound the action text without splitting links or hiding counts and put every eligible member of that section, including younger layers, inside once. Place the control at its first eligible entry and leave other preview entries visible. Every original action appears exactly once in the expanded layout, including repeated obligations on a PR. Remaining entries go into the regular overflow container. For a stack entirely in overflow, render its heading and linked actions once inside overflow since Slack prohibits nested containers. Overflow counts cover only the entries actually in that control. Screen-reader and compact text group after taking their own cutoff. Keep per-layer actions and links inside the disclosure. Use the original flat message if one complete decorated layout would exceed Slack's limits (150 characters per container title/subtitle, ten children, 3,000 characters per section, 50 top-level blocks, and the sender's existing message budget). [Slack container reference](https://docs.slack.dev/reference/block-kit/blocks/container-block/) Preserve standalone formatting including the disclosure strings maintained in PR #163.
 
 ## Verification
 

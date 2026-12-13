@@ -33,7 +33,12 @@ export function normalizeStacks(prs, repos) {
   }
 }
 
-export function stackGroups(items, prOf, nativeOrder) {
+export function stackStage(pr) {
+  if (pr.stage !== "mergeable") return pr.stage;
+  return pr.engine_state === "ready-to-merge" ? "policy-ready" : "policy verdict unknown";
+}
+
+export function stackGroups(items, prOf) {
   const ordered = [];
   const byStack = new Map();
   for (const item of items) {
@@ -52,11 +57,8 @@ export function stackGroups(items, prOf, nativeOrder) {
     group.items.push(item);
     if (group.seen.has(p.key)) continue;
     group.seen.add(p.key);
-    if (p.stage === "mergeable" && p.engine_state === "ready-to-merge") group.ready++;
-    if (p.stage === "unknown" || !p.engine_state) group.unknown++;
-  }
-  if (nativeOrder) {
-    for (const g of byStack.values()) g.items.sort((a, b) => prOf(a).stack.position - prOf(b).stack.position);
+    if (stackStage(p) === "policy-ready") group.ready++;
+    if (p.stage === "unknown" || !p.engine_state || stackStage(p) === "policy verdict unknown") group.unknown++;
   }
   return ordered;
 }

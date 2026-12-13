@@ -95,7 +95,7 @@ async function load() {
 
 const keyApi = {
   go: (hash) => { location.hash = scopedJump(hash, parseHash(location.hash, data).filters.milestone); },
-  rows: () => [...root.querySelectorAll("main [data-row]")].filter((el) => el.offsetParent !== null),
+  rows: () => [...root.querySelectorAll("main [data-row]")].filter((el) => el.offsetParent !== null && !el.closest("details:not([open]) .stack-members")),
   openOnGitHub: (row) => {
     const pr = data.prByKey.get(row.dataset.key);
     if (pr && pr.url) openPr(pr.url);
@@ -265,6 +265,9 @@ function draw() {
   const activeRow = active?.closest?.("[data-row]") || null;
   const rowKey = activeRow ? activeRow.dataset.key : null;
   const rowList = activeRow ? activeRow.closest(".rows")?.getAttribute("aria-label") : null;
+  const routeKey = JSON.stringify(route);
+  const openStacks = new Set(root.dataset.route === routeKey ? [...root.querySelectorAll("details[data-stack][open]")].map((el) => el.dataset.stack) : []);
+  root.dataset.route = routeKey;
   const openFacets = [...root.querySelectorAll("details.facet[open]")].map((el) => el.id);
   const caret = active && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
 
@@ -305,6 +308,7 @@ function draw() {
     footer,
   ].filter(Boolean));
 
+  for (const stack of root.querySelectorAll("details[data-stack]")) stack.open = openStacks.has(stack.dataset.stack);
   for (const id of openFacets) {
     const facet = document.getElementById(id);
     if (facet) facet.open = true;
@@ -325,6 +329,8 @@ function draw() {
     const row = [...root.querySelectorAll("main [data-row]")].find((r) => r.dataset.key === pendingPr);
     pendingPr = null;
     if (row) {
+      const stack = row.closest("details[data-stack]");
+      if (stack) stack.open = true;
       toggleDetail(data, row);
       el = focusTarget(row);
       reveal = true;

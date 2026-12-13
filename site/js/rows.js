@@ -4,8 +4,8 @@
 // row. Lists sort by the same keys and URL parameters the tables used.
 
 import { h } from "./dom.js";
-import { LATENESS, has, formatDuration, formatHours, idleWords } from "./model.js";
-import { stackGroups } from "./stacks.js";
+import { LATENESS, areaLabel, has, formatDuration, formatHours, idleWords } from "./model.js";
+import { stackGroups, stackStage } from "./stacks.js";
 import { reviewDetails } from "./review-evidence.js";
 import { setFilters } from "./state.js";
 import { prLink, personLink, stageChip, timeCell, badges, asksList, areaName, sortRows } from "./ui.js";
@@ -36,7 +36,7 @@ function subLine(pr, withBlockers) {
 }
 
 function prStageChip(data, pr) {
-  return stageChip(data, pr.stage, pr.stack && pr.stage === "mergeable" ? "Policy ready" : null);
+  return stageChip(data, pr.stage, pr.stack && pr.stage === "mergeable" ? (stackStage(pr) === "policy-ready" ? "Policy ready" : "Policy verdict unknown") : null);
 }
 
 /**
@@ -127,16 +127,32 @@ export function toggleDetail(data, li) {
   button?.setAttribute("aria-expanded", "true");
 }
 
+function stackAction(pr) {
+  if (pr.stage === "mergeable") return null;
+  if (pr.next_action || pr.blockers[0]) return pr.next_action || pr.blockers[0];
+  if (pr.objectors.length) return `Waiting for ${pr.objectors[0]} to re-review`;
+  const ask = pr.asks[0];
+  if (ask) return ask.approvers.length ? `${ask.approvers[0]} can approve ${areaLabel(ask.area)}` : `No eligible approver for ${areaLabel(ask.area)}`;
+  return null;
+}
+
 /** PRs already selected by the caller. Group order follows the first eligible member. */
-export function prListRows(items, make, empty, label, prOf = (p) => p, nativeOrder = false) {
-  return rowList(stackGroups(items, prOf, nativeOrder), (group) => {
+export function prListRows(items, make, empty, label, prOf = (p) => p, nativeOrder = false, actionOf = stackAction) {
+  return rowList(stackGroups(items, prOf), (group) => {
     if (!group.stack) return make(group.items[0]);
     const { size, number, closed } = group.stack;
     const shown = group.seen.size;
     const title = `${group.repo} stack #${number} (snapshot) · ${shown} of ${size} layers shown · ${group.ready} of ${shown} policy-ready` +
       (closed ? ` · ${closed} closed` : "") + (group.unknown ? ` · ${group.unknown} unknown` : "");
-    return h("li", { class: "pr-stack" }, h("p", { class: "stack-heading" }, title),
-      h("ul", { class: "stack-members", "aria-label": title }, group.items.map(make)));
+    const item = group.items.find(actionOf) || group.items[0];
+    const pr = prOf(item);
+    const action = actionOf(item) || stackStage(pr);
+    if (nativeOrder) group.items.sort((a, b) => prOf(a).stack.position - prOf(b).stack.position);
+    const key = JSON.stringify([label, group.repo, number]);
+    return h("li", { class: "pr-stack" }, h("details", { "data-stack": key },
+      h("summary", { class: "stack-heading", "data-row": "", "data-key": key }, title,
+        h("span", { class: "stack-action" }, `#${pr.number} · ${action}`)),
+      h("ul", { class: "stack-members", "aria-label": title }, group.items.map(make))));
   }, empty, label);
 }
 

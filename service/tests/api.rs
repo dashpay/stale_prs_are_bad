@@ -557,11 +557,19 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         let mut pr = template.clone();
         pr.key = format!("{PLATFORM}#{number}");
         pr.number = number;
-        if number >= 5 {
+        if (4..=11).contains(&number) && number != 10 {
             pr.stack = Some(pr_hygiene::stacks::Stack {
                 number: 6913,
-                position: (number - 4) as u32,
+                position: if number == 11 { 7 } else { (number - 3) as u32 },
                 size: 7,
+                closed: 0,
+            });
+        }
+        if number <= 2 {
+            pr.stack = Some(pr_hygiene::stacks::Stack {
+                number: 8000,
+                position: number as u32,
+                size: 4,
                 closed: 0,
             });
         }
@@ -574,20 +582,36 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     }
     let mut short = alice.clone();
     short.login = "short".into();
-    short.owes.truncate(3);
+    short
+        .owes
+        .retain(|o| o.pr == format!("{PLATFORM}#3") || o.pr == format!("{PLATFORM}#10"));
     let mut busy = alice.clone();
     busy.login = "busy".into();
     for review in &mut busy.owes {
         review.areas[0].others = (0..50).map(|n| format!("long-reviewer-name-{n}")).collect();
     }
-    data.people.extend([short, busy]);
+    let mut solo = alice.clone();
+    solo.login = "solo".into();
+    solo.owes.clear();
+    for number in 201..=211 {
+        let mut pr = template.clone();
+        pr.key = format!("{PLATFORM}#{number}");
+        pr.number = number;
+        pr.since = Some(data.generated_at - chrono::TimeDelta::hours(number as i64));
+        solo.owes.push(pr_hygiene::dashboard::Owed {
+            pr: pr.key.clone(),
+            ..owed.clone()
+        });
+        data.prs.push(pr);
+    }
+    data.people.extend([short, busy, solo]);
     ingest(&app, &data).await;
     let mut answers = serde_json::Map::new();
     let mut paths = vec![
         "/api/v1/digest?format=slack".to_string(),
         "/api/v1/stages".into(),
     ];
-    for login in ["alice", "short", "busy", "newcomer"] {
+    for login in ["alice", "short", "busy", "newcomer", "solo"] {
         paths.push(format!("/api/v1/people/{login}"));
         paths.push(format!("/api/v1/people/{login}?format=slack-blocks"));
     }

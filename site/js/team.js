@@ -322,5 +322,6 @@ function reviveSection(data, prs, f) {
         h("strong", { class: "why" }, [r.idle ? idle : null, r.conflict ? "merge conflict" : null].filter(Boolean).join(" · ")),
         r.pr.updatedAgoMs === null ? " · last update unknown" : ` · last update ${formatDuration(r.pr.updatedAgoMs)} ago`,
       ],
-    }), "Nothing idle or conflicting.", "Close or revive", (r) => r.pr));
+    }), "Nothing idle or conflicting.", "Close or revive", (r) => r.pr, false,
+      (r) => r.conflict ? "Resolve the merge conflict" : "Close or revive this idle PR"));
 }

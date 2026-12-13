@@ -2,7 +2,7 @@
 // describe current state; lateness colour stays on PRs and never ranks people.
 
 import { h } from "./dom.js";
-import { LOGIN_RE, PARKED, has, findPerson, formatDuration, milestoneWords, personHref, shortRepo } from "./model.js";
+import { LOGIN_RE, PARKED, areaLabel, has, findPerson, formatDuration, milestoneWords, personHref, shortRepo } from "./model.js";
 import { effectiveWho, matchesMilestone } from "./filters.js";
 import { personLink, avatar, botMark, section, areaName } from "./ui.js";
 import { prRow, prListRows, rowList, sortControl, sorted, sr } from "./rows.js";
@@ -196,7 +196,9 @@ export function personView(data, login, { isMe = false, note = null, milestone =
       prListRows(q.owes, (o) => o.prData
         ? prRow(data, o.prData, { milestone, part: [sr(isMe ? "Your part: " : "Their part: "), yourPart(o, person.login, isMe)] })
         : h("li", { class: "row" }, String(o.pr)),
-      milestone ? `Nothing to review ${milestoneWords(milestone)}.` : "Nothing to review right now.", "Reviews owed", (o) => o.prData)),
+      milestone ? `Nothing to review ${milestoneWords(milestone)}.` : "Nothing to review right now.", "Reviews owed", (o) => o.prData, false,
+      (o) => o.rereview ? `Re-review or resolve ${isMe ? "your" : person.login + "’s"} objection` :
+        o.areas.length ? `Review ${areaLabel(o.areas[0].area)}` : "Review requested")),
     prs(q.yourMove, "mine-h", `${your} PRs on ${isMe ? "your" : "their"} move`, milestone ? `No open PRs on ${isMe ? "your" : "their"} move ${milestoneWords(milestone)}.` : `No open PRs on ${isMe ? "your" : "their"} move.`),
     prs(q.waiting, "waiting-h", `${your} PRs waiting on others`, none),
     prs(q.parked, "parked-h", `${your} parked PRs`, none),
