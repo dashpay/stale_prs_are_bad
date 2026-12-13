@@ -557,6 +557,22 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         let mut pr = template.clone();
         pr.key = format!("{PLATFORM}#{number}");
         pr.number = number;
+        if (4..=11).contains(&number) && number != 10 {
+            pr.stack = Some(pr_hygiene::stacks::Stack {
+                number: 6913,
+                position: if number == 11 { 7 } else { (number - 3) as u32 },
+                size: 7,
+                closed: 0,
+            });
+        }
+        if number <= 2 {
+            pr.stack = Some(pr_hygiene::stacks::Stack {
+                number: 8000,
+                position: number as u32,
+                size: 4,
+                closed: 0,
+            });
+        }
         pr.since = Some(data.generated_at - chrono::TimeDelta::hours(number as i64));
         alice.owes.push(pr_hygiene::dashboard::Owed {
             pr: pr.key.clone(),
@@ -566,20 +582,36 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     }
     let mut short = alice.clone();
     short.login = "short".into();
-    short.owes.truncate(3);
+    short
+        .owes
+        .retain(|o| o.pr == format!("{PLATFORM}#3") || o.pr == format!("{PLATFORM}#10"));
     let mut busy = alice.clone();
     busy.login = "busy".into();
     for review in &mut busy.owes {
         review.areas[0].others = (0..50).map(|n| format!("long-reviewer-name-{n}")).collect();
     }
-    data.people.extend([short, busy]);
+    let mut solo = alice.clone();
+    solo.login = "solo".into();
+    solo.owes.clear();
+    for number in 201..=211 {
+        let mut pr = template.clone();
+        pr.key = format!("{PLATFORM}#{number}");
+        pr.number = number;
+        pr.since = Some(data.generated_at - chrono::TimeDelta::hours(number as i64));
+        solo.owes.push(pr_hygiene::dashboard::Owed {
+            pr: pr.key.clone(),
+            ..owed.clone()
+        });
+        data.prs.push(pr);
+    }
+    data.people.extend([short, busy, solo]);
     ingest(&app, &data).await;
     let mut answers = serde_json::Map::new();
     let mut paths = vec![
         "/api/v1/digest?format=slack".to_string(),
         "/api/v1/stages".into(),
     ];
-    for login in ["alice", "short", "busy", "newcomer"] {
+    for login in ["alice", "short", "busy", "newcomer", "solo"] {
         paths.push(format!("/api/v1/people/{login}"));
         paths.push(format!("/api/v1/people/{login}?format=slack-blocks"));
     }
@@ -603,4 +635,55 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[tokio::test]
+async fn two_layers_by_one_author_use_two_slots_and_another_authors_layer_uses_their_own() {
+    use pr_hygiene::dashboard::{refresh_review_slots, Stage};
+    use pr_hygiene::stacks::Stack;
+    let app = app();
+    let mut d = snapshot(6);
+    let layers = [1234, 1240, 3000];
+    for p in &mut d.prs {
+        if p.repo == PLATFORM && layers.contains(&p.number) {
+            p.stage = Stage::Review;
+            p.slot_occupied = Some(true);
+        }
+    }
+    refresh_review_slots(&mut d.people, &d.prs);
+    ingest(&app, &d).await;
+    let mut baseline = Vec::new();
+    for (author, expected) in [("alice", 2), ("carol", 1)] {
+        let (_, person) = get_json(&app, &format!("/api/v1/people/{author}")).await;
+        assert_eq!(
+            person["person"]["review_slots"][PLATFORM]["occupied"],
+            expected
+        );
+        baseline.push((author, person["person"].clone()));
+    }
+    for (i, number) in layers.into_iter().enumerate() {
+        let p = d
+            .prs
+            .iter_mut()
+            .find(|p| p.repo == PLATFORM && p.number == number)
+            .unwrap();
+        p.stack = Some(Stack {
+            number: 6913,
+            size: 3,
+            position: i as u32 + 1,
+            closed: 0,
+        });
+    }
+    refresh_review_slots(&mut d.people, &d.prs);
+    d.generated_at = generated(4);
+    ingest(&app, &d).await;
+    for (author, before) in baseline {
+        let (_, person) = get_json(&app, &format!("/api/v1/people/{author}")).await;
+        assert_eq!(person["person"], before);
+        assert!(person["authored"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["author"] == author));
+    }
 }

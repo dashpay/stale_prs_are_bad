@@ -37,6 +37,7 @@ try {
 
 /** What j and k focus inside a row; the row itself when it has no control. */
 export function focusTarget(row) {
+  if (row.matches("summary")) return row;
   const target = row.querySelector(".row-title, .c-who a");
   if (target) return target;
   row.tabIndex = -1;

@@ -339,6 +339,12 @@ pub fn fit_snapshot(board: &mut Dashboard, limit: usize) -> Result<String> {
             }
         }
     }
+    if size > limit && board.prs.iter().any(|p| p.stack.is_some()) {
+        for p in &mut board.prs {
+            p.stack = None;
+        }
+        return Ok(serde_json::to_string(board)?);
+    }
     let data = serde_json::to_string(board)?;
     if data.len() != size {
         bail!("inconsistent dashboard size calculation");
@@ -553,5 +559,47 @@ mod tests {
         let p = &d.prs[0].review_evidence.as_ref().unwrap().pasta;
         assert!(!p.threads_complete && p.findings.is_empty());
         assert_eq!(fit_snapshot(&mut d, before.len()).unwrap(), before);
+    }
+    #[test]
+    fn a_nearly_full_snapshot_keeps_stack_positions_and_never_loses_core_prs() {
+        use crate::stacks::Stack;
+        let mut d = board();
+        let limit = 1024 * 1024;
+        let original = serde_json::to_vec(&d).unwrap().len();
+        let mut closed = d.closed[0].clone();
+        closed.number = 100_000;
+        closed.key = format!("{}#{}", closed.repo, closed.number);
+        let row_bytes = serde_json::to_vec(&closed).unwrap().len() + 1;
+        let available = limit - original - 128;
+        for _ in 0..available / row_bytes {
+            d.closed.push(closed.clone());
+            closed.number += 1;
+            closed.key = format!("{}#{}", closed.repo, closed.number);
+        }
+        d.prs[0].title.push_str(&"x".repeat(available % row_bytes));
+        let core = serde_json::to_string(&d).unwrap();
+        d.prs[0].stack = Some(Stack {
+            number: 6913,
+            position: 1,
+            size: 7,
+            closed: 0,
+        });
+        let node: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json")).unwrap();
+        d.prs[0].review_evidence = observation(
+            &node,
+            "dashpay/platform",
+            6775,
+            node["headRefOid"].as_str().unwrap(),
+        );
+        assert!(serde_json::to_vec(&d).unwrap().len() > limit);
+        assert!(fit_snapshot(&mut d, limit).unwrap().len() <= limit);
+        assert_eq!(d.prs[0].stack.unwrap().number, 6913);
+        assert_eq!(fit_snapshot(&mut d, core.len()).unwrap(), core);
+        assert_eq!(
+            fit_snapshot(&mut d, 1).unwrap(),
+            core,
+            "legacy core-only backfills"
+        );
     }
 }

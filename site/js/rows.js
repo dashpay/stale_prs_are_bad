@@ -4,7 +4,8 @@
 // row. Lists sort by the same keys and URL parameters the tables used.
 
 import { h } from "./dom.js";
-import { LATENESS, has, formatDuration, formatHours, idleWords } from "./model.js";
+import { LATENESS, areaLabel, has, formatDuration, formatHours, idleWords } from "./model.js";
+import { stackGroups, stackStage } from "./stacks.js";
 import { reviewDetails } from "./review-evidence.js";
 import { setFilters } from "./state.js";
 import { prLink, personLink, stageChip, timeCell, badges, asksList, areaName, sortRows } from "./ui.js";
@@ -34,6 +35,10 @@ function subLine(pr, withBlockers) {
   return parts.length ? h("span", { class: "row-sub" }, parts.map((p, i) => [i ? h("span", { class: "dot-sep", "aria-hidden": "true" }, " · ") : null, p])) : null;
 }
 
+function prStageChip(data, pr) {
+  return stageChip(data, pr.stage, pr.stack && pr.stage === "mergeable" ? (stackStage(pr) === "policy-ready" ? "Policy ready" : "Policy verdict unknown") : null);
+}
+
 /**
  * One PR. `part` replaces the second line (a reviewer's share of the PR);
  * `extra` is a short note after it (why a PR is listed to close or revive).
@@ -49,9 +54,10 @@ export function prRow(data, pr, { milestone = "", part = null, extra = null, blo
   }, pr.title || "(no title)");
   li.append(
     h("span", { class: "c-time", id: `${id}-t` }, sr("In stage: "), timeCell(pr)),
-    h("span", { class: "c-ref" }, prLink(pr, { withTitle: false })),
+    h("span", { class: "c-ref" }, prLink(pr, { withTitle: false }),
+      pr.stack ? h("span", { class: "row-sub stack-position" }, `Layer ${pr.stack.position}`) : null),
     h("span", { class: "c-main" }, title, part || subLine(pr, blockers), extra ? h("span", { class: "row-sub" }, extra) : null),
-    h("span", { class: "c-stage", id: `${id}-s` }, sr("Stage: "), stageChip(data, pr.stage)),
+    h("span", { class: "c-stage", id: `${id}-s` }, sr("Stage: "), prStageChip(data, pr)),
     h("span", { class: "c-author" }, sr("Author: "), personLink(pr.author, pr.isBot, { withAvatar: true, milestone })),
     h("span", { class: "c-flags", id: `${id}-f` }, badges(pr)));
   li.addEventListener("click", (e) => {
@@ -87,7 +93,7 @@ function detail(data, pr) {
   ].filter(Boolean);
   return h("li", { class: "row-detail" },
     h("dl", {},
-      kv("Stage", stageChip(data, pr.stage), s.note ? ` ${s.note}` : ""),
+      kv("Stage", prStageChip(data, pr), s.note ? ` ${s.note}` : ""),
       kv("Time", timeText(data, pr)),
       pr.next_action ? kv("Next action", pr.next_action) : null,
       rest.length ? kv("Blockers", h("ul", { class: "blockers" }, rest.map((b) => h("li", {}, b)))) : null,
@@ -119,6 +125,35 @@ export function toggleDetail(data, li) {
   li.classList.add("open");
   button?.setAttribute("aria-controls", d.id);
   button?.setAttribute("aria-expanded", "true");
+}
+
+function stackAction(pr) {
+  if (pr.stage === "mergeable") return null;
+  if (pr.next_action || pr.blockers[0]) return pr.next_action || pr.blockers[0];
+  if (pr.objectors.length) return `Waiting for ${pr.objectors[0]} to re-review`;
+  const ask = pr.asks[0];
+  if (ask) return ask.approvers.length ? `${ask.approvers[0]} can approve ${areaLabel(ask.area)}` : `No eligible approver for ${areaLabel(ask.area)}`;
+  return null;
+}
+
+/** PRs already selected by the caller. Group order follows the first eligible member. */
+export function prListRows(items, make, empty, label, prOf = (p) => p, nativeOrder = false, actionOf = stackAction) {
+  return rowList(stackGroups(items, prOf), (group) => {
+    if (!group.stack) return make(group.items[0]);
+    const { size, number, closed } = group.stack;
+    const shown = group.seen.size;
+    const title = `${group.repo} stack #${number} (snapshot) · ${shown} of ${size} layers shown · ${group.ready} of ${shown} policy-ready` +
+      (closed ? ` · ${closed} closed` : "") + (group.unknown ? ` · ${group.unknown} unknown` : "");
+    const item = group.items.find(actionOf) || group.items[0];
+    const pr = prOf(item);
+    const action = actionOf(item) || stackStage(pr);
+    if (nativeOrder) group.items.sort((a, b) => prOf(a).stack.position - prOf(b).stack.position);
+    const key = JSON.stringify([label, group.repo, number]);
+    return h("li", { class: "pr-stack" }, h("details", { "data-stack": key },
+      h("summary", { class: "stack-heading", "data-row": "", "data-key": key }, title,
+        h("span", { class: "stack-action" }, `#${pr.number} · ${action}`)),
+      h("ul", { class: "stack-members", "aria-label": title }, group.items.map(make))));
+  }, empty, label);
 }
 
 /** A list, or a line saying why it is empty. */

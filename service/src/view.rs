@@ -256,7 +256,12 @@ pub fn assemble(
             slot_limit: status.slot_limit,
         });
         if let Some(k) = shown {
-            prs.extend(k.data.prs.iter().cloned());
+            prs.extend(k.data.prs.iter().cloned().map(|mut p| {
+                if !is_good(status) {
+                    p.stack = None;
+                }
+                p
+            }));
             parts.extend(k.data.people.iter().cloned());
         }
     }

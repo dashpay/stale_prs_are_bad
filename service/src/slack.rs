@@ -8,8 +8,8 @@
 //! anyone or start a line. The poster sends it with `parse: none`.
 
 use crate::digest::{
-    area_name, authored, awaiting_review, board_owner, clean, late, late_counts, owed_oldest_first,
-    url, waits_on_people, your_part,
+    area_label, area_name, authored, awaiting_review, board_owner, clean, late, late_counts,
+    owed_oldest_first, url, waits_on_people, your_part,
 };
 use crate::view::View;
 use chrono::{DateTime, Utc};
@@ -170,19 +170,32 @@ fn stale_line(view: &View) -> Option<String> {
         .then(|| format!(":warning: data for {} is stale\n", clean(&stale.join(", "))))
 }
 
-struct List {
+#[derive(Clone)]
+struct Entry<'a> {
+    pr: &'a PrOut,
+    line: String,
+    action: Option<String>,
+}
+
+struct List<'a> {
     heading: String,
-    items: Vec<String>,
+    items: Vec<Entry<'a>>,
     disclosure: (&'static str, &'static str),
 }
 
-struct PersonalDigest {
+struct PersonalDigest<'a> {
+    grouped: bool,
     head: String,
-    lists: Vec<List>,
+    lists: Vec<List<'a>>,
     foot: String,
 }
 
-fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> PersonalDigest {
+fn build_personal<'a>(
+    view: &'a View,
+    person: &'a PersonOut,
+    dashboard: &str,
+    grouped: bool,
+) -> PersonalDigest<'a> {
     let now = view.generated_at;
     let mut head = format!(
         "*Good morning, {}!* Your PR Hygiene for today.\n",
@@ -206,7 +219,16 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
         )
     );
 
-    let owed: Vec<String> = owed_oldest_first(view, person)
+    let owed = owed_oldest_first(view, person);
+    let order = |has_stack: bool| {
+        if grouped && has_stack {
+            "groups by oldest wait"
+        } else {
+            "oldest first"
+        }
+    };
+    let owe_order = order(owed.iter().any(|(_, p)| p.stack.is_some()));
+    let owed: Vec<_> = owed
         .into_iter()
         .map(|(o, pr)| {
             let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
@@ -217,7 +239,18 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
             if let Some(age) = stage_age(pr, now) {
                 line.push_str(&format!(" · waiting {age}"));
             }
-            line
+            let action = if o.rereview {
+                "Re-review or resolve your objection".into()
+            } else if let Some(a) = o.areas.first() {
+                format!("Review {}", area_label(&a.area))
+            } else {
+                "Review requested".into()
+            };
+            Entry {
+                pr,
+                line,
+                action: Some(action),
+            }
         })
         .collect();
     let authored = authored(view, person);
@@ -232,7 +265,7 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => a.key.cmp(&b.key),
     });
-    let mine: Vec<String> = mine
+    let mine: Vec<_> = mine
         .into_iter()
         .map(|pr| {
             let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
@@ -242,14 +275,22 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
             if let Some(age) = stage_age(pr, now) {
                 line.push_str(&format!(" · {age}"));
             }
-            line
+            let action = (pr.stage != Stage::Mergeable)
+                .then(|| {
+                    pr.next_action
+                        .as_ref()
+                        .or_else(|| pr.blockers.first())
+                        .cloned()
+                })
+                .flatten();
+            Entry { pr, line, action }
         })
         .collect();
 
     let mut sections = vec![];
     if !owed.is_empty() {
         sections.push(List {
-            heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
+            heading: format!("*Reviews you owe ({})* {owe_order}", owed.len()),
             items: owed,
             disclosure: ("review", "reviews"),
         });
@@ -273,8 +314,9 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
     if !awaiting.is_empty() {
         sections.push(List {
             heading: format!(
-                "*Your PRs awaiting human review ({})* oldest first",
-                awaiting.len()
+                "*Your PRs awaiting human review ({})* {}",
+                awaiting.len(),
+                order(awaiting.iter().any(|p| p.stack.is_some()))
             ),
             items: awaiting
                 .into_iter()
@@ -283,7 +325,19 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
                         .repo(&pr.repo)
                         .and_then(|repo| repo.data_as_of)
                         .unwrap_or(now);
-                    authored_review_row(pr, as_of)
+                    let action = if let Some(who) = pr.objectors.first() {
+                        Some(format!("Waiting for {who} to re-review"))
+                    } else {
+                        pr.asks.first().map(|ask| match ask.approvers.first() {
+                            Some(who) => format!("{who} can approve {}", area_label(&ask.area)),
+                            None => format!("No eligible approver for {}", area_label(&ask.area)),
+                        })
+                    };
+                    Entry {
+                        pr,
+                        line: authored_review_row(pr, as_of),
+                        action,
+                    }
                 })
                 .collect(),
             disclosure: ("PR awaiting others’ review", "PRs awaiting others’ review"),
@@ -292,7 +346,11 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
     let queued: Vec<_> = authored
         .into_iter()
         .filter(|p| p.stage == Stage::Queued)
-        .map(|p| format!("• {} {}", pr_link(p), short_title(&p.title)))
+        .map(|pr| Entry {
+            pr,
+            line: format!("• {} {}", pr_link(pr), short_title(&pr.title)),
+            action: Some("Waiting for a review slot".into()),
+        })
         .collect();
     if !queued.is_empty() {
         sections.push(List {
@@ -332,21 +390,28 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
     }
     notes.push_str(&foot);
     PersonalDigest {
+        grouped,
         head,
         lists: sections,
         foot: notes,
     }
 }
 
-impl PersonalDigest {
+impl PersonalDigest<'_> {
     fn text(&self, limit: usize) -> String {
         let mut out = self.head.clone();
         for list in &self.lists {
             out.push('\n');
             out.push_str(&list.heading);
             out.push('\n');
-            for row in list.items.iter().take(limit) {
-                out.push_str(row);
+            let rows = list.items.iter().take(limit);
+            let lines = if self.grouped {
+                crate::stack_rows::render(rows.map(|r| (r.pr, r.line.clone())).collect())
+            } else {
+                rows.map(|r| r.line.clone()).collect()
+            };
+            for row in lines {
+                out.push_str(&row);
                 out.push('\n');
             }
             if list.items.len() > limit {
@@ -357,22 +422,26 @@ impl PersonalDigest {
         out
     }
 
-    fn accessible_text(&self) -> String {
+    fn full_text(&self) -> Option<String> {
         // Try every row first only when the rows alone could fit. Preserve
         // the later headings, counts and footer when a long list needs trimming.
         let rows_size: usize = self
             .lists
             .iter()
             .flat_map(|s| &s.items)
-            .map(|s| s.chars().count() + 1)
+            .map(|r| r.line.chars().count() + 1)
             .sum();
         if rows_size < FALLBACK_CHARS {
             let full = self.text(usize::MAX);
             if full.chars().count() <= FALLBACK_CHARS {
-                return full;
+                return Some(full);
             }
         }
-        self.compact_text()
+        None
+    }
+
+    fn accessible_text(&self) -> String {
+        self.full_text().unwrap_or_else(|| self.compact_text())
     }
 
     fn compact_text(&self) -> String {
@@ -406,34 +475,17 @@ impl PersonalDigest {
         blocks.push(text_block(head));
         for list in &self.lists {
             let visible = list.items.len().min(SECTION_ITEMS);
-            let preview = std::iter::once(list.heading.as_str())
-                .chain(list.items[..visible].iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if preview.chars().count() <= SECTION_CHARS {
-                blocks.push(text_block(&preview));
-            } else {
-                for line in preview.lines() {
-                    if line.chars().count() > SECTION_CHARS {
-                        return vec![];
-                    }
-                    blocks.push(text_block(line));
-                }
+            let mut preview = std::iter::once(list.heading.as_str())
+                .chain(list.items[..visible].iter().map(|r| r.line.as_str()))
+                .collect();
+            if flush_preview(&mut blocks, &mut preview).is_none() {
+                return vec![];
             }
             let hidden = &list.items[visible..];
-            let (children, included) = overflow_blocks(hidden, &mut room);
+            let (children, included) =
+                overflow_blocks(hidden.iter().map(|r| r.line.as_str()), &mut room);
             if included > 0 {
-                let subject = if included == 1 {
-                    list.disclosure.0
-                } else {
-                    list.disclosure.1
-                };
-                blocks.push(json!({
-                    "type": "container", "width": "standard",
-                    "title": {"type": "plain_text", "text": format!("{included} more {subject}")},
-                    "is_collapsible": true, "default_collapsed": true,
-                    "child_blocks": children,
-                }));
+                blocks.push(container(list.more(included), children));
             }
             if included < hidden.len() {
                 blocks.push(text_block(&format!(
@@ -447,12 +499,161 @@ impl PersonalDigest {
     }
 }
 
+impl List<'_> {
+    fn more(&self, count: usize) -> String {
+        let subject = if count == 1 {
+            self.disclosure.0
+        } else {
+            self.disclosure.1
+        };
+        format!("{count} more {subject}")
+    }
+
+    /// The first three entries own preview positions even when their stack also contains younger PRs.
+    fn stack_blocks(&self, blocks: &mut Vec<Value>, room: &mut usize) -> Option<()> {
+        use crate::stack_rows::{groups, heading, layer};
+        let mut overflow = Vec::new();
+        let mut preview_lines = vec![self.heading.as_str()];
+        let groups = groups(
+            self.items
+                .iter()
+                .enumerate()
+                .map(|(i, entry)| (entry.pr, (i, entry))),
+        );
+        for group in groups {
+            let (pr, (index, first)) = group[0];
+            let preview = index < SECTION_ITEMS;
+            if pr.stack.is_none() {
+                if preview {
+                    preview_lines.push(&first.line);
+                } else {
+                    overflow.push(first.line.clone());
+                }
+                continue;
+            }
+            let mut title = heading(&group, preview)?;
+            let lines = group.iter().map(|(p, (_, r))| layer(p, &r.line));
+            if preview {
+                flush_preview(blocks, &mut preview_lines)?;
+                let refs = group
+                    .iter()
+                    .take_while(|(_, (i, _))| *i < SECTION_ITEMS)
+                    .map(|(p, _)| format!("#{}", p.number))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Slack shows only the plain-text title when a container is folded.
+                let (_, (rank, lead)) = group
+                    .iter()
+                    .find(|(_, (_, r))| r.action.is_some())
+                    .unwrap_or(&group[0]);
+                let reference = if *rank < SECTION_ITEMS {
+                    format!("#{}", lead.pr.number)
+                } else {
+                    format!("Layer {}", lead.pr.stack?.position)
+                };
+                title.push_str(&format!(" · {refs} · {reference}: "));
+                let room_for_action = 150usize.checked_sub(title.chars().count())?;
+                let action = lead
+                    .action
+                    .as_deref()
+                    .unwrap_or_else(|| crate::stack_rows::stage_label(lead.pr));
+                if room_for_action == 0
+                    || (room_for_action < 12 && action.chars().count() > room_for_action)
+                {
+                    return None;
+                }
+                let mut action = action.chars().map(crate::digest::single_line_char);
+                title.extend(action.by_ref().take(room_for_action - 1));
+                if let Some(last) = action.next() {
+                    title.push(if action.next().is_some() { '…' } else { last });
+                }
+                let lines: Vec<_> = lines.collect();
+                let (children, included) = overflow_blocks(lines.iter().map(String::as_str), room);
+                if included != lines.len() {
+                    return None;
+                }
+                blocks.push(container(title, children));
+            } else {
+                // Slack containers cannot nest. Keep the heading with its first linked action.
+                for (i, line) in lines.enumerate() {
+                    overflow.push(if i == 0 {
+                        format!("{title}\n{line}")
+                    } else {
+                        line
+                    });
+                }
+            }
+        }
+        flush_preview(blocks, &mut preview_lines)?;
+        if !overflow.is_empty() {
+            let (children, included) = overflow_blocks(overflow.iter().map(String::as_str), room);
+            if included != overflow.len() {
+                return None;
+            }
+            blocks.push(container(self.more(included), children));
+        }
+        Some(())
+    }
+}
+
+/// Keep the heading and adjacent standalone previews together on either side of a native control.
+fn flush_preview(blocks: &mut Vec<Value>, lines: &mut Vec<&str>) -> Option<()> {
+    if lines.is_empty() {
+        return Some(());
+    }
+    let preview = lines.join("\n");
+    if preview.chars().count() <= SECTION_CHARS {
+        blocks.push(text_block(&preview));
+        lines.clear();
+    } else {
+        for line in lines.drain(..) {
+            if line.chars().count() > SECTION_CHARS {
+                return None;
+            }
+            blocks.push(text_block(line));
+        }
+    }
+    Some(())
+}
+
+fn container(title: String, children: Vec<Value>) -> Value {
+    json!({"type":"container", "width":"standard", "title":{"type":"plain_text","text":title},
+           "is_collapsible":true, "default_collapsed":true, "child_blocks":children})
+}
+
+fn stack_blocks(digest: &PersonalDigest, fallback: &str) -> Option<Vec<Value>> {
+    let mut blocks = vec![text_block(digest.head.trim_end())];
+    let mut room = 40_000usize.checked_sub(fallback.chars().count())?;
+    for list in &digest.lists {
+        list.stack_blocks(&mut blocks, &mut room)?;
+    }
+    blocks.push(text_block(digest.foot.trim()));
+    if blocks.len() > 50 {
+        return None;
+    }
+    // Child sections were budgeted as they were packed. Account for every top-level section and title too.
+    for block in &blocks {
+        let text = block["text"]["text"]
+            .as_str()
+            .or_else(|| block["title"]["text"].as_str())?;
+        let size = text.chars().count();
+        if size > SECTION_CHARS {
+            return None;
+        }
+        room = room.checked_sub(size)?;
+    }
+    Some(blocks)
+}
+
 fn text_block(text: &str) -> Value {
     json!({"type": "section", "expand": true, "text": {"type": "mrkdwn", "text": text, "verbatim": true}})
 }
 
 /// Pack whole rows so a truncation cannot split a PR link or an escape.
-fn overflow_blocks(rows: &[String], room: &mut usize) -> (Vec<Value>, usize) {
+fn overflow_blocks<'a>(
+    rows: impl IntoIterator<Item = &'a str>,
+    room: &mut usize,
+) -> (Vec<Value>, usize) {
     let mut children = Vec::new();
     let mut chunk = String::new();
     let mut length = 0;
@@ -485,16 +686,45 @@ fn overflow_blocks(rows: &[String], room: &mut usize) -> (Vec<Value>, usize) {
     (children, included)
 }
 
-/// The compact personal message used for text-only delivery.
+/// Compact text and disclosures have independent limits. Within either one,
+/// omit decoration before dropping a PR link that fits the existing message.
 pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
-    personal_digest(view, person, dashboard).compact_text()
+    let grouped = build_personal(view, person, dashboard, true);
+    let preview = grouped.text(SECTION_ITEMS);
+    if preview.chars().count() <= FALLBACK_CHARS {
+        return preview;
+    }
+    build_personal(view, person, dashboard, false).compact_text()
 }
 
-/// The personal message with accessible text and independently collapsible lists.
 pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value {
-    let digest = personal_digest(view, person, dashboard);
-    let text = digest.accessible_text();
-    json!({"blocks": digest.blocks(&text), "text": text})
+    let plain = build_personal(view, person, dashboard, false);
+    if !plain
+        .lists
+        .iter()
+        .flat_map(|s| &s.items)
+        .any(|r| r.pr.stack.is_some())
+    {
+        let text = plain.accessible_text();
+        return json!({"blocks": plain.blocks(&text), "text": text});
+    }
+    let grouped = build_personal(view, person, dashboard, true);
+    let text = grouped
+        .full_text()
+        .or_else(|| plain.full_text())
+        .unwrap_or_else(|| {
+            let preview = grouped.text(SECTION_ITEMS);
+            if preview.chars().count() <= FALLBACK_CHARS {
+                preview
+            } else {
+                plain.compact_text()
+            }
+        });
+    if let Some(blocks) = stack_blocks(&grouped, &text) {
+        return json!({"blocks": blocks, "text": text});
+    }
+    let text = plain.accessible_text();
+    json!({"blocks": plain.blocks(&text), "text": text})
 }
 
 /// Who a late PR waits on: its author on the author's move, else the
@@ -601,18 +831,27 @@ pub fn team(view: &View, dashboard: &str) -> String {
     let mut late_prs: Vec<&(&PrOut, Option<Owner>)> =
         prs.iter().filter(|(p, _)| late(p).is_some()).collect();
     late_prs.sort_by(|(a, _), (b, _)| a.since.cmp(&b.since).then_with(|| a.key.cmp(&b.key)));
+    let mut flat_rows = None;
     if !late_prs.is_empty() {
         out.push_str("\n*Oldest late*\n");
+        let mut rows = Vec::new();
         for (pr, owner) in late_prs.iter().take(CHANNEL_ITEMS) {
             let age = stage_age(pr, now).map_or(String::new(), |a| format!(" {a}"));
-            out.push_str(&format!(
-                "• {} {} · {}{age} · {}\n",
-                pr_link(pr),
-                short_title(&pr.title),
-                pr.stage.key(),
-                owed_by(pr, *owner)
+            rows.push((
+                *pr,
+                format!(
+                    "• {} {} · {}{age} · {}\n",
+                    pr_link(pr),
+                    short_title(&pr.title),
+                    crate::stack_rows::stage_label(pr),
+                    owed_by(pr, *owner)
+                ),
             ));
         }
+        let start = out.len();
+        let flat: String = rows.iter().map(|(_, text)| text.as_str()).collect();
+        out.push_str(&crate::stack_rows::render(rows).concat());
+        flat_rows = Some((start..out.len(), flat));
         if late_prs.len() > CHANNEL_ITEMS {
             out.push_str(&format!("+{} more late\n", late_prs.len() - CHANNEL_ITEMS));
         }
@@ -621,6 +860,11 @@ pub fn team(view: &View, dashboard: &str) -> String {
         "\n{}\n",
         link(&format!("{}/", board(dashboard)), "Open the dashboard →")
     ));
+    if out.chars().count() > FALLBACK_CHARS {
+        if let Some((range, flat)) = flat_rows {
+            out.replace_range(range, &flat);
+        }
+    }
     out
 }
 
@@ -897,18 +1141,167 @@ mod tests {
     }
 
     #[test]
+    fn an_action_below_the_preview_names_its_layer_without_promoting_a_fourth_pr() {
+        let view = fixture_view();
+        let mut prs: Vec<_> = (1..=4)
+            .map(|n| pr_in(&view, n, "self-review", 1, "ok"))
+            .collect();
+        for (idx, position) in [(0, 1), (3, 2)] {
+            prs[idx].stack = Some(pr_hygiene::stacks::Stack {
+                number: 6913,
+                size: 7,
+                closed: 0,
+                position,
+            });
+        }
+        prs[0].stage = Stage::Mergeable;
+        let mut list = List {
+            heading: "Your move (4)".into(),
+            items: prs
+                .iter()
+                .map(|pr| Entry {
+                    pr,
+                    line: pr_link(pr),
+                    action: (pr.number == 4).then(|| "Confirm self-review\n".repeat(30)),
+                })
+                .collect(),
+            disclosure: ("PR", "PRs"),
+        };
+        let mut blocks = Vec::new();
+        list.stack_blocks(&mut blocks, &mut 40_000).unwrap();
+        let title = blocks[1]["title"]["text"].as_str().unwrap();
+        assert_eq!(title.chars().count(), 150);
+        assert!(
+            title.contains("2/7 layers") && title.contains("#1 · Layer 2: Confirm self-review")
+        );
+        assert!(!title.contains("#4") && !title.contains('\n'));
+        assert!(blocks[1]["child_blocks"]
+            .to_string()
+            .contains("|platform#4>"));
+        assert!(title.ends_with('…'));
+        let prefix_len = title.split_once(": ").unwrap().0.chars().count() + 2;
+        let exact = "ø".repeat(150 - prefix_len);
+        list.items[3].action = Some(exact.clone());
+        list.items.push(list.items[3].clone());
+        let mut blocks = Vec::new();
+        list.stack_blocks(&mut blocks, &mut 40_000).unwrap();
+        let title = blocks[1]["title"]["text"].as_str().unwrap();
+        assert!(title.ends_with(&exact) && title.contains("2/7 layers"));
+        assert_eq!(
+            blocks[1]["child_blocks"]
+                .to_string()
+                .matches("|platform#4>")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_stack_too_large_for_one_control_keeps_the_original_linked_message() {
+        // With these 11 unknown verdicts and three preview references the title prefix
+        // uses the repository name plus 94 characters. Leave seven or twelve for the action.
+        let long_repo = format!("dashpay/{}", "b".repeat(41));
+        let fits = format!("dashpay/{}", "b".repeat(36));
+        for (repo, area_size, fits_control) in [
+            ("dashpay/platform", 1600, false),
+            (&long_repo, 8, false),
+            (&fits, 8, true),
+        ] {
+            let mut view = fixture_view();
+            let mut me = view.people[0].clone();
+            me.authored.clear();
+            me.owes.clear();
+            view.prs.clear();
+            for number in 1..=11 {
+                let mut pr = pr_in(&view, number, "review", number as i64, "ok");
+                pr.repo = repo.into();
+                pr.key = format!("{repo}#{number}");
+                pr.stack = Some(pr_hygiene::stacks::Stack {
+                    number: 6913,
+                    position: number as u32,
+                    size: 11,
+                    closed: 0,
+                });
+                me.owes.push(Owed {
+                    pr: pr.key.clone(),
+                    rereview: false,
+                    areas: vec![pr_hygiene::dashboard::AreaPart {
+                        area: "x".repeat(area_size),
+                        others: vec![],
+                    }],
+                });
+                view.prs.push(pr);
+            }
+            let message = person_blocks(&view, &me, BOARD);
+            if fits_control {
+                assert!(message["blocks"].to_string().contains("stack #6913"));
+                continue;
+            }
+            let plain = build_personal(&view, &me, BOARD, false);
+            let fallback = plain.accessible_text();
+            let blocks = plain.blocks(&fallback);
+            assert!(blocks
+                .iter()
+                .any(|b| b["title"]["text"] == "8 more reviews"));
+            assert_eq!(message, json!({"text": fallback, "blocks": blocks}));
+        }
+    }
+
+    #[test]
+    fn a_full_text_fallback_can_keep_its_links_while_blocks_show_their_stack() {
+        let mut v = fixture_view();
+        let mut me = v.people[0].clone();
+        me.authored.clear();
+        me.owes.clear();
+        v.prs.clear();
+        // Stop at the first size where labels alone overflow the accessible text.
+        for n in 1..=50 {
+            let mut p = pr_in(&v, n, "review", n as i64, "ok");
+            p.stack = Some(pr_hygiene::stacks::Stack {
+                number: 6913,
+                position: n as u32,
+                size: 50,
+                closed: 0,
+            });
+            me.owes.push(Owed {
+                pr: p.key.clone(),
+                areas: vec![],
+                rereview: false,
+            });
+            v.prs.push(p);
+            let plain = build_personal(&v, &me, BOARD, false).text(usize::MAX);
+            let grouped = build_personal(&v, &me, BOARD, true).text(usize::MAX);
+            if plain.chars().count() <= FALLBACK_CHARS && grouped.chars().count() > FALLBACK_CHARS {
+                let result = person_blocks(&v, &me, BOARD);
+                assert_eq!(result["text"], plain);
+                assert!(result["blocks"].to_string().contains("stack #6913"));
+                assert!(person(&v, &me, BOARD).contains("stack #6913"));
+                return;
+            }
+        }
+        panic!("fixture must cross only the grouped text limit");
+    }
+
+    #[test]
     fn overflow_packs_whole_rows_and_leaves_room_for_other_sections() {
+        let view = fixture_view();
+        let row = |line| Entry {
+            pr: &view.prs[0],
+            line,
+            action: None,
+        };
         let mut digest = PersonalDigest {
+            grouped: false,
             head: "Good morning\n".into(),
             lists: vec![
                 List {
                     heading: "Reviews (10)".into(),
-                    items: vec!["é".repeat(900); 10],
+                    items: vec![row("é".repeat(900)); 10],
                     disclosure: ("review", "reviews"),
                 },
                 List {
                     heading: "Your move (1)".into(),
-                    items: vec!["other PR".into()],
+                    items: vec![row("other PR".into())],
                     disclosure: ("queued PR", "queued PRs"),
                 },
             ],
@@ -919,7 +1312,7 @@ mod tests {
         let blocks = digest.blocks(&fallback);
         assert_eq!(blocks[2]["title"]["text"], "7 more reviews");
         assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 3);
-        digest.lists[0].items.resize(43, "é".repeat(900));
+        digest.lists[0].items.resize(43, row("é".repeat(900)));
         let blocks = digest.blocks(&digest.accessible_text());
         assert_eq!(blocks[2]["title"]["text"], "30 more reviews");
         assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 10);
@@ -928,7 +1321,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("other PR"));
-        digest.lists[0].items[3] = "x".repeat(3001);
+        digest.lists[0].items[3].line = "x".repeat(3001);
         let blocks = digest.blocks(&digest.accessible_text());
         assert_eq!(blocks[2]["text"]["text"], "40 more on your dashboard");
         digest.lists[0].items.truncate(3);

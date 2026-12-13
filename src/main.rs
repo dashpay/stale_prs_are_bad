@@ -196,13 +196,12 @@ async fn main() -> Result<()> {
             now,
             commit: args.commit_sha.as_deref(),
         });
-        let json = if args.review_evidence {
+        if args.review_evidence {
             pr_hygiene::review_evidence::enrich(&mut board, &facts, &fetcher, args.evidence_until)
                 .await;
-            pr_hygiene::review_evidence::fit_snapshot(&mut board, args.body_limit)?
-        } else {
-            serde_json::to_string(&board).context("serializing dashboard data")?
-        };
+        }
+        pr_hygiene::stacks::enrich(&mut board, &fetcher).await;
+        let json = pr_hygiene::review_evidence::fit_snapshot(&mut board, args.body_limit)?;
         write_if_changed(path, &json)?;
         tracing::info!(
             "dashboard data: {} PRs, {} people, {} closed PRs → {}",

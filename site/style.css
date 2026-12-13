@@ -462,6 +462,10 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 
 /* ---- Rows: one PR or one person per row ---- */
 .rows { list-style: none; margin: 0 -16px; padding: 0; }
+.stack-action { display: block; padding-inline-start: 1.2em; font-weight: normal; overflow-wrap: anywhere; }
+.stack-heading { cursor: pointer; margin: 0; padding: 8px 16px; background: var(--surface-2); font-weight: 600; }
+.stack-members { list-style: none; padding: 0; border-inline-start: 3px solid var(--accent); }
+.stack-position { display: block; }
 .rows-head {
   display: grid;
   gap: 4px 12px;
