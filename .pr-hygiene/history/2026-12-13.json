@@ -1,9 +1,9 @@
 {
   "date": "2026-12-13",
   "summary": {
-    "open_prs": 224,
-    "prs_needing_author_action": 45,
-    "total_unresolved": 284
+    "open_prs": 218,
+    "prs_needing_author_action": 46,
+    "total_unresolved": 286
   },
   "per_author": [
     {
@@ -19,9 +19,9 @@
       "awaiting_review": 0,
       "prs_needing_author_action": 17,
       "ready_for_human_prs": 5,
-      "total_unresolved": 91,
-      "total_score": 346.0818052588389,
-      "oldest_stale_pr_days": 24.508136574074076
+      "total_unresolved": 88,
+      "total_score": 346.71866333751495,
+      "oldest_stale_pr_days": 24.756412037037038
     },
     {
       "login": "lklimek",
@@ -33,12 +33,12 @@
       "stale_prs": 13,
       "ci_failing_prs": 0,
       "changes_requested_prs": 0,
-      "awaiting_review": 3,
+      "awaiting_review": 4,
       "prs_needing_author_action": 6,
       "ready_for_human_prs": 2,
       "total_unresolved": 28,
-      "total_score": 83.8972059372107,
-      "oldest_stale_pr_days": 14.063506944444445
+      "total_score": 86.61780039009051,
+      "oldest_stale_pr_days": 14.311782407407408
     },
     {
       "login": "ZocoLini",
@@ -50,29 +50,29 @@
       "stale_prs": 0,
       "ci_failing_prs": 1,
       "changes_requested_prs": 4,
-      "awaiting_review": 12,
+      "awaiting_review": 14,
       "prs_needing_author_action": 8,
       "ready_for_human_prs": 1,
       "total_unresolved": 4,
-      "total_score": 9.148897679688625,
-      "oldest_stale_pr_days": 3.6398148148148146
+      "total_score": 9.684382721410767,
+      "oldest_stale_pr_days": 3.8880902777777777
     },
     {
-      "login": "QuantumExplorer",
-      "total_open_prs": 24,
-      "clean_prs": 3,
+      "login": "romchornyi",
+      "total_open_prs": 14,
+      "clean_prs": 0,
       "dirty_prs": 2,
       "deferred_prs": 0,
-      "draft_prs": 1,
-      "stale_prs": 18,
-      "ci_failing_prs": 0,
+      "draft_prs": 5,
+      "stale_prs": 6,
+      "ci_failing_prs": 1,
       "changes_requested_prs": 0,
-      "awaiting_review": 5,
+      "awaiting_review": 11,
       "prs_needing_author_action": 3,
       "ready_for_human_prs": 0,
-      "total_unresolved": 57,
-      "total_score": 395.63083912701865,
-      "oldest_stale_pr_days": 39.59613425925926
+      "total_unresolved": 60,
+      "total_score": 345.71695330095184,
+      "oldest_stale_pr_days": 58.40402777777778
     },
     {
       "login": "HashEngineering",
@@ -84,46 +84,46 @@
       "stale_prs": 2,
       "ci_failing_prs": 0,
       "changes_requested_prs": 0,
-      "awaiting_review": 9,
+      "awaiting_review": 10,
       "prs_needing_author_action": 2,
       "ready_for_human_prs": 1,
       "total_unresolved": 10,
-      "total_score": 43.46827415622167,
-      "oldest_stale_pr_days": 12.738541666666666
+      "total_score": 43.80582698551879,
+      "oldest_stale_pr_days": 12.98681712962963
     },
     {
-      "login": "romchornyi",
-      "total_open_prs": 13,
-      "clean_prs": 0,
-      "dirty_prs": 1,
+      "login": "QuantumExplorer",
+      "total_open_prs": 24,
+      "clean_prs": 3,
+      "dirty_prs": 2,
       "deferred_prs": 0,
-      "draft_prs": 5,
-      "stale_prs": 6,
-      "ci_failing_prs": 1,
+      "draft_prs": 1,
+      "stale_prs": 18,
+      "ci_failing_prs": 0,
       "changes_requested_prs": 0,
-      "awaiting_review": 9,
+      "awaiting_review": 6,
       "prs_needing_author_action": 2,
       "ready_for_human_prs": 0,
-      "total_unresolved": 55,
-      "total_score": 334.4185631394036,
-      "oldest_stale_pr_days": 58.15575231481481
+      "total_unresolved": 57,
+      "total_score": 397.67594512756165,
+      "oldest_stale_pr_days": 39.844409722222224
     },
     {
       "login": "PastaPastaPasta",
       "total_open_prs": 34,
-      "clean_prs": 6,
+      "clean_prs": 7,
       "dirty_prs": 1,
       "deferred_prs": 0,
-      "draft_prs": 13,
+      "draft_prs": 12,
       "stale_prs": 13,
-      "ci_failing_prs": 1,
-      "changes_requested_prs": 0,
+      "ci_failing_prs": 0,
+      "changes_requested_prs": 1,
       "awaiting_review": 0,
-      "prs_needing_author_action": 2,
-      "ready_for_human_prs": 5,
+      "prs_needing_author_action": 3,
+      "ready_for_human_prs": 7,
       "total_unresolved": 27,
-      "total_score": 171.3512525186876,
-      "oldest_stale_pr_days": 68.89248842592593
+      "total_score": 171.8141113264943,
+      "oldest_stale_pr_days": 69.14076388888888
     },
     {
       "login": "xdustinface",
@@ -135,12 +135,12 @@
       "stale_prs": 2,
       "ci_failing_prs": 0,
       "changes_requested_prs": 0,
-      "awaiting_review": 1,
+      "awaiting_review": 2,
       "prs_needing_author_action": 1,
       "ready_for_human_prs": 0,
       "total_unresolved": 1,
-      "total_score": 3.2967384637304114,
-      "oldest_stale_pr_days": 4.19849537037037
+      "total_score": 3.3900458508557416,
+      "oldest_stale_pr_days": 4.446770833333333
     },
     {
       "login": "thepastaclaw",
@@ -156,8 +156,8 @@
       "prs_needing_author_action": 0,
       "ready_for_human_prs": 0,
       "total_unresolved": 2,
-      "total_score": 8.242301819437406,
-      "oldest_stale_pr_days": 6.8504861111111115
+      "total_score": 8.366844631598342,
+      "oldest_stale_pr_days": 7.098761574074074
     },
     {
       "login": "llbartekll",
@@ -169,7 +169,7 @@
       "stale_prs": 0,
       "ci_failing_prs": 1,
       "changes_requested_prs": 2,
-      "awaiting_review": 6,
+      "awaiting_review": 7,
       "prs_needing_author_action": 2,
       "ready_for_human_prs": 5,
       "total_unresolved": 0,
@@ -186,12 +186,12 @@
       "stale_prs": 4,
       "ci_failing_prs": 0,
       "changes_requested_prs": 1,
-      "awaiting_review": 0,
+      "awaiting_review": 1,
       "prs_needing_author_action": 1,
       "ready_for_human_prs": 0,
       "total_unresolved": 2,
-      "total_score": 12.26138078780279,
-      "oldest_stale_pr_days": 75.03347222222222
+      "total_score": 12.348378718826343,
+      "oldest_stale_pr_days": 75.28174768518518
     },
     {
       "login": "DCG-Claude",
@@ -212,17 +212,17 @@
     },
     {
       "login": "shumkov",
-      "total_open_prs": 15,
-      "clean_prs": 0,
+      "total_open_prs": 8,
+      "clean_prs": 1,
       "dirty_prs": 0,
       "deferred_prs": 0,
       "draft_prs": 4,
-      "stale_prs": 10,
-      "ci_failing_prs": 1,
+      "stale_prs": 3,
+      "ci_failing_prs": 0,
       "changes_requested_prs": 0,
-      "awaiting_review": 9,
+      "awaiting_review": 10,
       "prs_needing_author_action": 0,
-      "ready_for_human_prs": 7,
+      "ready_for_human_prs": 0,
       "total_unresolved": 0,
       "total_score": 0.0,
       "oldest_stale_pr_days": 0.0
@@ -241,8 +241,8 @@
       "prs_needing_author_action": 0,
       "ready_for_human_prs": 0,
       "total_unresolved": 7,
-      "total_score": 65.13753151087195,
-      "oldest_stale_pr_days": 103.88515046296297
+      "total_score": 65.1706381144404,
+      "oldest_stale_pr_days": 104.13342592592592
     },
     {
       "login": "thephez",
@@ -265,7 +265,25 @@
   "per_pr": [
     {
       "repo": "dashpay/platform",
-      "number": 6916,
+      "number": 6848,
+      "author": "romchornyi",
+      "score": 0.0,
+      "unresolved_total": 0,
+      "by_severity": {
+        "high": 0,
+        "medium": 0,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 0,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": true
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 6936,
       "author": "shumkov",
       "score": 0.0,
       "unresolved_total": 0,
@@ -283,25 +301,7 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6926,
-      "author": "shumkov",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6853,
+      "number": 6259,
       "author": "PastaPastaPasta",
       "score": 0.0,
       "unresolved_total": 0,
@@ -315,102 +315,12 @@
         "bot": 0,
         "human": 0
       },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6924,
-      "author": "shumkov",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6918,
-      "author": "shumkov",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6917,
-      "author": "shumkov",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6834,
-      "author": "shumkov",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6037,
-      "author": "Claudius-Maginificent",
-      "score": 4.0,
-      "unresolved_total": 2,
-      "by_severity": {
-        "high": 0,
-        "medium": 2,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 2,
-        "bot": 0,
-        "human": 0
-      },
       "needs_author_action": true
     },
     {
       "repo": "dashpay/platform",
-      "number": 5787,
-      "author": "Claudius-Maginificent",
+      "number": 6886,
+      "author": "PastaPastaPasta",
       "score": 6.0,
       "unresolved_total": 3,
       "by_severity": {
@@ -427,8 +337,26 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6896,
-      "author": "shumkov",
+      "number": 6937,
+      "author": "romchornyi",
+      "score": 10.0,
+      "unresolved_total": 5,
+      "by_severity": {
+        "high": 0,
+        "medium": 5,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 1,
+        "bot": 4,
+        "human": 0
+      },
+      "needs_author_action": true
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 6845,
+      "author": "QuantumExplorer",
       "score": 0.0,
       "unresolved_total": 0,
       "by_severity": {
@@ -445,8 +373,8 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6830,
-      "author": "shumkov",
+      "number": 6844,
+      "author": "QuantumExplorer",
       "score": 0.0,
       "unresolved_total": 0,
       "by_severity": {
@@ -463,8 +391,8 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6855,
-      "author": "PastaPastaPasta",
+      "number": 6885,
+      "author": "QuantumExplorer",
       "score": 0.0,
       "unresolved_total": 0,
       "by_severity": {
@@ -481,8 +409,8 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6907,
-      "author": "lklimek",
+      "number": 6840,
+      "author": "QuantumExplorer",
       "score": 0.0,
       "unresolved_total": 0,
       "by_severity": {
@@ -499,9 +427,27 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 5981,
+      "number": 6809,
+      "author": "QuantumExplorer",
+      "score": 0.0,
+      "unresolved_total": 0,
+      "by_severity": {
+        "high": 0,
+        "medium": 0,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 0,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": false
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 5787,
       "author": "Claudius-Maginificent",
-      "score": 6.4736734127123,
+      "score": 2.0,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -513,30 +459,48 @@
         "bot": 1,
         "human": 0
       },
-      "needs_author_action": false
+      "needs_author_action": true
     },
     {
       "repo": "dashpay/platform",
-      "number": 5783,
-      "author": "Claudius-Maginificent",
-      "score": 0.0,
-      "unresolved_total": 0,
+      "number": 6909,
+      "author": "romchornyi",
+      "score": 4.0,
+      "unresolved_total": 2,
       "by_severity": {
         "high": 0,
-        "medium": 0,
+        "medium": 2,
         "low": 0
       },
       "by_source": {
         "coderabbit": 0,
-        "bot": 0,
+        "bot": 2,
         "human": 0
       },
-      "needs_author_action": false
+      "needs_author_action": true
     },
     {
       "repo": "dashpay/platform",
-      "number": 5417,
+      "number": 6037,
       "author": "Claudius-Maginificent",
+      "score": 2.0,
+      "unresolved_total": 1,
+      "by_severity": {
+        "high": 0,
+        "medium": 1,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 1,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": true
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 6907,
+      "author": "lklimek",
       "score": 0.0,
       "unresolved_total": 0,
       "by_severity": {
@@ -571,8 +535,98 @@
     },
     {
       "repo": "dashpay/platform",
+      "number": 5981,
+      "author": "Claudius-Maginificent",
+      "score": 6.493087363646046,
+      "unresolved_total": 1,
+      "by_severity": {
+        "high": 0,
+        "medium": 1,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 0,
+        "bot": 1,
+        "human": 0
+      },
+      "needs_author_action": false
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 5417,
+      "author": "Claudius-Maginificent",
+      "score": 0.0,
+      "unresolved_total": 0,
+      "by_severity": {
+        "high": 0,
+        "medium": 0,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 0,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": false
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 5783,
+      "author": "Claudius-Maginificent",
+      "score": 0.0,
+      "unresolved_total": 0,
+      "by_severity": {
+        "high": 0,
+        "medium": 0,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 0,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": false
+    },
+    {
+      "repo": "dashpay/platform",
       "number": 6881,
       "author": "HashEngineering",
+      "score": 0.0,
+      "unresolved_total": 0,
+      "by_severity": {
+        "high": 0,
+        "medium": 0,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 0,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": false
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 6855,
+      "author": "PastaPastaPasta",
+      "score": 0.0,
+      "unresolved_total": 0,
+      "by_severity": {
+        "high": 0,
+        "medium": 0,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 0,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": false
+    },
+    {
+      "repo": "dashpay/platform",
+      "number": 6853,
+      "author": "PastaPastaPasta",
       "score": 0.0,
       "unresolved_total": 0,
       "by_severity": {
@@ -663,25 +717,7 @@
       "repo": "dashpay/platform",
       "number": 5931,
       "author": "HashEngineering",
-      "score": 9.412668324890403,
-      "unresolved_total": 2,
-      "by_severity": {
-        "high": 0,
-        "medium": 2,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 2,
-        "human": 0
-      },
-      "needs_author_action": true
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6909,
-      "author": "romchornyi",
-      "score": 4.0,
+      "score": 9.505983161597515,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -735,7 +771,7 @@
       "repo": "dashpay/platform",
       "number": 5581,
       "author": "thepastaclaw",
-      "score": 8.242301819437406,
+      "score": 8.366844631598342,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -753,7 +789,7 @@
       "repo": "dashpay/platform",
       "number": 4312,
       "author": "bfoss765",
-      "score": 9.305731892803,
+      "score": 9.310460533152572,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -789,7 +825,7 @@
       "repo": "dashpay/platform",
       "number": 5933,
       "author": "HashEngineering",
-      "score": 20.961641146912022,
+      "score": 21.10492201921564,
       "unresolved_total": 4,
       "by_severity": {
         "high": 0,
@@ -877,24 +913,6 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6845,
-      "author": "QuantumExplorer",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": true
-    },
-    {
-      "repo": "dashpay/platform",
       "number": 6846,
       "author": "llbartekll",
       "score": 0.0,
@@ -969,7 +987,7 @@
       "repo": "dashpay/platform",
       "number": 5565,
       "author": "Claudius-Maginificent",
-      "score": 9.420586486213914,
+      "score": 9.722734180949885,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -985,98 +1003,8 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6886,
-      "author": "PastaPastaPasta",
-      "score": 6.0,
-      "unresolved_total": 3,
-      "by_severity": {
-        "high": 0,
-        "medium": 3,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 3,
-        "human": 0
-      },
-      "needs_author_action": true
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6844,
-      "author": "QuantumExplorer",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6840,
-      "author": "QuantumExplorer",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6809,
-      "author": "QuantumExplorer",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
       "number": 6750,
       "author": "PastaPastaPasta",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6885,
-      "author": "QuantumExplorer",
       "score": 0.0,
       "unresolved_total": 0,
       "by_severity": {
@@ -1111,27 +1039,9 @@
     },
     {
       "repo": "dashpay/platform",
-      "number": 6848,
-      "author": "romchornyi",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": true
-    },
-    {
-      "repo": "dashpay/platform",
       "number": 5930,
       "author": "romchornyi",
-      "score": 78.04070671624643,
+      "score": 78.27025434274064,
       "unresolved_total": 12,
       "by_severity": {
         "high": 0,
@@ -1149,7 +1059,7 @@
       "repo": "dashpay/platform",
       "number": 6519,
       "author": "romchornyi",
-      "score": 31.723920821266546,
+      "score": 32.07989617907151,
       "unresolved_total": 7,
       "by_severity": {
         "high": 0,
@@ -1167,7 +1077,7 @@
       "repo": "dashpay/platform",
       "number": 6139,
       "author": "romchornyi",
-      "score": 54.6303656590354,
+      "score": 54.84393296220475,
       "unresolved_total": 9,
       "by_severity": {
         "high": 0,
@@ -1203,7 +1113,7 @@
       "repo": "dashpay/platform",
       "number": 6797,
       "author": "Claudius-Maginificent",
-      "score": 41.114923799072436,
+      "score": 42.40994779830645,
       "unresolved_total": 13,
       "by_severity": {
         "high": 0,
@@ -1239,7 +1149,7 @@
       "repo": "dashpay/platform",
       "number": 6026,
       "author": "Claudius-Maginificent",
-      "score": 2.5406456694620947,
+      "score": 2.6754041880684114,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -1257,7 +1167,7 @@
       "repo": "dashpay/platform",
       "number": 5660,
       "author": "Claudius-Maginificent",
-      "score": 5.637336743377391,
+      "score": 5.872883907537489,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -1293,7 +1203,7 @@
       "repo": "dashpay/platform",
       "number": 6386,
       "author": "lklimek",
-      "score": 2.7740927861755327,
+      "score": 2.894442449676678,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -1329,7 +1239,7 @@
       "repo": "dashpay/platform",
       "number": 6826,
       "author": "Claudius-Maginificent",
-      "score": 10.473291441692494,
+      "score": 10.992443344160508,
       "unresolved_total": 4,
       "by_severity": {
         "high": 0,
@@ -1347,7 +1257,7 @@
       "repo": "dashpay/platform",
       "number": 6469,
       "author": "lklimek",
-      "score": 14.334869875128927,
+      "score": 14.469950994015164,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -1365,7 +1275,7 @@
       "repo": "dashpay/platform",
       "number": 6818,
       "author": "Claudius-Maginificent",
-      "score": 3.0057562365168105,
+      "score": 3.1132899122075837,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -1455,7 +1365,7 @@
       "repo": "dashpay/platform",
       "number": 5479,
       "author": "HashEngineering",
-      "score": 9.09396468441924,
+      "score": 9.194921804705633,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -1545,7 +1455,7 @@
       "repo": "dashpay/platform",
       "number": 5786,
       "author": "PastaPastaPasta",
-      "score": 21.674399157382794,
+      "score": 21.71446634305721,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -1653,7 +1563,7 @@
       "repo": "dashpay/platform",
       "number": 5198,
       "author": "ktechmidas",
-      "score": 3.599033453193256,
+      "score": 3.679511334992621,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -1725,7 +1635,7 @@
       "repo": "dashpay/platform",
       "number": 5549,
       "author": "romchornyi",
-      "score": 23.654581727721997,
+      "score": 23.6834131104365,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -1761,7 +1671,7 @@
       "repo": "dashpay/platform",
       "number": 5749,
       "author": "QuantumExplorer",
-      "score": 88.87625316493416,
+      "score": 89.02265627827714,
       "unresolved_total": 12,
       "by_severity": {
         "high": 0,
@@ -1779,7 +1689,7 @@
       "repo": "dashpay/platform",
       "number": 5529,
       "author": "QuantumExplorer",
-      "score": 25.61951029000809,
+      "score": 25.96673896845836,
       "unresolved_total": 6,
       "by_severity": {
         "high": 0,
@@ -1815,7 +1725,7 @@
       "repo": "dashpay/platform",
       "number": 5540,
       "author": "romchornyi",
-      "score": 23.802857771111725,
+      "score": 23.830987032188133,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -1851,7 +1761,7 @@
       "repo": "dashpay/platform",
       "number": 5258,
       "author": "romchornyi",
-      "score": 24.481043011874632,
+      "score": 24.506172190658745,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -1905,7 +1815,7 @@
       "repo": "dashpay/platform",
       "number": 4965,
       "author": "PastaPastaPasta",
-      "score": 8.460063039214416,
+      "score": 8.467275792855812,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -1941,7 +1851,7 @@
       "repo": "dashpay/platform",
       "number": 4313,
       "author": "bfoss765",
-      "score": 55.831799618068956,
+      "score": 55.86017758128782,
       "unresolved_total": 6,
       "by_severity": {
         "high": 0,
@@ -1959,7 +1869,7 @@
       "repo": "dashpay/platform",
       "number": 4648,
       "author": "PastaPastaPasta",
-      "score": 67.95133090796068,
+      "score": 68.0080661691089,
       "unresolved_total": 8,
       "by_severity": {
         "high": 0,
@@ -1995,7 +1905,7 @@
       "repo": "dashpay/platform",
       "number": 6682,
       "author": "Claudius-Maginificent",
-      "score": 3.5050593021901038,
+      "score": 3.5893283940716123,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2085,7 +1995,7 @@
       "repo": "dashpay/platform",
       "number": 5750,
       "author": "QuantumExplorer",
-      "score": 88.88814832284584,
+      "score": 89.03447911286729,
       "unresolved_total": 12,
       "by_severity": {
         "high": 0,
@@ -2103,7 +2013,7 @@
       "repo": "dashpay/platform",
       "number": 5753,
       "author": "QuantumExplorer",
-      "score": 44.33040065609573,
+      "score": 44.404260286067526,
       "unresolved_total": 6,
       "by_severity": {
         "high": 0,
@@ -2121,7 +2031,7 @@
       "repo": "dashpay/platform",
       "number": 5751,
       "author": "QuantumExplorer",
-      "score": 4.101672092941578,
+      "score": 4.164543468585269,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2139,7 +2049,7 @@
       "repo": "dashpay/platform",
       "number": 5532,
       "author": "QuantumExplorer",
-      "score": 4.105051658091331,
+      "score": 4.167818532850751,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2157,7 +2067,7 @@
       "repo": "dashpay/platform",
       "number": 5531,
       "author": "QuantumExplorer",
-      "score": 4.105259719273396,
+      "score": 4.168020166080077,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2211,7 +2121,7 @@
       "repo": "dashpay/platform",
       "number": 6295,
       "author": "Claudius-Maginificent",
-      "score": 27.175526319207123,
+      "score": 27.481060217893692,
       "unresolved_total": 6,
       "by_severity": {
         "high": 0,
@@ -2229,7 +2139,7 @@
       "repo": "dashpay/platform",
       "number": 6346,
       "author": "Claudius-Maginificent",
-      "score": 28.531408875975803,
+      "score": 28.804668051576947,
       "unresolved_total": 6,
       "by_severity": {
         "high": 0,
@@ -2265,7 +2175,7 @@
       "repo": "dashpay/platform",
       "number": 5661,
       "author": "Claudius-Maginificent",
-      "score": 5.992332414337916,
+      "score": 6.0169964833096605,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2301,7 +2211,7 @@
       "repo": "dashpay/platform",
       "number": 6272,
       "author": "romchornyi",
-      "score": 35.27900783535148,
+      "score": 35.435499170082736,
       "unresolved_total": 6,
       "by_severity": {
         "high": 0,
@@ -2319,7 +2229,7 @@
       "repo": "dashpay/platform",
       "number": 6370,
       "author": "PastaPastaPasta",
-      "score": 56.31734837634102,
+      "score": 56.61236134945491,
       "unresolved_total": 10,
       "by_severity": {
         "high": 0,
@@ -2337,7 +2247,7 @@
       "repo": "dashpay/platform",
       "number": 6356,
       "author": "PastaPastaPasta",
-      "score": 5.532294606360458,
+      "score": 5.563288194275834,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2427,7 +2337,7 @@
       "repo": "dashpay/platform",
       "number": 6273,
       "author": "romchornyi",
-      "score": 58.806079596795406,
+      "score": 59.06679831356882,
       "unresolved_total": 10,
       "by_severity": {
         "high": 0,
@@ -2498,24 +2408,6 @@
     {
       "repo": "dashpay/platform",
       "number": 6266,
-      "author": "PastaPastaPasta",
-      "score": 0.0,
-      "unresolved_total": 0,
-      "by_severity": {
-        "high": 0,
-        "medium": 0,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 0,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/platform",
-      "number": 6259,
       "author": "PastaPastaPasta",
       "score": 0.0,
       "unresolved_total": 0,
@@ -2643,7 +2535,7 @@
       "repo": "dashpay/platform",
       "number": 5188,
       "author": "ktechmidas",
-      "score": 8.662347334609533,
+      "score": 8.668867383833721,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2656,24 +2548,6 @@
         "human": 0
       },
       "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/rust-dashcore",
-      "number": 1593,
-      "author": "xdustinface",
-      "score": 3.2967384637304114,
-      "unresolved_total": 1,
-      "by_severity": {
-        "high": 0,
-        "medium": 1,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 1,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": true
     },
     {
       "repo": "dashpay/rust-dashcore",
@@ -2692,6 +2566,42 @@
         "human": 0
       },
       "needs_author_action": false
+    },
+    {
+      "repo": "dashpay/rust-dashcore",
+      "number": 1575,
+      "author": "ZocoLini",
+      "score": 3.1736033819317577,
+      "unresolved_total": 1,
+      "by_severity": {
+        "high": 0,
+        "medium": 1,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 1,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": true
+    },
+    {
+      "repo": "dashpay/rust-dashcore",
+      "number": 1593,
+      "author": "xdustinface",
+      "score": 3.3900458508557416,
+      "unresolved_total": 1,
+      "by_severity": {
+        "high": 0,
+        "medium": 1,
+        "low": 0
+      },
+      "by_source": {
+        "coderabbit": 1,
+        "bot": 0,
+        "human": 0
+      },
+      "needs_author_action": true
     },
     {
       "repo": "dashpay/rust-dashcore",
@@ -2733,7 +2643,7 @@
       "repo": "dashpay/rust-dashcore",
       "number": 1640,
       "author": "Claudius-Maginificent",
-      "score": 4.405621808216096,
+      "score": 4.7228167095463265,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -2769,7 +2679,7 @@
       "repo": "dashpay/rust-dashcore",
       "number": 1639,
       "author": "ZocoLini",
-      "score": 2.0,
+      "score": 2.0882193176705472,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -2805,7 +2715,7 @@
       "repo": "dashpay/rust-dashcore",
       "number": 1645,
       "author": "ZocoLini",
-      "score": 4.079548770005707,
+      "score": 4.4225600218084615,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -2926,24 +2836,6 @@
         "human": 0
       },
       "needs_author_action": false
-    },
-    {
-      "repo": "dashpay/rust-dashcore",
-      "number": 1575,
-      "author": "ZocoLini",
-      "score": 3.069348909682918,
-      "unresolved_total": 1,
-      "by_severity": {
-        "high": 0,
-        "medium": 1,
-        "low": 0
-      },
-      "by_source": {
-        "coderabbit": 1,
-        "bot": 0,
-        "human": 0
-      },
-      "needs_author_action": true
     },
     {
       "repo": "dashpay/rust-dashcore",
@@ -3291,7 +3183,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1671,
       "author": "lklimek",
-      "score": 11.635316978202425,
+      "score": 11.845817027038215,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -3381,7 +3273,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1692,
       "author": "lklimek",
-      "score": 2.0,
+      "score": 2.108728909033656,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -3399,7 +3291,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1697,
       "author": "lklimek",
-      "score": 8.0,
+      "score": 8.429203482438329,
       "unresolved_total": 4,
       "by_severity": {
         "high": 0,
@@ -3417,7 +3309,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1696,
       "author": "lklimek",
-      "score": 8.0,
+      "score": 8.444555725883536,
       "unresolved_total": 4,
       "by_severity": {
         "high": 0,
@@ -3435,7 +3327,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1702,
       "author": "Claudius-Maginificent",
-      "score": 2.052348672519132,
+      "score": 2.2228239332291966,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -3453,7 +3345,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1694,
       "author": "lklimek",
-      "score": 4.0,
+      "score": 4.2359968584029355,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -3471,7 +3363,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1695,
       "author": "lklimek",
-      "score": 4.0,
+      "score": 4.239062318562557,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -3633,7 +3525,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1593,
       "author": "lklimek",
-      "score": 6.159658602378087,
+      "score": 6.670870963439631,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -3651,7 +3543,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1663,
       "author": "lklimek",
-      "score": 10.849100240399553,
+      "score": 10.914490496068447,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -3669,7 +3561,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1703,
       "author": "Claudius-Maginificent",
-      "score": 10.16790978342933,
+      "score": 10.706596854799868,
       "unresolved_total": 4,
       "by_severity": {
         "high": 0,
@@ -3687,7 +3579,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1701,
       "author": "Claudius-Maginificent",
-      "score": 7.628756696583942,
+      "score": 8.032588121527844,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -3777,7 +3669,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1582,
       "author": "QuantumExplorer",
-      "score": 7.263983061297903,
+      "score": 7.277080521914463,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -3795,7 +3687,7 @@
       "repo": "dashpay/tenderdash",
       "number": 1583,
       "author": "QuantumExplorer",
-      "score": 114.72307751570906,
+      "score": 115.65666573045827,
       "unresolved_total": 14,
       "by_severity": {
         "high": 6,
@@ -3813,7 +3705,7 @@
       "repo": "dashpay/grovedb",
       "number": 1104,
       "author": "QuantumExplorer",
-      "score": 2.5478526507048773,
+      "score": 2.6821423567916822,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -3903,7 +3795,7 @@
       "repo": "dashpay/grovedb",
       "number": 1091,
       "author": "PastaPastaPasta",
-      "score": 5.41581643142824,
+      "score": 5.448653477741618,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -3921,7 +3813,7 @@
       "repo": "dashpay/grovedb",
       "number": 1088,
       "author": "QuantumExplorer",
-      "score": 11.069629995116639,
+      "score": 11.13153970521087,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -4029,7 +3921,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1254,
       "author": "lklimek",
-      "score": 9.525469565202787,
+      "score": 9.616218862408148,
       "unresolved_total": 2,
       "by_severity": {
         "high": 0,
@@ -4047,7 +3939,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1307,
       "author": "lklimek",
-      "score": 2.6186978897233866,
+      "score": 2.7484623031232105,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -4065,7 +3957,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1197,
       "author": "Claudius-Maginificent",
-      "score": 14.174864523628353,
+      "score": 14.31355451360994,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -4083,7 +3975,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1334,
       "author": "Claudius-Maginificent",
-      "score": 15.511280482815888,
+      "score": 16.30258786621589,
       "unresolved_total": 6,
       "by_severity": {
         "high": 0,
@@ -4101,7 +3993,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1323,
       "author": "Claudius-Maginificent",
-      "score": 3.5295012305274787,
+      "score": 3.6127677533182525,
       "unresolved_total": 1,
       "by_severity": {
         "high": 0,
@@ -4119,7 +4011,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1177,
       "author": "Claudius-Maginificent",
-      "score": 19.433984895629973,
+      "score": 19.49210164355211,
       "unresolved_total": 3,
       "by_severity": {
         "high": 0,
@@ -4137,7 +4029,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1338,
       "author": "Claudius-Maginificent",
-      "score": 10.457297718717752,
+      "score": 10.977455499805268,
       "unresolved_total": 4,
       "by_severity": {
         "high": 0,
@@ -4209,7 +4101,7 @@
       "repo": "dashpay/dash-evo-tool",
       "number": 1178,
       "author": "Claudius-Maginificent",
-      "score": 94.84969874601256,
+      "score": 95.16352660018197,
       "unresolved_total": 15,
       "by_severity": {
         "high": 0,
