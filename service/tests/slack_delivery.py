@@ -49,7 +49,7 @@ busy_container, = [b for b in busy['blocks'] if b['type'] == 'container']
 assert len(busy_container['child_blocks']) > 1
 blocks = dm['blocks']
 container, = [b for b in blocks if b['type'] == 'container']
-assert container['title']['text'] == '8 more reviews you owe'
+assert container['title']['text'] == '8 more reviews'
 assert container['width'] == 'standard'
 assert container['is_collapsible'] and container['default_collapsed']
 
