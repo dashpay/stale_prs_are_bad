@@ -220,6 +220,7 @@ async fn one_person_is_found_in_any_case_and_their_owed_reviews_carry_the_pr() {
     let (status, body) = get_json(&app, "/api/v1/people/QUANTUMEXPLORER").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["person"]["login"], "QuantumExplorer");
+    assert_eq!(body["has_authored_review_wait"], false);
     let owes = body["owes"].as_array().unwrap();
     // #3000 has a recorded review start; #9100's wait is not recorded.
     assert_eq!(owes[0]["pr"]["key"], "dashpay/platform#3000");
@@ -552,7 +553,7 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     let alice = data.people.iter_mut().find(|p| p.login == "alice").unwrap();
     let owed = alice.owes[0].clone();
     alice.owes.clear();
-    for number in 1..=7 {
+    for number in 1..=11 {
         let mut pr = template.clone();
         pr.key = format!("{PLATFORM}#{number}");
         pr.number = number;
@@ -574,8 +575,11 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     data.people.extend([short, busy]);
     ingest(&app, &data).await;
     let mut answers = serde_json::Map::new();
-    let mut paths = vec!["/api/v1/digest?format=slack".to_string()];
-    for login in ["alice", "short", "busy"] {
+    let mut paths = vec![
+        "/api/v1/digest?format=slack".to_string(),
+        "/api/v1/stages".into(),
+    ];
+    for login in ["alice", "short", "busy", "newcomer"] {
         paths.push(format!("/api/v1/people/{login}"));
         paths.push(format!("/api/v1/people/{login}?format=slack-blocks"));
     }

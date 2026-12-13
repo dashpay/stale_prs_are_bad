@@ -70,7 +70,7 @@ fn is_separator_or_format(c: char) -> bool {
 }
 
 /// The engine's `area_name`: the fallback area by what it is, others as code.
-fn area_name(area: &str) -> String {
+pub(crate) fn area_name(area: &str) -> String {
     if area == "fallback" {
         "files with no dedicated owner".to_string()
     } else {
@@ -333,6 +333,10 @@ pub(crate) fn board_owner(view: &View, pr: &PrOut) -> Option<Owner> {
         .iter()
         .find(|s| s.stage == pr.stage && s.in_flow)
         .map(|s| s.owner)
+}
+
+pub(crate) fn awaiting_review(view: &View, pr: &PrOut) -> bool {
+    board_owner(view, pr) == Some(Owner::Reviewers)
 }
 
 /// The board's default "waiting on people": a human's PR, or a bot's PR

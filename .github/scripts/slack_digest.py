@@ -193,13 +193,12 @@ class Poster:
         return offset if isinstance(offset, int) and not isinstance(offset, bool) else None
 
     def waits_on(self, login):
-        """Whether `login` owes a review or holds a PR that is theirs to move,
-        by the service's own data."""
+        """Whether the service has a personal digest section for this login."""
         person = self.json('/api/v1/people/' + urllib.parse.quote(login))
         if person is None:
             return False
         try:
-            if person['owes']:
+            if person['owes'] or person.get('has_authored_review_wait') is True:
                 return True
             if self.author_moves is None:
                 stages = self.json('/api/v1/stages')['stages']
