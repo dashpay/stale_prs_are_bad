@@ -62,10 +62,11 @@ test("repeated actions on one layer keep both rows and count its verdict once", 
 
 test("the folded summary names an actionable layer before native layer sorting", () => {
   const { prs } = prepare(board());
-  prs[0].next_action = null;
+  prs[0].stage = "self-review";
+  prs[0].next_action = "Update affected files";
   prs[6].stage = "self-review";
   prs[6].next_action = "Confirm self-review";
-  const list = renderTree(() => prListRows([prs[0], prs[6]], (p) => ` layer ${p.number}`, "", "PRs", (p) => p, true));
+  const list = renderTree(() => prListRows([prs[6], prs[0]], (p) => ` layer ${p.number}`, "", "PRs", (p) => p, true));
   const [details] = list.children[0].children;
   assert.equal(details.tag, "details");
   assert.equal(details.attributes.open, undefined);

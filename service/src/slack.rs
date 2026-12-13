@@ -1198,8 +1198,15 @@ mod tests {
 
     #[test]
     fn a_stack_too_large_for_one_control_keeps_the_original_linked_message() {
-        let long_repo = format!("{}/{}", "a".repeat(39), "b".repeat(64));
-        for (repo, area_size) in [("dashpay/platform", 1600), (&long_repo, 8)] {
+        // With these 11 unknown verdicts and three preview references the title prefix
+        // uses the repository name plus 94 characters. Leave seven or twelve for the action.
+        let long_repo = format!("dashpay/{}", "b".repeat(41));
+        let fits = format!("dashpay/{}", "b".repeat(36));
+        for (repo, area_size, fits_control) in [
+            ("dashpay/platform", 1600, false),
+            (&long_repo, 8, false),
+            (&fits, 8, true),
+        ] {
             let mut view = fixture_view();
             let mut me = view.people[0].clone();
             me.authored.clear();
@@ -1225,16 +1232,18 @@ mod tests {
                 });
                 view.prs.push(pr);
             }
+            let message = person_blocks(&view, &me, BOARD);
+            if fits_control {
+                assert!(message["blocks"].to_string().contains("stack #6913"));
+                continue;
+            }
             let plain = build_personal(&view, &me, BOARD, false);
             let fallback = plain.accessible_text();
             let blocks = plain.blocks(&fallback);
             assert!(blocks
                 .iter()
                 .any(|b| b["title"]["text"] == "8 more reviews"));
-            assert_eq!(
-                person_blocks(&view, &me, BOARD),
-                json!({"text": fallback, "blocks": blocks})
-            );
+            assert_eq!(message, json!({"text": fallback, "blocks": blocks}));
         }
     }
 
