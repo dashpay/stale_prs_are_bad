@@ -251,7 +251,7 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
         sections.push(List {
             heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
             items: owed,
-            disclosure: ("review you owe", "reviews you owe"),
+            disclosure: ("review", "reviews"),
         });
     }
     if !mine.is_empty() {
@@ -822,7 +822,7 @@ mod tests {
             .chain((16..=20).map(|n| pr_in(&view, n, "review", n as i64, "ok")))
             .collect();
         view.prs[6].title = "<!channel> https://example.org".into();
-        let me: PersonOut = serde_json::from_value(json!({
+        let mut me: PersonOut = serde_json::from_value(json!({
             "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
             "owes": (1..=7).map(|n| json!({"pr":format!("dashpay/platform#{n}"),"areas":[],"rereview":false})).collect::<Vec<_>>(),
             "authored": (8..=20).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(links(&blocks[5]), [20, 19, 18]);
         assert_eq!(links(&blocks[7]), [12, 13, 14]);
         for (i, title, ids) in [
-            (2, "4 more reviews you owe", vec![4, 3, 2, 1]),
+            (2, "4 more reviews", vec![4, 3, 2, 1]),
             (4, "1 more PR needing your action", vec![8]),
             (6, "2 more PRs awaiting others’ review", vec![17, 16]),
             (8, "1 more queued PR", vec![15]),
@@ -890,6 +890,10 @@ mod tests {
         let foot = blocks.last().unwrap()["text"]["text"].as_str().unwrap();
         assert!(foot.contains("3 of 5 review slots occupied"));
         assert!(foot.ends_with("|Open your page →>"));
+
+        me.owes.truncate(4);
+        let message = person_blocks(&view, &me, BOARD);
+        assert_eq!(message["blocks"][2]["title"]["text"], "1 more review");
     }
 
     #[test]
@@ -900,7 +904,7 @@ mod tests {
                 List {
                     heading: "Reviews (10)".into(),
                     items: vec!["é".repeat(900); 10],
-                    disclosure: ("review you owe", "reviews you owe"),
+                    disclosure: ("review", "reviews"),
                 },
                 List {
                     heading: "Your move (1)".into(),
@@ -913,11 +917,11 @@ mod tests {
         let fallback = digest.accessible_text();
         assert!(fallback.contains("Your move (1)\nother PR") && fallback.ends_with(&digest.foot));
         let blocks = digest.blocks(&fallback);
-        assert_eq!(blocks[2]["title"]["text"], "7 more reviews you owe");
+        assert_eq!(blocks[2]["title"]["text"], "7 more reviews");
         assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 3);
         digest.lists[0].items.resize(43, "é".repeat(900));
         let blocks = digest.blocks(&digest.accessible_text());
-        assert_eq!(blocks[2]["title"]["text"], "30 more reviews you owe");
+        assert_eq!(blocks[2]["title"]["text"], "30 more reviews");
         assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 10);
         assert_eq!(blocks[3]["text"]["text"], "10 more on your dashboard");
         assert!(blocks[4]["text"]["text"]
