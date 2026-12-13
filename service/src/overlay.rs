@@ -87,6 +87,18 @@ pub fn overlay(
         true
     });
 
+    let changed_stacks: HashSet<_> = hidden
+        .iter()
+        .filter_map(|p| Some((p.repo.as_str(), p.stack?.number)))
+        .collect();
+    for p in &mut out.prs {
+        if p.stack
+            .is_some_and(|s| changed_stacks.contains(&(p.repo.as_str(), s.number)))
+        {
+            p.stack = None;
+        }
+    }
+
     for p in &hidden {
         forget_owed(&mut out.people, &p.key);
         if let Some(author) = person(&mut out.people, p.author.as_deref()) {

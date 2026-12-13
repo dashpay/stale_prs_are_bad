@@ -8,4 +8,5 @@ pub mod policy;
 pub mod renderer;
 pub mod review_evidence;
 pub mod scorer;
+pub mod stacks;
 pub mod stages;

@@ -5,7 +5,7 @@ import { h } from "./dom.js";
 import { LOGIN_RE, PARKED, has, findPerson, formatDuration, milestoneWords, personHref, shortRepo } from "./model.js";
 import { effectiveWho, matchesMilestone } from "./filters.js";
 import { personLink, avatar, botMark, section, areaName } from "./ui.js";
-import { prRow, rowList, sortControl, sorted, sr } from "./rows.js";
+import { prRow, prListRows, rowList, sortControl, sorted, sr } from "./rows.js";
 
 const ME_KEY = "pr-hygiene:dashboard:me";
 
@@ -177,7 +177,7 @@ export function personView(data, login, { isMe = false, note = null, milestone =
   const oldest = q.oldestMs !== null ? `oldest ${formatDuration(q.oldestMs)}${q.oldestOpened ? " since opened" : ""}` : "none waiting";
   const prs = (list, id, title, empty) => h("section", { class: "card", "aria-labelledby": id },
     h("h2", { id }, `${title}${scope} (${list.length})`),
-    rowList(list, (p) => prRow(data, p, { milestone, blockers: true }), empty, title));
+    prListRows(list, (p) => prRow(data, p, { milestone, blockers: true }), empty, title));
   const none = milestone ? `None ${milestoneWords(milestone)}.` : "None.";
   // What each group holds, in the data's own stage and owner names.
   const names = (list) => list.join(", ").toLowerCase();
@@ -193,10 +193,10 @@ export function personView(data, login, { isMe = false, note = null, milestone =
       stat(q.parked.length, `${your.toLowerCase()} parked PRs`, parkedStages, false)),
     h("section", { class: "card", "aria-labelledby": "owes-h" },
       h("h2", { id: "owes-h" }, `${isMe ? "Reviews you owe" : "Reviews owed"}${scope} (${q.owes.length})`),
-      rowList(q.owes, (o) => o.prData
+      prListRows(q.owes, (o) => o.prData
         ? prRow(data, o.prData, { milestone, part: [sr(isMe ? "Your part: " : "Their part: "), yourPart(o, person.login, isMe)] })
         : h("li", { class: "row" }, String(o.pr)),
-      milestone ? `Nothing to review ${milestoneWords(milestone)}.` : "Nothing to review right now.", "Reviews owed")),
+      milestone ? `Nothing to review ${milestoneWords(milestone)}.` : "Nothing to review right now.", "Reviews owed", (o) => o.prData)),
     prs(q.yourMove, "mine-h", `${your} PRs on ${isMe ? "your" : "their"} move`, milestone ? `No open PRs on ${isMe ? "your" : "their"} move ${milestoneWords(milestone)}.` : `No open PRs on ${isMe ? "your" : "their"} move.`),
     prs(q.waiting, "waiting-h", `${your} PRs waiting on others`, none),
     prs(q.parked, "parked-h", `${your} parked PRs`, none),

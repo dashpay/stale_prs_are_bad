@@ -182,7 +182,22 @@ struct PersonalDigest {
     foot: String,
 }
 
-fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> PersonalDigest {
+fn personal_rows(mut rows: Vec<(&PrOut, String)>, grouped: bool) -> Vec<String> {
+    if !grouped {
+        return rows.into_iter().map(|(_, row)| row).collect();
+    }
+    let hidden = rows.split_off(rows.len().min(SECTION_ITEMS));
+    let mut visible = crate::stack_rows::render(rows);
+    visible.extend(crate::stack_rows::render(hidden));
+    visible
+}
+
+fn build_personal(
+    view: &View,
+    person: &PersonOut,
+    dashboard: &str,
+    grouped: bool,
+) -> PersonalDigest {
     let now = view.generated_at;
     let mut head = format!(
         "*Good morning, {}!* Your PR Hygiene for today.\n",
@@ -206,20 +221,31 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
         )
     );
 
-    let owed: Vec<String> = owed_oldest_first(view, person)
-        .into_iter()
-        .map(|(o, pr)| {
-            let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
-            let part = your_part(o);
-            if !part.is_empty() {
-                line.push_str(&format!(" · your part: {part}"));
-            }
-            if let Some(age) = stage_age(pr, now) {
-                line.push_str(&format!(" · waiting {age}"));
-            }
-            line
-        })
-        .collect();
+    let owed = owed_oldest_first(view, person);
+    let order = |has_stack: bool| {
+        if grouped && has_stack {
+            "groups by oldest wait"
+        } else {
+            "oldest first"
+        }
+    };
+    let owe_order = order(owed.iter().any(|(_, p)| p.stack.is_some()));
+    let owed = personal_rows(
+        owed.into_iter()
+            .map(|(o, pr)| {
+                let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
+                let part = your_part(o);
+                if !part.is_empty() {
+                    line.push_str(&format!(" · your part: {part}"));
+                }
+                if let Some(age) = stage_age(pr, now) {
+                    line.push_str(&format!(" · waiting {age}"));
+                }
+                (pr, line)
+            })
+            .collect(),
+        grouped,
+    );
     let authored = authored(view, person);
     let mut mine: Vec<&PrOut> = authored
         .iter()
@@ -232,24 +258,26 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => a.key.cmp(&b.key),
     });
-    let mine: Vec<String> = mine
-        .into_iter()
-        .map(|pr| {
-            let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
-            if let Some(next) = &pr.next_action {
-                line.push_str(&format!(" · {}", shorten(next, NEXT_CHARS)));
-            }
-            if let Some(age) = stage_age(pr, now) {
-                line.push_str(&format!(" · {age}"));
-            }
-            line
-        })
-        .collect();
+    let mine = personal_rows(
+        mine.into_iter()
+            .map(|pr| {
+                let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
+                if let Some(next) = &pr.next_action {
+                    line.push_str(&format!(" · {}", shorten(next, NEXT_CHARS)));
+                }
+                if let Some(age) = stage_age(pr, now) {
+                    line.push_str(&format!(" · {age}"));
+                }
+                (pr, line)
+            })
+            .collect(),
+        grouped,
+    );
 
     let mut sections = vec![];
     if !owed.is_empty() {
         sections.push(List {
-            heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
+            heading: format!("*Reviews you owe ({})* {owe_order}", owed.len()),
             items: owed,
             disclosure: ("review", "reviews"),
         });
@@ -273,27 +301,34 @@ fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> Personal
     if !awaiting.is_empty() {
         sections.push(List {
             heading: format!(
-                "*Your PRs awaiting human review ({})* oldest first",
-                awaiting.len()
+                "*Your PRs awaiting human review ({})* {}",
+                awaiting.len(),
+                order(awaiting.iter().any(|p| p.stack.is_some()))
             ),
-            items: awaiting
-                .into_iter()
-                .map(|pr| {
-                    let as_of = view
-                        .repo(&pr.repo)
-                        .and_then(|repo| repo.data_as_of)
-                        .unwrap_or(now);
-                    authored_review_row(pr, as_of)
-                })
-                .collect(),
+            items: personal_rows(
+                awaiting
+                    .into_iter()
+                    .map(|pr| {
+                        let as_of = view
+                            .repo(&pr.repo)
+                            .and_then(|repo| repo.data_as_of)
+                            .unwrap_or(now);
+                        (pr, authored_review_row(pr, as_of))
+                    })
+                    .collect(),
+                grouped,
+            ),
             disclosure: ("PR awaiting others’ review", "PRs awaiting others’ review"),
         });
     }
-    let queued: Vec<_> = authored
-        .into_iter()
-        .filter(|p| p.stage == Stage::Queued)
-        .map(|p| format!("• {} {}", pr_link(p), short_title(&p.title)))
-        .collect();
+    let queued = personal_rows(
+        authored
+            .into_iter()
+            .filter(|p| p.stage == Stage::Queued)
+            .map(|p| (p, format!("• {} {}", pr_link(p), short_title(&p.title))))
+            .collect(),
+        grouped,
+    );
     if !queued.is_empty() {
         sections.push(List {
             heading: format!("*Your PRs queued for review ({})*", queued.len()),
@@ -357,7 +392,7 @@ impl PersonalDigest {
         out
     }
 
-    fn accessible_text(&self) -> String {
+    fn full_text(&self) -> Option<String> {
         // Try every row first only when the rows alone could fit. Preserve
         // the later headings, counts and footer when a long list needs trimming.
         let rows_size: usize = self
@@ -369,10 +404,14 @@ impl PersonalDigest {
         if rows_size < FALLBACK_CHARS {
             let full = self.text(usize::MAX);
             if full.chars().count() <= FALLBACK_CHARS {
-                return full;
+                return Some(full);
             }
         }
-        self.compact_text()
+        None
+    }
+
+    fn accessible_text(&self) -> String {
+        self.full_text().unwrap_or_else(|| self.compact_text())
     }
 
     fn compact_text(&self) -> String {
@@ -386,6 +425,10 @@ impl PersonalDigest {
     }
 
     fn blocks(&self, fallback: &str) -> Vec<Value> {
+        self.disclosures(fallback, true)
+    }
+
+    fn disclosures(&self, fallback: &str, allow_truncation: bool) -> Vec<Value> {
         if self.lists.iter().all(|s| s.items.len() <= SECTION_ITEMS) {
             return vec![];
         }
@@ -436,6 +479,9 @@ impl PersonalDigest {
                 }));
             }
             if included < hidden.len() {
+                if !allow_truncation {
+                    return vec![];
+                }
                 blocks.push(text_block(&format!(
                     "{} more on your dashboard",
                     hidden.len() - included
@@ -485,16 +531,41 @@ fn overflow_blocks(rows: &[String], room: &mut usize) -> (Vec<Value>, usize) {
     (children, included)
 }
 
-/// The compact personal message used for text-only delivery.
+/// Compact text and disclosures have independent limits. Within either one,
+/// omit decoration before dropping a PR link that fits the existing message.
 pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
-    personal_digest(view, person, dashboard).compact_text()
+    let grouped = build_personal(view, person, dashboard, true);
+    let preview = grouped.text(SECTION_ITEMS);
+    if preview.chars().count() <= FALLBACK_CHARS {
+        return preview;
+    }
+    build_personal(view, person, dashboard, false).compact_text()
 }
 
-/// The personal message with accessible text and independently collapsible lists.
 pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value {
-    let digest = personal_digest(view, person, dashboard);
-    let text = digest.accessible_text();
-    json!({"blocks": digest.blocks(&text), "text": text})
+    let plain = build_personal(view, person, dashboard, false);
+    if !view.prs.iter().any(|p| p.stack.is_some()) {
+        let text = plain.accessible_text();
+        return json!({"blocks": plain.blocks(&text), "text": text});
+    }
+    let grouped = build_personal(view, person, dashboard, true);
+    let text = grouped
+        .full_text()
+        .or_else(|| plain.full_text())
+        .unwrap_or_else(|| {
+            let preview = grouped.text(SECTION_ITEMS);
+            if preview.chars().count() <= FALLBACK_CHARS {
+                preview
+            } else {
+                plain.compact_text()
+            }
+        });
+    let blocks = grouped.disclosures(&text, false);
+    if blocks.is_empty() && grouped.lists.iter().any(|s| s.items.len() > SECTION_ITEMS) {
+        let text = plain.accessible_text();
+        return json!({"blocks": plain.blocks(&text), "text": text});
+    }
+    json!({"blocks": blocks, "text": text})
 }
 
 /// Who a late PR waits on: its author on the author's move, else the
@@ -601,18 +672,27 @@ pub fn team(view: &View, dashboard: &str) -> String {
     let mut late_prs: Vec<&(&PrOut, Option<Owner>)> =
         prs.iter().filter(|(p, _)| late(p).is_some()).collect();
     late_prs.sort_by(|(a, _), (b, _)| a.since.cmp(&b.since).then_with(|| a.key.cmp(&b.key)));
+    let mut flat_rows = None;
     if !late_prs.is_empty() {
         out.push_str("\n*Oldest late*\n");
+        let mut rows = Vec::new();
         for (pr, owner) in late_prs.iter().take(CHANNEL_ITEMS) {
             let age = stage_age(pr, now).map_or(String::new(), |a| format!(" {a}"));
-            out.push_str(&format!(
-                "• {} {} · {}{age} · {}\n",
-                pr_link(pr),
-                short_title(&pr.title),
-                pr.stage.key(),
-                owed_by(pr, *owner)
+            rows.push((
+                *pr,
+                format!(
+                    "• {} {} · {}{age} · {}\n",
+                    pr_link(pr),
+                    short_title(&pr.title),
+                    crate::stack_rows::stage_label(pr),
+                    owed_by(pr, *owner)
+                ),
             ));
         }
+        let start = out.len();
+        let flat: String = rows.iter().map(|(_, text)| text.as_str()).collect();
+        out.push_str(&crate::stack_rows::render(rows).concat());
+        flat_rows = Some((start..out.len(), flat));
         if late_prs.len() > CHANNEL_ITEMS {
             out.push_str(&format!("+{} more late\n", late_prs.len() - CHANNEL_ITEMS));
         }
@@ -621,6 +701,11 @@ pub fn team(view: &View, dashboard: &str) -> String {
         "\n{}\n",
         link(&format!("{}/", board(dashboard)), "Open the dashboard →")
     ));
+    if out.chars().count() > FALLBACK_CHARS {
+        if let Some((range, flat)) = flat_rows {
+            out.replace_range(range, &flat);
+        }
+    }
     out
 }
 
@@ -894,6 +979,41 @@ mod tests {
         me.owes.truncate(4);
         let message = person_blocks(&view, &me, BOARD);
         assert_eq!(message["blocks"][2]["title"]["text"], "1 more review");
+    }
+
+    #[test]
+    fn a_full_text_fallback_can_keep_its_links_while_blocks_show_their_stack() {
+        let mut v = fixture_view();
+        let mut me = v.people[0].clone();
+        me.authored.clear();
+        me.owes.clear();
+        v.prs.clear();
+        // Stop at the first size where labels alone overflow the accessible text.
+        for n in 1..=50 {
+            let mut p = pr_in(&v, n, "review", n as i64, "ok");
+            p.stack = Some(pr_hygiene::stacks::Stack {
+                number: 6913,
+                position: n as u32,
+                size: 50,
+                closed: 0,
+            });
+            me.owes.push(Owed {
+                pr: p.key.clone(),
+                areas: vec![],
+                rereview: false,
+            });
+            v.prs.push(p);
+            let plain = build_personal(&v, &me, BOARD, false).text(usize::MAX);
+            let grouped = build_personal(&v, &me, BOARD, true).text(usize::MAX);
+            if plain.chars().count() <= FALLBACK_CHARS && grouped.chars().count() > FALLBACK_CHARS {
+                let result = person_blocks(&v, &me, BOARD);
+                assert_eq!(result["text"], plain);
+                assert!(result["blocks"].to_string().contains("stack #6913"));
+                assert!(person(&v, &me, BOARD).contains("stack #6913"));
+                return;
+            }
+        }
+        panic!("fixture must cross only the grouped text limit");
     }
 
     #[test]

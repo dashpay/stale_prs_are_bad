@@ -67,5 +67,8 @@ def visible_rows(expanded):
 
 assert visible_rows(False) == [11, 10, 9, 1234]
 assert visible_rows(True) == [*range(11, 0, -1), 1234]
+assert '3 of 7 layers shown · 0 of 3 policy-ready' in dm['text']
+assert '4 of 7 layers shown' in container['child_blocks'][0]['text']['text']
+assert 'Layer 7' in dm['text'] and 'stack #6913' not in short['text']
 assert visible_rows(False) == [11, 10, 9, 1234]
 assert '|Open your page →>' in blocks[-1]['text']['text']

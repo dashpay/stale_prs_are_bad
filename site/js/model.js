@@ -1,3 +1,5 @@
+import { normalizeStacks } from "./stacks.js";
+
 // What the data means: stage and owner names, links, durations, and the
 // indexes the views share. The producer decides stages, owners, lateness,
 // idleness and limits; this file only names them and joins records.
@@ -233,12 +235,14 @@ export function prepare(raw) {
     const milestone = typeof p.milestone === "string" && p.milestone.trim() ? p.milestone : null;
     return {
       key: str(p.key),
+      stack: isObj(p.stack) ? p.stack : null,
       repo,
       number,
       title: str(p.title),
       author: optStr(p.author),
       isBot,
       stage,
+      engine_state: optStr(p.engine_state),
       inFlow: info.inFlow,
       owner: info.inFlow ? info.owner : PARKED,
       // A bot's PR still waits on people when reviewers or maintainers must act.
@@ -266,6 +270,7 @@ export function prepare(raw) {
       url: prUrl(data, repo, number),
     };
   });
+  normalizeStacks(data.prs, repos);
   data.prByKey = new Map(data.prs.map((p) => [p.key, p]));
   data.prs = [...data.prByKey.values()];
 

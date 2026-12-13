@@ -19,6 +19,7 @@ pub mod push;
 pub mod slack;
 pub mod snapshot;
 pub mod speed;
+mod stack_rows;
 pub mod store;
 pub mod view;
 

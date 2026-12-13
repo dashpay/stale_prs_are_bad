@@ -37,9 +37,9 @@ export function personLink(login, isBot, { withAvatar = false, milestone = "" } 
   return h("span", { class: "person" }, withAvatar ? avatar(login) : null, name, isBot ? [" ", botMark()] : null);
 }
 
-export function stageChip(data, key) {
+export function stageChip(data, key, label) {
   const s = has(data.stage, key) ? data.stage[key] : data.stage.unknown;
-  return h("span", { class: `stage stage-${s.key}`, title: s.note }, s.label);
+  return h("span", { class: `stage stage-${s.key}`, title: s.note }, label || s.label);
 }
 
 /** An area's name: an id in code style, or the words for files no area claims. */

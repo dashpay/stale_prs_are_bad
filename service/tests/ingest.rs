@@ -620,3 +620,37 @@ async fn keys_already_held_survive_a_failed_refetch() {
     let (status, ready) = get_json(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK, "{ready}");
 }
+
+#[tokio::test]
+async fn a_conflicting_optional_stack_never_hides_its_pr_or_changes_slots() {
+    let app = app();
+    let original = snapshot(5);
+    let mut raw = serde_json::to_value(&original).unwrap();
+    let prs = raw["prs"].as_array_mut().unwrap();
+    for (i, p) in prs
+        .iter_mut()
+        .filter(|p| p["repo"] == PLATFORM)
+        .take(2)
+        .enumerate()
+    {
+        p["stack"] = json!({"number":6913,"position":i+1,"size":7});
+        if i == 1 {
+            p["stack"]["position"] = json!("unknown");
+        }
+    }
+    let (status, _) = post(&app, Some(&token()), serde_json::to_vec(&raw).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, d) = get_json(&app, "/dashboard.json").await;
+    assert_eq!(d["prs"].as_array().unwrap().len(), original.prs.len());
+    assert!(d["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p.get("stack").is_none()));
+    let alice = original.people.iter().find(|p| p.login == "alice").unwrap();
+    let (_, served) = get_json(&app, "/api/v1/people/alice").await;
+    assert_eq!(
+        served["person"]["review_slots"],
+        json!(alice)["review_slots"]
+    );
+}

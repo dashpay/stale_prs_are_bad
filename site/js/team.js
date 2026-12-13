@@ -10,7 +10,7 @@ import { buildHash } from "./state.js";
 import { filterPrs } from "./filters.js";
 import { flagCount, section, lateMark, avatar } from "./ui.js";
 import { queueOf } from "./people.js";
-import { prRow, rowList, sortControl, sorted } from "./rows.js";
+import { prRow, prListRows, sortControl, sorted } from "./rows.js";
 
 /**
  * `me` says who is reading, from account.js's knownMe: `{login}`, or
@@ -300,7 +300,7 @@ function prList(data, prs, f, empty) {
   return h("section", { class: "card list", "aria-labelledby": "prs-h" },
     h("div", { class: "card-head" }, h("h2", { id: "prs-h" }, `Open PRs (${prs.length})`), sortControl("/", f, sorts, "time")),
     prs.length ? rowsHead() : null,
-    rowList(sorted(prs, sorts, f, "time"), (p) => prRow(data, p, { milestone: f.milestone }), empty, "Open PRs"));
+    prListRows(sorted(prs, sorts, f, "time"), (p) => prRow(data, p, { milestone: f.milestone }), empty, "Open PRs", (p) => p, !f.sort && !f.dir));
 }
 
 function rowsHead() {
@@ -316,11 +316,11 @@ function reviveSection(data, prs, f) {
   return h("section", { class: "card", "aria-labelledby": "revive-h" },
     h("h2", { id: "revive-h" }, `Close or revive (${rows.length})`),
     h("p", { class: "sub" }, `Drafts and PRs off the governed branches that nobody has touched ${period}, and PRs with a merge conflict.`),
-    rowList(rows, (r) => prRow(data, r.pr, {
+    prListRows(rows, (r) => prRow(data, r.pr, {
       milestone: f.milestone,
       extra: [
         h("strong", { class: "why" }, [r.idle ? idle : null, r.conflict ? "merge conflict" : null].filter(Boolean).join(" · ")),
         r.pr.updatedAgoMs === null ? " · last update unknown" : ` · last update ${formatDuration(r.pr.updatedAgoMs)} ago`,
       ],
-    }), "Nothing idle or conflicting.", "Close or revive"));
+    }), "Nothing idle or conflicting.", "Close or revive", (r) => r.pr));
 }

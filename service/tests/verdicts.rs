@@ -825,3 +825,78 @@ fn snapshots_cannot_claim_a_reopened_finding_is_still_confirmed() {
     board["prs"][0]["review_evidence"]["pasta"]["findings"][0]["resolved"] = json!(false);
     assert!(parse(&board).is_err());
 }
+
+#[tokio::test]
+async fn filtered_lists_keep_slots_and_links_until_a_new_roster_or_closure() {
+    use pr_hygiene::stacks::Stack;
+    let app = app();
+    let mut d = snapshot(8);
+    let baseline = d.people.clone();
+    for (i, number) in [3000, 3001, 9100].into_iter().enumerate() {
+        d.prs
+            .iter_mut()
+            .find(|p| p.repo == PLATFORM && p.number == number)
+            .unwrap()
+            .stack = Some(Stack {
+            number: 6913,
+            position: i as u32 + 1,
+            size: 3,
+            closed: 0,
+        });
+    }
+    ingest(&app, &d).await;
+    let (_, filtered) = get_json(&app, "/api/v1/prs?reviewer=alice").await;
+    assert_eq!(filtered["prs"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["prs"][0]["stack"]["size"], 3);
+    let (_, person) = get_json(&app, "/api/v1/people/alice").await;
+    let original = baseline.iter().find(|p| p.login == "alice").unwrap();
+    assert_eq!(person["person"], json!(original));
+    let digest = text_body(get(&app, "/api/v1/people/alice?format=text").await).await;
+    assert!(digest.contains("1 of 3 layers shown") && digest.contains("/pull/3000"));
+    push_platform(
+        &app,
+        &push(
+            PLATFORM,
+            minutes_ago(7),
+            &PLATFORM_OPEN,
+            &[(3000, mergeable())],
+        ),
+    )
+    .await;
+    let updated = dashboard(&app).await;
+    assert_eq!(
+        pr(&updated, "dashpay/platform#3000")["stack"]["position"],
+        1
+    );
+    let open: Vec<_> = PLATFORM_OPEN
+        .iter()
+        .copied()
+        .filter(|n| *n != 3001)
+        .collect();
+    push_platform(&app, &push(PLATFORM, minutes_ago(6), &open, &[])).await;
+    let closed = dashboard(&app).await;
+    assert!(!has_pr(&closed, "dashpay/platform#3001"));
+    assert!(pr(&closed, "dashpay/platform#3000").get("stack").is_none());
+
+    d.generated_at = generated(4);
+    for p in &mut d.prs {
+        if let Some(s) = &mut p.stack {
+            s.number = 7000;
+        }
+    }
+    ingest(&app, &d).await;
+    assert_eq!(
+        pr(&dashboard(&app).await, "dashpay/platform#3000")["stack"]["number"],
+        7000
+    );
+    d.generated_at = generated(3);
+    d.repos
+        .iter_mut()
+        .find(|r| r.repo == PLATFORM)
+        .unwrap()
+        .fetch_error = Some("unavailable".into());
+    ingest(&app, &d).await;
+    assert!(pr(&dashboard(&app).await, "dashpay/platform#3000")
+        .get("stack")
+        .is_none());
+}

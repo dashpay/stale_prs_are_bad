@@ -266,14 +266,25 @@ pub fn person(view: &View, person: &PersonOut) -> String {
     if owed.is_empty() {
         let _ = writeln!(out, "Reviews you owe: none");
     } else {
-        let _ = writeln!(out, "Reviews you owe: {}, oldest first", owed.len());
+        let order = if owed.iter().any(|(_, p)| p.stack.is_some()) {
+            "groups by oldest wait; numbers give the original priority"
+        } else {
+            "oldest first"
+        };
+        let _ = writeln!(out, "Reviews you owe: {}, {order}", owed.len());
     }
+    let mut rows = Vec::new();
     for (i, (o, pr)) in owed.iter().enumerate() {
-        let _ = writeln!(out, "{}. {} {}", i + 1, pr.key, clean(&pr.title));
+        let mut row = String::new();
+        let _ = writeln!(row, "{}. {} {}", i + 1, pr.key, clean(&pr.title));
         let author = pr.author.as_deref().map_or("unknown".to_string(), clean);
-        let _ = writeln!(out, "   Author: {author}. Waiting: {}.", waiting(pr, now));
-        let _ = writeln!(out, "   Next: {}", review_text(pr, o));
-        let _ = writeln!(out, "   {}", url(pr));
+        let _ = writeln!(row, "   Author: {author}. Waiting: {}.", waiting(pr, now));
+        let _ = writeln!(row, "   Next: {}", review_text(pr, o));
+        let _ = writeln!(row, "   {}", url(pr));
+        rows.push((*pr, row));
+    }
+    for row in crate::stack_rows::render(rows) {
+        out.push_str(&row);
     }
 
     let mine = authored(view, person);
@@ -283,18 +294,24 @@ pub fn person(view: &View, person: &PersonOut) -> String {
     } else {
         let _ = writeln!(out, "Your PRs: {}", mine.len());
     }
+    let mut rows = Vec::new();
     for (i, pr) in mine.iter().enumerate() {
-        let _ = writeln!(out, "{}. {} {}", i + 1, pr.key, clean(&pr.title));
+        let mut row = String::new();
+        let _ = writeln!(row, "{}. {} {}", i + 1, pr.key, clean(&pr.title));
         let _ = writeln!(
-            out,
+            row,
             "   Stage: {} ({}). In it: {}.",
-            pr.stage.key(),
+            crate::stack_rows::stage_label(pr),
             whose_move(pr.stage.owner()),
             waiting(pr, now)
         );
         let next = pr.next_action.as_deref().map_or("-".to_string(), clean);
-        let _ = writeln!(out, "   Next: {next}");
-        let _ = writeln!(out, "   {}", url(pr));
+        let _ = writeln!(row, "   Next: {next}");
+        let _ = writeln!(row, "   {}", url(pr));
+        rows.push((*pr, row));
+    }
+    for row in crate::stack_rows::render(rows) {
+        out.push_str(&row);
     }
 
     if !person.wip.is_empty() {
@@ -482,21 +499,28 @@ pub fn team(view: &View, dashboard: &str) -> String {
         let _ = writeln!(out);
         let _ = writeln!(out, "Oldest late PRs:");
     }
+    let mut rows = Vec::new();
     for (i, (pr, owner)) in late_prs.iter().take(LATE_LISTED).enumerate() {
+        let mut row = String::new();
         let lateness = match late(pr) {
             Some(Lateness::VeryLate) => "very late",
             _ => "late",
         };
-        let _ = writeln!(out, "{}. {} {}", i + 1, pr.key, clean(&pr.title));
+        let _ = writeln!(row, "{}. {} {}", i + 1, pr.key, clean(&pr.title));
         let _ = writeln!(
-            out,
+            row,
             "   {}, {}, {lateness}. {}",
-            pr.stage.key(),
+            crate::stack_rows::stage_label(pr),
             waiting(pr, now),
             waiting_on(pr, *owner)
         );
-        let _ = writeln!(out, "   {}", url(pr));
+        let _ = writeln!(row, "   {}", url(pr));
+        rows.push((*pr, row));
     }
+    for row in crate::stack_rows::render(rows) {
+        out.push_str(&row);
+    }
+
     if late_prs.len() > LATE_LISTED {
         let _ = writeln!(
             out,

@@ -557,6 +557,14 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         let mut pr = template.clone();
         pr.key = format!("{PLATFORM}#{number}");
         pr.number = number;
+        if number >= 5 {
+            pr.stack = Some(pr_hygiene::stacks::Stack {
+                number: 6913,
+                position: (number - 4) as u32,
+                size: 7,
+                closed: 0,
+            });
+        }
         pr.since = Some(data.generated_at - chrono::TimeDelta::hours(number as i64));
         alice.owes.push(pr_hygiene::dashboard::Owed {
             pr: pr.key.clone(),
@@ -603,4 +611,55 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[tokio::test]
+async fn two_layers_by_one_author_use_two_slots_and_another_authors_layer_uses_their_own() {
+    use pr_hygiene::dashboard::{refresh_review_slots, Stage};
+    use pr_hygiene::stacks::Stack;
+    let app = app();
+    let mut d = snapshot(6);
+    let layers = [1234, 1240, 3000];
+    for p in &mut d.prs {
+        if p.repo == PLATFORM && layers.contains(&p.number) {
+            p.stage = Stage::Review;
+            p.slot_occupied = Some(true);
+        }
+    }
+    refresh_review_slots(&mut d.people, &d.prs);
+    ingest(&app, &d).await;
+    let mut baseline = Vec::new();
+    for (author, expected) in [("alice", 2), ("carol", 1)] {
+        let (_, person) = get_json(&app, &format!("/api/v1/people/{author}")).await;
+        assert_eq!(
+            person["person"]["review_slots"][PLATFORM]["occupied"],
+            expected
+        );
+        baseline.push((author, person["person"].clone()));
+    }
+    for (i, number) in layers.into_iter().enumerate() {
+        let p = d
+            .prs
+            .iter_mut()
+            .find(|p| p.repo == PLATFORM && p.number == number)
+            .unwrap();
+        p.stack = Some(Stack {
+            number: 6913,
+            size: 3,
+            position: i as u32 + 1,
+            closed: 0,
+        });
+    }
+    refresh_review_slots(&mut d.people, &d.prs);
+    d.generated_at = generated(4);
+    ingest(&app, &d).await;
+    for (author, before) in baseline {
+        let (_, person) = get_json(&app, &format!("/api/v1/people/{author}")).await;
+        assert_eq!(person["person"], before);
+        assert!(person["authored"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["author"] == author));
+    }
 }

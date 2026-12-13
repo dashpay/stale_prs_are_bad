@@ -52,6 +52,7 @@ pub fn parse(body: &[u8], now: DateTime<Utc>) -> Result<Dashboard, Invalid> {
     let mut d: Dashboard =
         serde_json::from_slice(body).map_err(|e| Invalid(format!("not a snapshot: {e}")))?;
     shorten_diagnostics(&mut d);
+    pr_hygiene::stacks::normalize(&mut d.prs);
     validate(&d, now)?;
     Ok(d)
 }
