@@ -8,8 +8,8 @@
 //! anyone or start a line. The poster sends it with `parse: none`.
 
 use crate::digest::{
-    authored, board_owner, clean, late, late_counts, owed_oldest_first, url, waits_on_people,
-    your_part,
+    area_name, authored, awaiting_review, board_owner, clean, late, late_counts, owed_oldest_first,
+    url, waits_on_people, your_part,
 };
 use crate::view::View;
 use chrono::{DateTime, Utc};
@@ -78,10 +78,68 @@ fn compact_age(since: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 /// How long the PR has been in its stage, where that is recorded.
 fn stage_age(pr: &PrOut, now: DateTime<Utc>) -> Option<String> {
-    match pr.since {
-        Some(since) if pr.since_basis == Some(SinceBasis::Engine) => Some(compact_age(since, now)),
-        _ => None,
+    recorded_start(pr).map(|since| compact_age(since, now))
+}
+
+fn recorded_start(pr: &PrOut) -> Option<DateTime<Utc>> {
+    pr.since
+        .filter(|_| pr.since_basis == Some(SinceBasis::Engine))
+}
+
+const REVIEW_DETAILS: usize = 3;
+
+fn review_names(names: &[String], separator: &str) -> String {
+    let mut text = names
+        .iter()
+        .take(REVIEW_DETAILS)
+        .map(|n| clean(n))
+        .collect::<Vec<_>>()
+        .join(separator);
+    if names.len() > REVIEW_DETAILS {
+        text.push_str(&format!(" (+{} more)", names.len() - REVIEW_DETAILS));
     }
+    text
+}
+
+fn authored_review_row(pr: &PrOut, as_of: DateTime<Utc>) -> String {
+    let wait = match recorded_start(pr) {
+        Some(start) if start > as_of => {
+            format!("in review by {}", start.format("%Y-%m-%d %H:%M UTC"))
+        }
+        Some(start) => format!("in review for at least {}", compact_age(start, as_of)),
+        None => "wait unknown".into(),
+    };
+    let mut parts = vec![
+        format!("• {} {}", pr_link(pr), short_title(&pr.title)),
+        wait,
+    ];
+    for ask in pr.asks.iter().take(REVIEW_DETAILS) {
+        let area = area_name(&ask.area);
+        parts.push(if ask.approvers.is_empty() {
+            format!("no eligible approver for {area}")
+        } else {
+            format!(
+                "{} can approve {area}",
+                review_names(&ask.approvers, " or ")
+            )
+        });
+    }
+    if pr.asks.len() > REVIEW_DETAILS {
+        let more = pr.asks.len() - REVIEW_DETAILS;
+        parts.push(format!(
+            "+{more} more area{}",
+            if more == 1 { "" } else { "s" }
+        ));
+    }
+    if !pr.objectors.is_empty() {
+        parts.push(format!(
+            "re-review or resolve: {}",
+            review_names(&pr.objectors, ", ")
+        ));
+    } else if pr.asks.is_empty() {
+        parts.push("reviewer unknown".into());
+    }
+    parts.join(" · ")
 }
 
 /// `<url|label>`, both built here; cleaned all the same, and a `|` that
@@ -115,7 +173,7 @@ fn stale_line(view: &View) -> Option<String> {
 struct List {
     heading: String,
     items: Vec<String>,
-    noun: &'static str,
+    disclosure: (&'static str, &'static str),
 }
 
 struct PersonalDigest {
@@ -124,19 +182,14 @@ struct PersonalDigest {
     foot: String,
 }
 
-fn personal_digest(
-    view: &View,
-    person: &PersonOut,
-    dashboard: &str,
-    block_limits: bool,
-) -> PersonalDigest {
+fn personal_digest(view: &View, person: &PersonOut, dashboard: &str) -> PersonalDigest {
     let now = view.generated_at;
     let mut head = format!(
         "*Good morning, {}!* Your PR Hygiene for today.\n",
         clean(&person.login)
     );
     if let Some(line) = stale_line(view) {
-        if block_limits && line.chars().count() + head.chars().count() > SECTION_CHARS {
+        if line.chars().count() + head.chars().count() > SECTION_CHARS {
             head.push_str(&format!(
                 ":warning: data for {} repositories is stale\n",
                 view.stale_repos().len()
@@ -167,8 +220,10 @@ fn personal_digest(
             line
         })
         .collect();
-    let mut mine: Vec<&PrOut> = authored(view, person)
-        .into_iter()
+    let authored = authored(view, person);
+    let mut mine: Vec<&PrOut> = authored
+        .iter()
+        .copied()
         .filter(|pr| board_owner(view, pr) == Some(Owner::Author))
         .collect();
     mine.sort_by(|a, b| match (a.since, b.since) {
@@ -196,17 +251,45 @@ fn personal_digest(
         sections.push(List {
             heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
             items: owed,
-            noun: "review",
+            disclosure: ("review you owe", "reviews you owe"),
         });
     }
     if !mine.is_empty() {
         sections.push(List {
             heading: format!("*Your move on your PRs ({})*", mine.len()),
             items: mine,
-            noun: "PR",
+            disclosure: ("PR needing your action", "PRs needing your action"),
         });
     }
-    let queued: Vec<_> = authored(view, person)
+    let mut awaiting: Vec<_> = authored
+        .iter()
+        .copied()
+        .filter(|pr| awaiting_review(view, pr))
+        .collect();
+    awaiting.sort_by_key(|pr| {
+        let start = recorded_start(pr);
+        (start.is_none(), start, &pr.key)
+    });
+    if !awaiting.is_empty() {
+        sections.push(List {
+            heading: format!(
+                "*Your PRs awaiting human review ({})* oldest first",
+                awaiting.len()
+            ),
+            items: awaiting
+                .into_iter()
+                .map(|pr| {
+                    let as_of = view
+                        .repo(&pr.repo)
+                        .and_then(|repo| repo.data_as_of)
+                        .unwrap_or(now);
+                    authored_review_row(pr, as_of)
+                })
+                .collect(),
+            disclosure: ("PR awaiting others’ review", "PRs awaiting others’ review"),
+        });
+    }
+    let queued: Vec<_> = authored
         .into_iter()
         .filter(|p| p.stage == Stage::Queued)
         .map(|p| format!("• {} {}", pr_link(p), short_title(&p.title)))
@@ -215,7 +298,7 @@ fn personal_digest(
         sections.push(List {
             heading: format!("*Your PRs queued for review ({})*", queued.len()),
             items: queued,
-            noun: "PR",
+            disclosure: ("queued PR", "queued PRs"),
         });
     }
     if sections.is_empty() {
@@ -237,11 +320,10 @@ fn personal_digest(
         ));
     }
     // Reserve the destination link and counts even if every repository has
-    // slot data. Keep the full notes in the legacy text representation.
-    if block_limits
-        && (notes.chars().count() + foot.chars().count() > SECTION_CHARS
-            || head.chars().count() + notes.chars().count() + foot.chars().count()
-                > FALLBACK_CHARS - 300)
+    // slot data.
+    if notes.chars().count() + foot.chars().count() > SECTION_CHARS
+        || head.chars().count() + notes.chars().count() + foot.chars().count()
+            > FALLBACK_CHARS - 300
     {
         notes = format!(
             "\nReview slot details for {} repositories are on your dashboard.\n",
@@ -290,6 +372,10 @@ impl PersonalDigest {
                 return full;
             }
         }
+        self.compact_text()
+    }
+
+    fn compact_text(&self) -> String {
         for n in (1..=SECTION_ITEMS).rev() {
             let compact = self.text(n);
             if compact.chars().count() <= FALLBACK_CHARS {
@@ -337,10 +423,14 @@ impl PersonalDigest {
             let hidden = &list.items[visible..];
             let (children, included) = overflow_blocks(hidden, &mut room);
             if included > 0 {
-                let suffix = if included == 1 { "" } else { "s" };
+                let subject = if included == 1 {
+                    list.disclosure.0
+                } else {
+                    list.disclosure.1
+                };
                 blocks.push(json!({
-                    "type": "container", "width": "full",
-                    "title": {"type": "plain_text", "text": format!("{included} more {}{suffix}", list.noun)},
+                    "type": "container", "width": "standard",
+                    "title": {"type": "plain_text", "text": format!("{included} more {subject}")},
                     "is_collapsible": true, "default_collapsed": true,
                     "child_blocks": children,
                 }));
@@ -397,12 +487,12 @@ fn overflow_blocks(rows: &[String], room: &mut usize) -> (Vec<Value>, usize) {
 
 /// The compact personal message used for text-only delivery.
 pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
-    personal_digest(view, person, dashboard, false).text(SECTION_ITEMS)
+    personal_digest(view, person, dashboard).compact_text()
 }
 
 /// The personal message with accessible text and independently collapsible lists.
 pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value {
-    let digest = personal_digest(view, person, dashboard, true);
+    let digest = personal_digest(view, person, dashboard);
     let text = digest.accessible_text();
     json!({"blocks": digest.blocks(&text), "text": text})
 }
@@ -728,18 +818,19 @@ mod tests {
         view.prs = (1..=7)
             .map(|n| pr_in(&view, n, "review", n as i64, "late"))
             .chain((8..=11).map(|n| pr_in(&view, n, "self-review", n as i64, "ok")))
-            .chain(std::iter::once(pr_in(&view, 12, "queued", 0, "ok")))
+            .chain((12..=15).map(|n| pr_in(&view, n, "queued", 0, "ok")))
+            .chain((16..=20).map(|n| pr_in(&view, n, "review", n as i64, "ok")))
             .collect();
-        view.prs[0].title = "<!channel> https://example.org".into();
+        view.prs[6].title = "<!channel> https://example.org".into();
         let me: PersonOut = serde_json::from_value(json!({
             "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
             "owes": (1..=7).map(|n| json!({"pr":format!("dashpay/platform#{n}"),"areas":[],"rereview":false})).collect::<Vec<_>>(),
-            "authored": (8..=12).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+            "authored": (8..=20).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
             "review_slots":{"dashpay/platform":{"occupied":3,"queued":1,"complete":true}}
         })).unwrap();
         let message = person_blocks(&view, &me, BOARD);
         let blocks = message["blocks"].as_array().unwrap();
-        assert_eq!(blocks.len(), 7);
+        assert_eq!(blocks.len(), 10);
         assert!(blocks[0]["text"]["text"]
             .as_str()
             .unwrap()
@@ -761,10 +852,13 @@ mod tests {
         };
         assert_eq!(links(&blocks[1]), [7, 6, 5]);
         assert_eq!(links(&blocks[3]), [11, 10, 9]);
-        assert_eq!(links(&blocks[5]), [12]);
+        assert_eq!(links(&blocks[5]), [20, 19, 18]);
+        assert_eq!(links(&blocks[7]), [12, 13, 14]);
         for (i, title, ids) in [
-            (2, "4 more reviews", vec![4, 3, 2, 1]),
-            (4, "1 more PR", vec![8]),
+            (2, "4 more reviews you owe", vec![4, 3, 2, 1]),
+            (4, "1 more PR needing your action", vec![8]),
+            (6, "2 more PRs awaiting others’ review", vec![17, 16]),
+            (8, "1 more queued PR", vec![15]),
         ] {
             let container = &blocks[i];
             assert_eq!(container["type"], "container");
@@ -781,7 +875,18 @@ mod tests {
         }
         let text = message["text"].as_str().unwrap();
         assert!(text.contains("&lt;!channel&gt;"));
-        assert_eq!(text.matches("• ").count(), 12);
+        let compact = person(&view, &me, BOARD);
+        assert!(compact.chars().count() <= FALLBACK_CHARS);
+        for heading in [
+            "Reviews you owe (7)",
+            "Your move on your PRs (4)",
+            "Your PRs awaiting human review (5)",
+            "Your PRs queued for review (4)",
+        ] {
+            assert!(compact.contains(heading) && text.contains(heading));
+        }
+        assert!(compact.ends_with("|Open your page →>\n"));
+        assert!(text.chars().count() <= FALLBACK_CHARS);
         let foot = blocks.last().unwrap()["text"]["text"].as_str().unwrap();
         assert!(foot.contains("3 of 5 review slots occupied"));
         assert!(foot.ends_with("|Open your page →>"));
@@ -795,12 +900,12 @@ mod tests {
                 List {
                     heading: "Reviews (10)".into(),
                     items: vec!["é".repeat(900); 10],
-                    noun: "review",
+                    disclosure: ("review you owe", "reviews you owe"),
                 },
                 List {
                     heading: "Your move (1)".into(),
                     items: vec!["other PR".into()],
-                    noun: "PR",
+                    disclosure: ("queued PR", "queued PRs"),
                 },
             ],
             foot: "\n3 slots occupied\n<https://example.org|Open your page →>\n".into(),
@@ -808,11 +913,11 @@ mod tests {
         let fallback = digest.accessible_text();
         assert!(fallback.contains("Your move (1)\nother PR") && fallback.ends_with(&digest.foot));
         let blocks = digest.blocks(&fallback);
-        assert_eq!(blocks[2]["title"]["text"], "7 more reviews");
+        assert_eq!(blocks[2]["title"]["text"], "7 more reviews you owe");
         assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 3);
         digest.lists[0].items.resize(43, "é".repeat(900));
         let blocks = digest.blocks(&digest.accessible_text());
-        assert_eq!(blocks[2]["title"]["text"], "30 more reviews");
+        assert_eq!(blocks[2]["title"]["text"], "30 more reviews you owe");
         assert_eq!(blocks[2]["child_blocks"].as_array().unwrap().len(), 10);
         assert_eq!(blocks[3]["text"]["text"], "10 more on your dashboard");
         assert!(blocks[4]["text"]["text"]
@@ -848,6 +953,99 @@ mod tests {
         assert!(text.contains("Reviews you owe (1)"));
         assert!(text.contains("63 repositories") && text.contains("62 repositories"));
         assert!(text.ends_with("|Open your page →>\n"));
+    }
+
+    #[test]
+    fn known_review_starts_sort_first_and_candidate_details_keep_the_objector() {
+        let mut view = fixture_view();
+        let mut me = view.person("dave").unwrap().clone();
+        let mut prs: Vec<_> = (1..=5)
+            .map(|n| pr_in(&view, n, "review", 12, "ok"))
+            .collect();
+        prs[0].since_basis = Some(SinceBasis::Opened);
+        prs[0].since = Some(view.generated_at - chrono::TimeDelta::days(365));
+        prs[1].since = None;
+        prs[2].since = Some(view.generated_at - chrono::TimeDelta::days(2));
+        let ask = prs[2].asks[0].clone();
+        prs[2].asks = vec![ask; 4];
+        prs[2].objectors = vec!["bob".into(), "liz".into(), "sam".into(), "jo".into()];
+        prs[3].asks[0].approvers.clear();
+        prs[4].asks.clear();
+        me.authored = prs.iter().rev().map(|p| p.key.clone()).collect();
+        view.prs = prs;
+        let repo = view
+            .repos
+            .iter_mut()
+            .find(|r| r.repo == "dashpay/platform")
+            .unwrap();
+        repo.stale = true;
+        repo.data_as_of = Some(view.generated_at - chrono::TimeDelta::days(1));
+        let compact = person(&view, &me, BOARD);
+        let rows = bullets_under(&compact, "*Your PRs awaiting human review (5)*");
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].contains("|platform#3>") && rows[0].contains("in review for at least 1d"));
+        assert!(rows[0].contains("reviewer-number-3 (+7 more) can approve"));
+        assert!(rows[0].contains("+1 more area · re-review or resolve: bob, liz, sam (+1 more)"));
+        assert!(rows[1].contains("|platform#4>") && rows[1].contains("no eligible approver"));
+        assert!(rows[2].contains("|platform#5>") && rows[2].contains("reviewer unknown"));
+        let payload = person_blocks(&view, &me, BOARD);
+        let children = &payload["blocks"][2]["child_blocks"][0]["text"]["text"];
+        let hidden = children.as_str().unwrap();
+        assert!(hidden.find("|platform#1>").unwrap() < hidden.find("|platform#2>").unwrap());
+        assert_eq!(hidden.matches("wait unknown").count(), 2);
+        assert!(!payload.to_string().contains("365d"));
+    }
+
+    #[test]
+    fn an_author_sees_the_current_review_episode_after_queue_and_author_turns() {
+        use crate::overlay::{overlay, StoredVerdict};
+        let snapshot = fixture_view();
+        let now = snapshot.generated_at;
+        let mut pushed = StoredVerdict {
+            repo: "dashpay/platform".into(),
+            number: 9100,
+            read_at: now + chrono::TimeDelta::hours(1),
+            stage_seen_at: None,
+            verdict: Default::default(),
+        };
+        let dm = |v: &View| person(v, v.person("newcomer").unwrap(), BOARD);
+        pushed.verdict.state = "too-many-open-prs".into();
+        pushed.verdict.ready_since = Some((now - chrono::TimeDelta::days(9)).to_rfc3339());
+        pushed.verdict.slot_occupied = Some(false);
+        let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
+        assert!(dm(&view).contains("Your PRs queued for review (1)"));
+        pushed.verdict.state = "ready-for-human".into();
+        pushed.verdict.admitted_at = Some(pushed.read_at.to_rfc3339());
+        pushed.verdict.slot_occupied = Some(true);
+        let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
+        let text = dm(&view);
+        assert!(text.contains("Your PRs awaiting human review (1)"));
+        assert!(text.contains(&format!(
+            "in review by {}",
+            pushed.read_at.format("%Y-%m-%d %H:%M UTC")
+        )));
+        assert!(!text.contains("9d") && !text.contains("Your PRs queued"));
+        pushed.verdict.state = "waiting-author".into();
+        pushed.verdict.objectors = vec!["bob".into()];
+        pushed.verdict.admitted_at = None;
+        pushed.verdict.ready_since = None;
+        pushed.read_at += chrono::TimeDelta::hours(1);
+        let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
+        let text = dm(&view);
+        assert!(text.contains("Your move on your PRs") && !text.contains("awaiting human review"));
+        pushed.verdict.state = "ready-for-human".into();
+        pushed.read_at += chrono::TimeDelta::hours(1);
+        pushed.stage_seen_at = Some(pushed.read_at);
+        let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
+        let text = dm(&view);
+        assert!(text.contains(&format!(
+            "in review by {} · re-review or resolve: bob",
+            pushed.read_at.format("%Y-%m-%d %H:%M UTC")
+        )));
+        assert_eq!(text.matches("|platform#9100>").count(), 1);
+        pushed.verdict.state = "ready-to-merge".into();
+        let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
+        assert!(!dm(&view).contains("awaiting human review"));
     }
 
     #[test]

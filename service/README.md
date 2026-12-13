@@ -468,7 +468,7 @@ Before the first snapshot, every endpoint answers 503.
 | `GET /prs` | Open PRs. Filters, all optional and combined: `repo` (`owner/name`), `area`, `stage` (`draft`, `bots`, `self-review`, `ci`, `queued`, `review`, `mergeable`, `blocked`, `not-governed`, `unknown`), `author`, `reviewer` (someone who owes a review on it), `late` (`true`/`false`). |
 | `GET /prs/{owner}/{repo}/{n}` | One PR, with the stage changes recorded for it. |
 | `GET /people` | Everyone, sorted by login: what each owes and holds, and their areas. Nothing per person that ranks: no lateness, no "oldest owed". |
-| `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `?format=text`: the digest below; `?format=slack`: its compact Slack message. `?format=slack-blocks` returns the personal message as JSON. |
+| `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `has_authored_review_wait` indicates an authored PR in an in-flow reviewer-owned stage. `?format=text`: the digest below; `?format=slack`: its compact Slack message. `?format=slack-blocks` returns the personal message as JSON. |
 | `GET /repos` | Each repository: `mode` (`shadow`), `stale`, `data_as_of`, `checked_at`, the latest run's errors, `slot_limit`. |
 | `GET /stages` | Every stage in display order, whose move it is and when it is late. |
 | `GET /digest` | The team digest below, as text; `?format=slack`: the Slack channel's summary. |
@@ -503,7 +503,7 @@ digest.
 The same data laid out for Slack, which `.github/workflows/slack-digest.yml`
 posts. A person's DM greets them and lists the reviews they owe (with
 their part and how long it has waited) and their PRs on the author's move
-(with the engine's next action), oldest first, three of each with how
+(with the engine's next action), their PRs awaiting human review (oldest recorded wait first, with eligible approvers and objectors), and queued PRs. The preview shows up to three of each with how
 many more there are (the headings give the full counts), then a link to
 their page on the board. The channel's summary gives the date, the "Whose move" counts and
 how many are late, the three PRs late longest with stage, time in it and

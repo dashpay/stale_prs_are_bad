@@ -11,7 +11,7 @@ import tempfile
 poster = runpy.run_path(str(Path(__file__).resolve().parents[2] / '.github/scripts/slack_digest.py'))
 answers = json.loads(Path(sys.argv[1]).read_text())
 service = 'https://service.example'
-users = {login: "U" + login.upper() for login in ("alice", "busy", "short")}
+users = {login: "U" + login.upper() for login in ("alice", "busy", "newcomer", "short")}
 posts = []
 
 
@@ -34,7 +34,12 @@ with tempfile.TemporaryDirectory() as tmp:
         now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
     )
 assert status == 0
-team, dm, busy, short = posts
+assert 'UNEWCOMER' in [post['channel'] for post in posts], 'A due author with only a review wait needs a DM'
+team, dm, busy, newcomer, short = posts
+assert newcomer['channel'] == 'UNEWCOMER'
+assert 'Your PRs awaiting human review (1)' in newcomer['text']
+assert '|platform#9100>' in newcomer['text'] and 'QuantumExplorer can approve' in newcomer['text']
+assert not newcomer.get('blocks')
 assert team['channel'] == 'CTEAM' and 'blocks' not in team
 assert dm['channel'] == 'UALICE'
 assert short['channel'] == 'USHORT' and 'blocks' not in short
@@ -44,7 +49,8 @@ busy_container, = [b for b in busy['blocks'] if b['type'] == 'container']
 assert len(busy_container['child_blocks']) > 1
 blocks = dm['blocks']
 container, = [b for b in blocks if b['type'] == 'container']
-assert container['title']['text'] == '4 more reviews'
+assert container['title']['text'] == '8 more reviews you owe'
+assert container['width'] == 'standard'
 assert container['is_collapsible'] and container['default_collapsed']
 
 
@@ -59,7 +65,7 @@ def visible_rows(expanded):
     return [int(n) for b in sections for n in re.findall(r'\|platform#(\d+)>', b['text']['text'])]
 
 
-assert visible_rows(False) == [7, 6, 5, 1234]
-assert visible_rows(True) == [7, 6, 5, 4, 3, 2, 1, 1234]
-assert visible_rows(False) == [7, 6, 5, 1234]
+assert visible_rows(False) == [11, 10, 9, 1234]
+assert visible_rows(True) == [*range(11, 0, -1), 1234]
+assert visible_rows(False) == [11, 10, 9, 1234]
 assert '|Open your page →>' in blocks[-1]['text']['text']

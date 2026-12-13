@@ -324,6 +324,7 @@ pub async fn person(
         .into_iter()
         .map(|(o, pr)| json!({ "pr": pr, "areas": o.areas, "rereview": o.rereview }))
         .collect();
+    let authored = digest::authored(&view, person);
     Ok(json_response(
         &headers,
         &json!({
@@ -331,7 +332,8 @@ pub async fn person(
             "stale_repos": view.stale_repos(),
             "person": person,
             "owes": owes,
-            "authored": digest::authored(&view, person),
+            "has_authored_review_wait": authored.iter().any(|pr| digest::awaiting_review(&view, pr)),
+            "authored": authored,
         }),
     ))
 }
