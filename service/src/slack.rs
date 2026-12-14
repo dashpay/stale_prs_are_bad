@@ -182,10 +182,17 @@ struct Entry<'a> {
     line: String,
 }
 
+enum PersonalList {
+    Reviews,
+    Actions,
+    Waiting,
+    Queued,
+}
+
 struct List<'a> {
     heading: String,
     items: Vec<Entry<'a>>,
-    disclosure: (&'static str, &'static str),
+    kind: PersonalList,
 }
 
 struct PersonalDigest<'a> {
@@ -277,12 +284,12 @@ fn build_personal<'a>(
     sections.push(List {
         heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
         items: owed,
-        disclosure: ("review", "reviews"),
+        kind: PersonalList::Reviews,
     });
     sections.push(List {
         heading: format!("*Your move ({})*", mine.len()),
         items: mine,
-        disclosure: ("PR needing your action", "PRs needing your action"),
+        kind: PersonalList::Actions,
     });
     let mut awaiting: Vec<_> = authored
         .iter()
@@ -312,7 +319,7 @@ fn build_personal<'a>(
                 }
             })
             .collect(),
-        disclosure: ("PR awaiting others’ review", "PRs awaiting others’ review"),
+        kind: PersonalList::Waiting,
     });
     let mut queued: Vec<_> = authored
         .into_iter()
@@ -330,7 +337,7 @@ fn build_personal<'a>(
         sections.push(List {
             heading: format!("*Your PRs queued for review ({})*", queued.len()),
             items: queued,
-            disclosure: ("queued PR", "queued PRs"),
+            kind: PersonalList::Queued,
         });
     }
     if sections.iter().all(|list| list.items.is_empty()) {
@@ -474,11 +481,13 @@ impl PersonalDigest<'_> {
 
 impl List<'_> {
     fn more(&self, count: usize) -> String {
-        let subject = if count == 1 {
-            self.disclosure.0
-        } else {
-            self.disclosure.1
+        let (one, many) = match self.kind {
+            PersonalList::Reviews => ("review", "reviews"),
+            PersonalList::Actions => ("PR needing your action", "PRs needing your action"),
+            PersonalList::Waiting => ("PR awaiting others’ review", "PRs awaiting others’ review"),
+            PersonalList::Queued => ("queued PR", "queued PRs"),
         };
+        let subject = if count == 1 { one } else { many };
         format!("{count} more {subject}")
     }
 
@@ -487,32 +496,44 @@ impl List<'_> {
         if !grouped {
             return entries.iter().map(|r| r.line.clone()).collect();
         }
+        // The author uses wait order to decide whom to follow up with. Repeat
+        // a stack heading after an intervening PR so its younger layers stay in place.
+        let ordered: Vec<_> = if matches!(self.kind, PersonalList::Waiting) {
+            entries.iter().collect()
+        } else {
+            crate::stack_rows::groups(entries.iter().map(|e| (e.pr, e)))
+                .into_iter()
+                .flatten()
+                .map(|(_, e)| e)
+                .collect()
+        };
+        let mut previous = None;
         let mut lines = Vec::with_capacity(entries.len());
-        for group in crate::stack_rows::groups(entries.iter().map(|entry| (entry.pr, &entry.line)))
-        {
-            for (i, (pr, line)) in group.into_iter().enumerate() {
-                if let Some(stack) = pr.stack {
-                    let layer = format!(
-                        "Layer {} · {}",
-                        stack.position,
-                        line.strip_prefix("• ").unwrap_or(line)
+        for entry in ordered {
+            let pr = entry.pr;
+            let key = pr.stack.map(|s| (pr.repo.as_str(), s.number));
+            let mut line = String::new();
+            if let Some(stack) = pr.stack {
+                if previous != key {
+                    let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+                    let noun = if stack.size == 1 { "layer" } else { "layers" };
+                    line = format!(
+                        "*{} stack #{}* · {} {noun}\n",
+                        clean(repo),
+                        stack.number,
+                        stack.size
                     );
-                    if i == 0 {
-                        let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-                        let noun = if stack.size == 1 { "layer" } else { "layers" };
-                        lines.push(format!(
-                            "*{} stack #{}* · {} {noun}\n{layer}",
-                            clean(repo),
-                            stack.number,
-                            stack.size
-                        ));
-                    } else {
-                        lines.push(layer);
-                    }
-                } else {
-                    lines.push(line.clone());
                 }
+                line.push_str(&format!(
+                    "Layer {} · {}",
+                    stack.position,
+                    entry.line.strip_prefix("• ").unwrap_or(&entry.line)
+                ));
+            } else {
+                line = entry.line.clone();
             }
+            previous = key;
+            lines.push(line);
         }
         lines
     }
@@ -1098,6 +1119,44 @@ mod tests {
     }
 
     #[test]
+    fn waiting_on_others_keeps_interleaved_known_waits_before_unknown_stack_layers() {
+        let mut view = fixture_view();
+        let mut me = view.person("dave").unwrap().clone();
+        view.prs = (1..=5)
+            .map(|n| pr_in(&view, n, "review", 100 - n as i64, "ok"))
+            .collect();
+        for (index, position) in [(0, 1), (2, 2), (4, 3)] {
+            view.prs[index].stack = Some(pr_hygiene::stacks::Stack {
+                number: 6753,
+                position,
+                size: 3,
+                closed: 0,
+            });
+        }
+        view.prs[2].since_basis = Some(SinceBasis::Opened);
+        view.prs[3].since_basis = Some(SinceBasis::Opened);
+        view.prs[4].since_basis = Some(SinceBasis::Opened);
+        me.authored = view.prs.iter().map(|p| p.key.clone()).collect();
+        me.owes.clear();
+        let msg = person_blocks(&view, &me, BOARD);
+        let blocks = msg["blocks"].as_array().unwrap();
+        let preview = blocks
+            .iter()
+            .find_map(|b| {
+                b["text"]["text"]
+                    .as_str()
+                    .filter(|s| s.contains("*Waiting on others"))
+            })
+            .unwrap();
+        for text in [preview, msg["text"].as_str().unwrap()] {
+            let ranks: Vec<_> = (1..=3)
+                .map(|n| text.find(&format!("|platform#{n}>")).unwrap())
+                .collect();
+            assert!(ranks.is_sorted(), "{text}");
+        }
+    }
+
+    #[test]
     fn personal_self_review_guidance_fits_without_the_command_or_head_sha() {
         let mut view = fixture_view();
         let sha = "8a74b9c47811d1d5c671cfc8511d5e1cfc883478";
@@ -1166,12 +1225,12 @@ mod tests {
                 List {
                     heading: "Reviews (10)".into(),
                     items: vec![row("é".repeat(900)); 10],
-                    disclosure: ("review", "reviews"),
+                    kind: PersonalList::Reviews,
                 },
                 List {
                     heading: "Your move (1)".into(),
                     items: vec![row("other PR".into())],
-                    disclosure: ("queued PR", "queued PRs"),
+                    kind: PersonalList::Queued,
                 },
             ],
             foot: "\n3 slots occupied\n<https://example.org|Open your page →>\n".into(),
