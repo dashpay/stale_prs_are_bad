@@ -8,8 +8,8 @@
 //! anyone or start a line. The poster sends it with `parse: none`.
 
 use crate::digest::{
-    area_label, area_name, authored, awaiting_review, board_owner, clean, late, late_counts,
-    owed_oldest_first, url, waits_on_people, your_part,
+    area_name, authored, awaiting_review, board_owner, clean, late, late_counts, owed_oldest_first,
+    url, waits_on_people, your_part,
 };
 use crate::view::View;
 use chrono::{DateTime, Utc};
@@ -101,6 +101,15 @@ fn review_names(names: &[String], separator: &str) -> String {
     text
 }
 
+fn personal_row(pr: &PrOut, details: &[String]) -> String {
+    let mut row = format!("• {} {}", pr_link(pr), short_title(&pr.title));
+    if !details.is_empty() {
+        row.push_str("\n  ");
+        row.push_str(&details.join(" · "));
+    }
+    row
+}
+
 fn authored_review_row(pr: &PrOut, as_of: DateTime<Utc>) -> String {
     let wait = match recorded_start(pr) {
         Some(start) if start > as_of => {
@@ -109,10 +118,7 @@ fn authored_review_row(pr: &PrOut, as_of: DateTime<Utc>) -> String {
         Some(start) => format!("in review for at least {}", compact_age(start, as_of)),
         None => "wait unknown".into(),
     };
-    let mut parts = vec![
-        format!("• {} {}", pr_link(pr), short_title(&pr.title)),
-        wait,
-    ];
+    let mut parts = vec![wait];
     for ask in pr.asks.iter().take(REVIEW_DETAILS) {
         let area = area_name(&ask.area);
         parts.push(if ask.approvers.is_empty() {
@@ -139,7 +145,7 @@ fn authored_review_row(pr: &PrOut, as_of: DateTime<Utc>) -> String {
     } else if pr.asks.is_empty() {
         parts.push("reviewer unknown".into());
     }
-    parts.join(" · ")
+    personal_row(pr, &parts)
 }
 
 /// `<url|label>`, both built here; cleaned all the same, and a `|` that
@@ -174,13 +180,19 @@ fn stale_line(view: &View) -> Option<String> {
 struct Entry<'a> {
     pr: &'a PrOut,
     line: String,
-    action: Option<String>,
+}
+
+enum PersonalList {
+    Reviews,
+    Actions,
+    Waiting,
+    Queued,
 }
 
 struct List<'a> {
     heading: String,
     items: Vec<Entry<'a>>,
-    disclosure: (&'static str, &'static str),
+    kind: PersonalList,
 }
 
 struct PersonalDigest<'a> {
@@ -220,37 +232,19 @@ fn build_personal<'a>(
     );
 
     let owed = owed_oldest_first(view, person);
-    let order = |has_stack: bool| {
-        if grouped && has_stack {
-            "groups by oldest wait"
-        } else {
-            "oldest first"
-        }
-    };
-    let owe_order = order(owed.iter().any(|(_, p)| p.stack.is_some()));
     let owed: Vec<_> = owed
         .into_iter()
         .map(|(o, pr)| {
-            let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
+            let mut details = Vec::new();
+            if let Some(age) = stage_age(pr, now) {
+                details.push(format!("waiting {age}"));
+            }
             let part = your_part(o);
             if !part.is_empty() {
-                line.push_str(&format!(" · your part: {part}"));
+                details.push(format!("your part: {part}"));
             }
-            if let Some(age) = stage_age(pr, now) {
-                line.push_str(&format!(" · waiting {age}"));
-            }
-            let action = if o.rereview {
-                "Re-review or resolve your objection".into()
-            } else if let Some(a) = o.areas.first() {
-                format!("Review {}", area_label(&a.area))
-            } else {
-                "Review requested".into()
-            };
-            Entry {
-                pr,
-                line,
-                action: Some(action),
-            }
+            let line = personal_row(pr, &details);
+            Entry { pr, line }
         })
         .collect();
     let authored = authored(view, person);
@@ -259,49 +253,44 @@ fn build_personal<'a>(
         .copied()
         .filter(|pr| board_owner(view, pr) == Some(Owner::Author))
         .collect();
-    mine.sort_by(|a, b| match (a.since, b.since) {
-        (Some(x), Some(y)) => x.cmp(&y).then_with(|| a.key.cmp(&b.key)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.key.cmp(&b.key),
-    });
+    mine.sort_by_key(|pr| (pr.since.is_none(), pr.since, &pr.key));
     let mine: Vec<_> = mine
         .into_iter()
         .map(|pr| {
-            let mut line = format!("• {} {}", pr_link(pr), short_title(&pr.title));
+            let mut details: Vec<_> = stage_age(pr, now).into_iter().collect();
             if let Some(next) = &pr.next_action {
-                line.push_str(&format!(" · {}", shorten(next, NEXT_CHARS)));
+                let action = if next
+                    .starts_with("Author must tick the Self-review box or post /self-reviewed ")
+                    || next.starts_with("Author must post /self-reviewed ")
+                {
+                    if next.ends_with(" after bot completion") {
+                        "Tick the Self-review checkbox on GitHub after the bots finish"
+                    } else {
+                        "Tick the Self-review checkbox on GitHub"
+                    }
+                } else {
+                    next
+                };
+                details.push(shorten(action, NEXT_CHARS));
             }
-            if let Some(age) = stage_age(pr, now) {
-                line.push_str(&format!(" · {age}"));
+            Entry {
+                pr,
+                line: personal_row(pr, &details),
             }
-            let action = (pr.stage != Stage::Mergeable)
-                .then(|| {
-                    pr.next_action
-                        .as_ref()
-                        .or_else(|| pr.blockers.first())
-                        .cloned()
-                })
-                .flatten();
-            Entry { pr, line, action }
         })
         .collect();
 
     let mut sections = vec![];
-    if !owed.is_empty() {
-        sections.push(List {
-            heading: format!("*Reviews you owe ({})* {owe_order}", owed.len()),
-            items: owed,
-            disclosure: ("review", "reviews"),
-        });
-    }
-    if !mine.is_empty() {
-        sections.push(List {
-            heading: format!("*Your move on your PRs ({})*", mine.len()),
-            items: mine,
-            disclosure: ("PR needing your action", "PRs needing your action"),
-        });
-    }
+    sections.push(List {
+        heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
+        items: owed,
+        kind: PersonalList::Reviews,
+    });
+    sections.push(List {
+        heading: format!("*Your move ({})*", mine.len()),
+        items: mine,
+        kind: PersonalList::Actions,
+    });
     let mut awaiting: Vec<_> = authored
         .iter()
         .copied()
@@ -311,55 +300,47 @@ fn build_personal<'a>(
         let start = recorded_start(pr);
         (start.is_none(), start, &pr.key)
     });
-    if !awaiting.is_empty() {
-        sections.push(List {
-            heading: format!(
-                "*Your PRs awaiting human review ({})* {}",
-                awaiting.len(),
-                order(awaiting.iter().any(|p| p.stack.is_some()))
-            ),
-            items: awaiting
-                .into_iter()
-                .map(|pr| {
-                    let as_of = view
-                        .repo(&pr.repo)
-                        .and_then(|repo| repo.data_as_of)
-                        .unwrap_or(now);
-                    let action = if let Some(who) = pr.objectors.first() {
-                        Some(format!("Waiting for {who} to re-review"))
-                    } else {
-                        pr.asks.first().map(|ask| match ask.approvers.first() {
-                            Some(who) => format!("{who} can approve {}", area_label(&ask.area)),
-                            None => format!("No eligible approver for {}", area_label(&ask.area)),
-                        })
-                    };
-                    Entry {
-                        pr,
-                        line: authored_review_row(pr, as_of),
-                        action,
-                    }
-                })
-                .collect(),
-            disclosure: ("PR awaiting others’ review", "PRs awaiting others’ review"),
-        });
-    }
-    let queued: Vec<_> = authored
+    sections.push(List {
+        heading: if awaiting.is_empty() {
+            "*Waiting on others (0)*\nNone waiting for human review.".into()
+        } else {
+            format!("*Waiting on others ({})* oldest first", awaiting.len())
+        },
+        items: awaiting
+            .into_iter()
+            .map(|pr| {
+                let as_of = view
+                    .repo(&pr.repo)
+                    .and_then(|repo| repo.data_as_of)
+                    .unwrap_or(now);
+                Entry {
+                    pr,
+                    line: authored_review_row(pr, as_of),
+                }
+            })
+            .collect(),
+        kind: PersonalList::Waiting,
+    });
+    let mut queued: Vec<_> = authored
         .into_iter()
         .filter(|p| p.stage == Stage::Queued)
+        .collect();
+    queued.sort_by_key(|pr| (pr.since.is_none(), pr.since, &pr.key));
+    let queued: Vec<_> = queued
+        .into_iter()
         .map(|pr| Entry {
             pr,
-            line: format!("• {} {}", pr_link(pr), short_title(&pr.title)),
-            action: Some("Waiting for a review slot".into()),
+            line: personal_row(pr, &[]),
         })
         .collect();
     if !queued.is_empty() {
         sections.push(List {
             heading: format!("*Your PRs queued for review ({})*", queued.len()),
             items: queued,
-            disclosure: ("queued PR", "queued PRs"),
+            kind: PersonalList::Queued,
         });
     }
-    if sections.is_empty() {
+    if sections.iter().all(|list| list.items.is_empty()) {
         head.push_str("\nNothing waits on you today.\n");
     }
     let mut notes = String::new();
@@ -404,12 +385,7 @@ impl PersonalDigest<'_> {
             out.push('\n');
             out.push_str(&list.heading);
             out.push('\n');
-            let rows = list.items.iter().take(limit);
-            let lines = if self.grouped {
-                crate::stack_rows::render(rows.map(|r| (r.pr, r.line.clone())).collect())
-            } else {
-                rows.map(|r| r.line.clone()).collect()
-            };
+            let lines = list.lines(&list.items[..limit.min(list.items.len())], self.grouped);
             for row in lines {
                 out.push_str(&row);
                 out.push('\n');
@@ -455,7 +431,7 @@ impl PersonalDigest<'_> {
     }
 
     fn blocks(&self, fallback: &str) -> Vec<Value> {
-        if self.lists.iter().all(|s| s.items.len() <= SECTION_ITEMS) {
+        if !self.grouped && self.lists.iter().all(|s| s.items.len() <= SECTION_ITEMS) {
             return vec![];
         }
         // Keep room for every visible row, both ends of the DM, the
@@ -475,15 +451,19 @@ impl PersonalDigest<'_> {
         blocks.push(text_block(head));
         for list in &self.lists {
             let visible = list.items.len().min(SECTION_ITEMS);
+            let preview_rows = list.lines(&list.items[..visible], self.grouped);
             let mut preview = std::iter::once(list.heading.as_str())
-                .chain(list.items[..visible].iter().map(|r| r.line.as_str()))
+                .chain(preview_rows.iter().map(String::as_str))
                 .collect();
             if flush_preview(&mut blocks, &mut preview).is_none() {
                 return vec![];
             }
-            let hidden = &list.items[visible..];
+            let hidden = list.lines(&list.items[visible..], self.grouped);
             let (children, included) =
-                overflow_blocks(hidden.iter().map(|r| r.line.as_str()), &mut room);
+                overflow_blocks(hidden.iter().map(String::as_str), &mut room);
+            if self.grouped && included < hidden.len() {
+                return vec![]; // Retry without stack headings before deferring links to the dashboard.
+            }
             if included > 0 {
                 blocks.push(container(list.more(included), children));
             }
@@ -501,102 +481,65 @@ impl PersonalDigest<'_> {
 
 impl List<'_> {
     fn more(&self, count: usize) -> String {
-        let subject = if count == 1 {
-            self.disclosure.0
-        } else {
-            self.disclosure.1
+        let (one, many) = match self.kind {
+            PersonalList::Reviews => ("review", "reviews"),
+            PersonalList::Actions => ("PR needing your action", "PRs needing your action"),
+            PersonalList::Waiting => ("PR awaiting others’ review", "PRs awaiting others’ review"),
+            PersonalList::Queued => ("queued PR", "queued PRs"),
         };
+        let subject = if count == 1 { one } else { many };
         format!("{count} more {subject}")
     }
 
-    /// The first three entries own preview positions even when their stack also contains younger PRs.
-    fn stack_blocks(&self, blocks: &mut Vec<Value>, room: &mut usize) -> Option<()> {
-        use crate::stack_rows::{groups, heading, layer};
-        let mut overflow = Vec::new();
-        let mut preview_lines = vec![self.heading.as_str()];
-        let groups = groups(
-            self.items
-                .iter()
-                .enumerate()
-                .map(|(i, entry)| (entry.pr, (i, entry))),
-        );
-        for group in groups {
-            let (pr, (index, first)) = group[0];
-            let preview = index < SECTION_ITEMS;
-            if pr.stack.is_none() {
-                if preview {
-                    preview_lines.push(&first.line);
-                } else {
-                    overflow.push(first.line.clone());
+    /// Select the oldest PRs before grouping; a stack can span the preview and overflow.
+    fn lines(&self, entries: &[Entry<'_>], grouped: bool) -> Vec<String> {
+        if !grouped {
+            return entries.iter().map(|r| r.line.clone()).collect();
+        }
+        // The author uses wait order to decide whom to follow up with. Repeat
+        // a stack heading after an intervening PR so its younger layers stay in place.
+        let ordered: Vec<_> = if matches!(self.kind, PersonalList::Waiting) {
+            entries.iter().collect()
+        } else {
+            crate::stack_rows::groups(entries.iter().map(|e| (e.pr, e)))
+                .into_iter()
+                .flatten()
+                .map(|(_, e)| e)
+                .collect()
+        };
+        let mut previous = None;
+        let mut lines = Vec::with_capacity(entries.len());
+        for entry in ordered {
+            let pr = entry.pr;
+            let key = pr.stack.map(|s| (pr.repo.as_str(), s.number));
+            let mut line = String::new();
+            if let Some(stack) = pr.stack {
+                if previous != key {
+                    let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+                    let noun = if stack.size == 1 { "layer" } else { "layers" };
+                    line = format!(
+                        "*{} stack #{}* · {} {noun}\n",
+                        clean(repo),
+                        stack.number,
+                        stack.size
+                    );
                 }
-                continue;
-            }
-            let mut title = heading(&group, preview)?;
-            let lines = group.iter().map(|(p, (_, r))| layer(p, &r.line));
-            if preview {
-                flush_preview(blocks, &mut preview_lines)?;
-                let refs = group
-                    .iter()
-                    .take_while(|(_, (i, _))| *i < SECTION_ITEMS)
-                    .map(|(p, _)| format!("#{}", p.number))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                // Slack shows only the plain-text title when a container is folded.
-                let (_, (rank, lead)) = group
-                    .iter()
-                    .find(|(_, (_, r))| r.action.is_some())
-                    .unwrap_or(&group[0]);
-                let reference = if *rank < SECTION_ITEMS {
-                    format!("#{}", lead.pr.number)
-                } else {
-                    format!("Layer {}", lead.pr.stack?.position)
-                };
-                title.push_str(&format!(" · {refs} · {reference}: "));
-                let room_for_action = 150usize.checked_sub(title.chars().count())?;
-                let action = lead
-                    .action
-                    .as_deref()
-                    .unwrap_or_else(|| crate::stack_rows::stage_label(lead.pr));
-                if room_for_action == 0
-                    || (room_for_action < 12 && action.chars().count() > room_for_action)
-                {
-                    return None;
-                }
-                let mut action = action.chars().map(crate::digest::single_line_char);
-                title.extend(action.by_ref().take(room_for_action - 1));
-                if let Some(last) = action.next() {
-                    title.push(if action.next().is_some() { '…' } else { last });
-                }
-                let lines: Vec<_> = lines.collect();
-                let (children, included) = overflow_blocks(lines.iter().map(String::as_str), room);
-                if included != lines.len() {
-                    return None;
-                }
-                blocks.push(container(title, children));
+                line.push_str(&format!(
+                    "Layer {} · {}",
+                    stack.position,
+                    entry.line.strip_prefix("• ").unwrap_or(&entry.line)
+                ));
             } else {
-                // Slack containers cannot nest. Keep the heading with its first linked action.
-                for (i, line) in lines.enumerate() {
-                    overflow.push(if i == 0 {
-                        format!("{title}\n{line}")
-                    } else {
-                        line
-                    });
-                }
+                line = entry.line.clone();
             }
+            previous = key;
+            lines.push(line);
         }
-        flush_preview(blocks, &mut preview_lines)?;
-        if !overflow.is_empty() {
-            let (children, included) = overflow_blocks(overflow.iter().map(String::as_str), room);
-            if included != overflow.len() {
-                return None;
-            }
-            blocks.push(container(self.more(included), children));
-        }
-        Some(())
+        lines
     }
 }
 
-/// Keep the heading and adjacent standalone previews together on either side of a native control.
+/// Keep the list heading with its preview rows when they fit one Slack section.
 fn flush_preview(blocks: &mut Vec<Value>, lines: &mut Vec<&str>) -> Option<()> {
     if lines.is_empty() {
         return Some(());
@@ -619,30 +562,6 @@ fn flush_preview(blocks: &mut Vec<Value>, lines: &mut Vec<&str>) -> Option<()> {
 fn container(title: String, children: Vec<Value>) -> Value {
     json!({"type":"container", "width":"standard", "title":{"type":"plain_text","text":title},
            "is_collapsible":true, "default_collapsed":true, "child_blocks":children})
-}
-
-fn stack_blocks(digest: &PersonalDigest, fallback: &str) -> Option<Vec<Value>> {
-    let mut blocks = vec![text_block(digest.head.trim_end())];
-    let mut room = 40_000usize.checked_sub(fallback.chars().count())?;
-    for list in &digest.lists {
-        list.stack_blocks(&mut blocks, &mut room)?;
-    }
-    blocks.push(text_block(digest.foot.trim()));
-    if blocks.len() > 50 {
-        return None;
-    }
-    // Child sections were budgeted as they were packed. Account for every top-level section and title too.
-    for block in &blocks {
-        let text = block["text"]["text"]
-            .as_str()
-            .or_else(|| block["title"]["text"].as_str())?;
-        let size = text.chars().count();
-        if size > SECTION_CHARS {
-            return None;
-        }
-        room = room.checked_sub(size)?;
-    }
-    Some(blocks)
 }
 
 fn text_block(text: &str) -> Value {
@@ -720,7 +639,8 @@ pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value 
                 plain.compact_text()
             }
         });
-    if let Some(blocks) = stack_blocks(&grouped, &text) {
+    let blocks = grouped.blocks(&text);
+    if !blocks.is_empty() || grouped.lists.iter().all(|s| s.items.len() <= SECTION_ITEMS) {
         return json!({"blocks": blocks, "text": text});
     }
     let text = plain.accessible_text();
@@ -931,10 +851,17 @@ mod tests {
     }
 
     fn bullets_under<'a>(text: &'a str, heading: &str) -> Vec<&'a str> {
-        text.lines()
-            .skip_while(|l| !l.starts_with(heading))
+        let section = text
+            .split_once(heading)
+            .unwrap()
+            .1
+            .split("\n\n")
+            .next()
+            .unwrap();
+        section
+            .split("\n• ")
             .skip(1)
-            .take_while(|l| l.starts_with("• "))
+            .map(|row| row.split("\n+").next().unwrap())
             .collect()
     }
 
@@ -992,8 +919,8 @@ mod tests {
             text.contains(
                 "\n*Reviews you owe (1)* oldest first\n\
                  • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-                 Docs: clarify mempool ordering · your part: files with no dedicated owner \
-                 (you or QuantumExplorer) · re-review or resolve your objection · waiting 2d\n"
+                 Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
+                 (you or QuantumExplorer) · re-review or resolve your objection\n"
             ),
             "{text}"
         );
@@ -1001,7 +928,7 @@ mod tests {
         // recorded, so no age. The parked ones are not listed.
         assert!(
             text.contains(
-                "\n*Your move on your PRs (1)*\n\
+                "\n*Your move (1)*\n\
                  • <https://github.com/dashpay/platform/pull/1234|platform#1234> Add foo support"
             ),
             "{text}"
@@ -1042,7 +969,7 @@ mod tests {
         let text = person(&view, &me, BOARD);
         assert!(text.chars().count() < 3000, "{} chars:\n{text}", text.len());
         let owed = bullets_under(&text, "*Reviews you owe (15)*");
-        let mine = bullets_under(&text, "*Your move on your PRs (15)*");
+        let mine = bullets_under(&text, "*Your move (15)*");
         assert_eq!(owed.len(), 3, "{text}");
         assert_eq!(mine.len(), 3, "{text}");
         // The headings keep the full counts; the rest is on the board.
@@ -1052,7 +979,7 @@ mod tests {
         assert!(owed[0].contains("|platform#15>"), "{text}");
         assert!(owed[2].contains("|platform#13>"), "{text}");
         assert!(mine[0].contains("|platform#30>"), "{text}");
-        assert!(owed[0].contains(" · waiting 4d"), "{text}");
+        assert!(owed[0].contains("\n  waiting 4d"), "{text}");
         only_our_links(&text);
     }
 
@@ -1123,8 +1050,8 @@ mod tests {
         assert!(compact.chars().count() <= FALLBACK_CHARS);
         for heading in [
             "Reviews you owe (7)",
-            "Your move on your PRs (4)",
-            "Your PRs awaiting human review (5)",
+            "Your move (4)",
+            "Waiting on others (5)",
             "Your PRs queued for review (4)",
         ] {
             assert!(compact.contains(heading) && text.contains(heading));
@@ -1141,109 +1068,131 @@ mod tests {
     }
 
     #[test]
-    fn an_action_below_the_preview_names_its_layer_without_promoting_a_fourth_pr() {
-        let view = fixture_view();
-        let mut prs: Vec<_> = (1..=4)
-            .map(|n| pr_in(&view, n, "self-review", 1, "ok"))
+    fn a_stack_crossing_the_cutoff_shows_its_oldest_layers_before_the_disclosure() {
+        let mut view = fixture_view();
+        view.prs = (1..=5)
+            .map(|n| pr_in(&view, n, "review", 100 - n as i64, "ok"))
             .collect();
-        for (idx, position) in [(0, 1), (3, 2)] {
-            prs[idx].stack = Some(pr_hygiene::stacks::Stack {
-                number: 6913,
-                size: 7,
-                closed: 0,
+        for (idx, position) in [(0, 1), (1, 3), (4, 4)] {
+            view.prs[idx].stack = Some(pr_hygiene::stacks::Stack {
+                number: 6753,
                 position,
+                size: 4,
+                closed: 0,
             });
         }
-        prs[0].stage = Stage::Mergeable;
-        let mut list = List {
-            heading: "Your move (4)".into(),
-            items: prs
-                .iter()
-                .map(|pr| Entry {
-                    pr,
-                    line: pr_link(pr),
-                    action: (pr.number == 4).then(|| "Confirm self-review\n".repeat(30)),
-                })
-                .collect(),
-            disclosure: ("PR", "PRs"),
-        };
-        let mut blocks = Vec::new();
-        list.stack_blocks(&mut blocks, &mut 40_000).unwrap();
-        let title = blocks[1]["title"]["text"].as_str().unwrap();
-        assert_eq!(title.chars().count(), 150);
+        let mut me = view.people[0].clone();
+        me.authored.clear();
+        me.owes = view
+            .prs
+            .iter()
+            .map(|pr| Owed {
+                pr: pr.key.clone(),
+                areas: vec![],
+                rereview: false,
+            })
+            .collect();
+        let message = person_blocks(&view, &me, BOARD);
+        let blocks = message["blocks"].as_array().unwrap();
+        let visible = blocks
+            .iter()
+            .filter_map(|b| b["text"]["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            title.contains("2/7 layers") && title.contains("#1 · Layer 2: Confirm self-review")
+            visible.contains("stack #6753") && visible.contains("Layer 3"),
+            "{visible}"
         );
-        assert!(!title.contains("#4") && !title.contains('\n'));
-        assert!(blocks[1]["child_blocks"]
-            .to_string()
-            .contains("|platform#4>"));
-        assert!(title.ends_with('…'));
-        let prefix_len = title.split_once(": ").unwrap().0.chars().count() + 2;
-        let exact = "ø".repeat(150 - prefix_len);
-        list.items[3].action = Some(exact.clone());
-        list.items.push(list.items[3].clone());
-        let mut blocks = Vec::new();
-        list.stack_blocks(&mut blocks, &mut 40_000).unwrap();
-        let title = blocks[1]["title"]["text"].as_str().unwrap();
-        assert!(title.ends_with(&exact) && title.contains("2/7 layers"));
-        assert_eq!(
-            blocks[1]["child_blocks"]
+        for n in 1..=3 {
+            assert!(visible.contains(&format!("|platform#{n}>")));
+        }
+        let hidden: Vec<_> = blocks.iter().filter(|b| b["type"] == "container").collect();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0]["title"]["text"], "2 more reviews");
+        for n in 4..=5 {
+            assert!(!visible.contains(&format!("|platform#{n}>")));
+            assert!(hidden[0]["child_blocks"]
                 .to_string()
-                .matches("|platform#4>")
-                .count(),
-            2
-        );
+                .contains(&format!("|platform#{n}>")));
+        }
+        assert!(visible.contains("Waiting on others (0)"));
     }
 
     #[test]
-    fn a_stack_too_large_for_one_control_keeps_the_original_linked_message() {
-        // With these 11 unknown verdicts and three preview references the title prefix
-        // uses the repository name plus 94 characters. Leave seven or twelve for the action.
-        let long_repo = format!("dashpay/{}", "b".repeat(41));
-        let fits = format!("dashpay/{}", "b".repeat(36));
-        for (repo, area_size, fits_control) in [
-            ("dashpay/platform", 1600, false),
-            (&long_repo, 8, false),
-            (&fits, 8, true),
+    fn waiting_on_others_keeps_interleaved_known_waits_before_unknown_stack_layers() {
+        let mut view = fixture_view();
+        let mut me = view.person("dave").unwrap().clone();
+        view.prs = (1..=5)
+            .map(|n| pr_in(&view, n, "review", 100 - n as i64, "ok"))
+            .collect();
+        for (index, position) in [(0, 1), (2, 2), (4, 3)] {
+            view.prs[index].stack = Some(pr_hygiene::stacks::Stack {
+                number: 6753,
+                position,
+                size: 3,
+                closed: 0,
+            });
+        }
+        view.prs[2].since_basis = Some(SinceBasis::Opened);
+        view.prs[3].since_basis = Some(SinceBasis::Opened);
+        view.prs[4].since_basis = Some(SinceBasis::Opened);
+        me.authored = view.prs.iter().map(|p| p.key.clone()).collect();
+        me.owes.clear();
+        let msg = person_blocks(&view, &me, BOARD);
+        let blocks = msg["blocks"].as_array().unwrap();
+        let preview = blocks
+            .iter()
+            .find_map(|b| {
+                b["text"]["text"]
+                    .as_str()
+                    .filter(|s| s.contains("*Waiting on others"))
+            })
+            .unwrap();
+        let links = |text: &str| {
+            text.split("|platform#")
+                .skip(1)
+                .map(|s| s.split_once('>').unwrap().0.parse::<u64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let overflow = blocks.iter().find(|b| b["type"] == "container").unwrap();
+        let hidden = overflow["child_blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"]["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(links(preview), [1, 2, 3]);
+        assert_eq!(links(&hidden), [4, 5]);
+        assert_eq!(links(msg["text"].as_str().unwrap()), [1, 2, 3, 4, 5]);
+        assert_eq!(preview.matches("stack #6753").count(), 2);
+        assert_eq!(hidden.matches("stack #6753").count(), 1);
+    }
+
+    #[test]
+    fn personal_self_review_guidance_fits_without_the_command_or_head_sha() {
+        let mut view = fixture_view();
+        let sha = "8a74b9c47811d1d5c671cfc8511d5e1cfc883478";
+        for (action, after_bots) in [
+            (
+                format!("Author must tick the Self-review box or post /self-reviewed {sha}"),
+                false,
+            ),
+            (format!("Author must post /self-reviewed {sha}"), false),
+            (
+                format!("Author must post /self-reviewed {sha} after bot completion"),
+                true,
+            ),
         ] {
-            let mut view = fixture_view();
-            let mut me = view.people[0].clone();
-            me.authored.clear();
-            me.owes.clear();
-            view.prs.clear();
-            for number in 1..=11 {
-                let mut pr = pr_in(&view, number, "review", number as i64, "ok");
-                pr.repo = repo.into();
-                pr.key = format!("{repo}#{number}");
-                pr.stack = Some(pr_hygiene::stacks::Stack {
-                    number: 6913,
-                    position: number as u32,
-                    size: 11,
-                    closed: 0,
-                });
-                me.owes.push(Owed {
-                    pr: pr.key.clone(),
-                    rereview: false,
-                    areas: vec![pr_hygiene::dashboard::AreaPart {
-                        area: "x".repeat(area_size),
-                        others: vec![],
-                    }],
-                });
-                view.prs.push(pr);
-            }
-            let message = person_blocks(&view, &me, BOARD);
-            if fits_control {
-                assert!(message["blocks"].to_string().contains("stack #6913"));
-                continue;
-            }
-            let plain = build_personal(&view, &me, BOARD, false);
-            let fallback = plain.accessible_text();
-            let blocks = plain.blocks(&fallback);
-            assert!(blocks
-                .iter()
-                .any(|b| b["title"]["text"] == "8 more reviews"));
-            assert_eq!(message, json!({"text": fallback, "blocks": blocks}));
+            view.prs
+                .iter_mut()
+                .find(|p| p.number == 1234)
+                .unwrap()
+                .next_action = Some(action);
+            let msg = person_blocks(&view, view.person("alice").unwrap(), BOARD).to_string();
+            assert!(msg.contains("Tick the Self-review checkbox"), "{msg}");
+            assert_eq!(msg.contains("after the bots finish"), after_bots);
+            assert!(!msg.contains("/self-reviewed") && !msg.contains(&sha[..8]));
         }
     }
 
@@ -1288,7 +1237,6 @@ mod tests {
         let row = |line| Entry {
             pr: &view.prs[0],
             line,
-            action: None,
         };
         let mut digest = PersonalDigest {
             grouped: false,
@@ -1297,12 +1245,12 @@ mod tests {
                 List {
                     heading: "Reviews (10)".into(),
                     items: vec![row("é".repeat(900)); 10],
-                    disclosure: ("review", "reviews"),
+                    kind: PersonalList::Reviews,
                 },
                 List {
                     heading: "Your move (1)".into(),
                     items: vec![row("other PR".into())],
-                    disclosure: ("queued PR", "queued PRs"),
+                    kind: PersonalList::Queued,
                 },
             ],
             foot: "\n3 slots occupied\n<https://example.org|Open your page →>\n".into(),
@@ -1326,6 +1274,55 @@ mod tests {
         assert_eq!(blocks[2]["text"]["text"], "40 more on your dashboard");
         digest.lists[0].items.truncate(3);
         assert!(digest.blocks(&digest.accessible_text()).is_empty());
+    }
+
+    #[test]
+    fn an_oversized_stack_heading_gives_way_to_the_hidden_pr_link() {
+        let mut view = fixture_view();
+        let mut me = view.people[0].clone();
+        me.owes.clear();
+        me.authored.clear();
+        view.prs.clear();
+        for n in 1..=4 {
+            let mut pr = pr_in(&view, n, "review", 10 - n as i64, "ok");
+            pr.stack = Some(pr_hygiene::stacks::Stack {
+                number: 6753,
+                position: n as u32,
+                size: 4,
+                closed: 0,
+            });
+            let mut owed = Owed {
+                pr: pr.key.clone(),
+                areas: vec![],
+                rereview: false,
+            };
+            if n == 4 {
+                owed.areas.push(pr_hygiene::dashboard::AreaPart {
+                    area: "x".repeat(2800),
+                    others: vec![],
+                });
+            }
+            me.owes.push(owed);
+            view.prs.push(pr);
+        }
+        let plain = build_personal(&view, &me, BOARD, false);
+        let size = plain.lists[0].items[3].line.chars().count();
+        me.owes[3].areas[0]
+            .area
+            .push_str(&"x".repeat(SECTION_CHARS - size));
+        let result = person_blocks(&view, &me, BOARD);
+        let overflow = result["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["type"] == "container")
+            .unwrap();
+        assert_eq!(overflow["title"]["text"], "1 more review");
+        let text = overflow["child_blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(text.chars().count(), SECTION_CHARS);
+        assert!(text.contains("|platform#4>"));
     }
 
     #[test]
@@ -1378,7 +1375,7 @@ mod tests {
         repo.stale = true;
         repo.data_as_of = Some(view.generated_at - chrono::TimeDelta::days(1));
         let compact = person(&view, &me, BOARD);
-        let rows = bullets_under(&compact, "*Your PRs awaiting human review (5)*");
+        let rows = bullets_under(&compact, "*Waiting on others (5)*");
         assert_eq!(rows.len(), 3);
         assert!(rows[0].contains("|platform#3>") && rows[0].contains("in review for at least 1d"));
         assert!(rows[0].contains("reviewer-number-3 (+7 more) can approve"));
@@ -1386,7 +1383,13 @@ mod tests {
         assert!(rows[1].contains("|platform#4>") && rows[1].contains("no eligible approver"));
         assert!(rows[2].contains("|platform#5>") && rows[2].contains("reviewer unknown"));
         let payload = person_blocks(&view, &me, BOARD);
-        let children = &payload["blocks"][2]["child_blocks"][0]["text"]["text"];
+        let overflow = payload["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["type"] == "container")
+            .unwrap();
+        let children = &overflow["child_blocks"][0]["text"]["text"];
         let hidden = children.as_str().unwrap();
         assert!(hidden.find("|platform#1>").unwrap() < hidden.find("|platform#2>").unwrap());
         assert_eq!(hidden.matches("wait unknown").count(), 2);
@@ -1416,7 +1419,7 @@ mod tests {
         pushed.verdict.slot_occupied = Some(true);
         let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
         let text = dm(&view);
-        assert!(text.contains("Your PRs awaiting human review (1)"));
+        assert!(text.contains("Waiting on others (1)"));
         assert!(text.contains(&format!(
             "in review by {}",
             pushed.read_at.format("%Y-%m-%d %H:%M UTC")
@@ -1429,7 +1432,7 @@ mod tests {
         pushed.read_at += chrono::TimeDelta::hours(1);
         let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
         let text = dm(&view);
-        assert!(text.contains("Your move on your PRs") && !text.contains("awaiting human review"));
+        assert!(text.contains("Your move") && text.contains("Waiting on others (0)"));
         pushed.verdict.state = "ready-for-human".into();
         pushed.read_at += chrono::TimeDelta::hours(1);
         pushed.stage_seen_at = Some(pushed.read_at);
@@ -1442,7 +1445,7 @@ mod tests {
         assert_eq!(text.matches("|platform#9100>").count(), 1);
         pushed.verdict.state = "ready-to-merge".into();
         let view = overlay(&snapshot, &[pushed.clone()], &[], pushed.read_at);
-        assert!(!dm(&view).contains("awaiting human review"));
+        assert!(dm(&view).contains("Waiting on others (0)"));
     }
 
     #[test]
@@ -1462,13 +1465,13 @@ mod tests {
         }))
         .unwrap();
         let text = person(&view, &me, BOARD);
-        let mine = bullets_under(&text, "*Your move on your PRs (1)*");
+        let mine = bullets_under(&text, "*Your move (1)*");
         assert_eq!(mine.len(), 1, "{text}");
         assert!(
-            mine[0].contains("|platform#3>") && mine[0].ends_with(" · 1d"),
+            mine[0].contains("|platform#3>") && mine[0].contains("\n  1d"),
             "{text}"
         );
-        assert!(!text.contains("Reviews you owe"), "{text}");
+        assert!(text.contains("Reviews you owe (0)"), "{text}");
         view.prs.clear();
         let text = person(&view, &me, BOARD);
         assert!(text.contains("\nNothing waits on you today.\n"), "{text}");

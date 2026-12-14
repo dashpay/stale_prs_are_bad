@@ -40,23 +40,23 @@ assert solo["channel"] == "USOLO"
 solo_overflow, = [b for b in solo["blocks"] if b["type"] == "container"]
 assert solo_overflow["title"]["text"] == "8 more reviews"
 assert newcomer['channel'] == 'UNEWCOMER'
-assert 'Your PRs awaiting human review (1)' in newcomer['text']
+assert 'Waiting on others (1)' in newcomer['text']
 assert '|platform#9100>' in newcomer['text'] and 'QuantumExplorer can approve' in newcomer['text']
 assert not newcomer.get('blocks')
 assert team['channel'] == 'CTEAM' and 'blocks' not in team
 assert dm['channel'] == 'UALICE'
 assert short['channel'] == 'USHORT' and 'blocks' not in short
-assert len(busy['text']) <= 3900 and 'Your move on your PRs' in busy['text']
+assert len(busy['text']) <= 3900 and 'Your move' in busy['text']
 assert '|Open your page →>' in busy['text']
 assert any(len(b.get('child_blocks', [])) > 1 for b in busy['blocks'])
 assert all(len(post.get("blocks", [])) <= 50 for post in posts)
 blocks = dm['blocks']
-stack, overflow = [b for b in blocks if b['type'] == 'container']
-title = stack['title']['text']
-assert all(token in title for token in ('stack #6913', '7/7', '#11', '#9', 'objection')), title
-assert '#10' not in title
-assert overflow['title']['text'] == '3 more reviews'
-assert all(b['width'] == 'standard' and b['is_collapsible'] and b['default_collapsed'] for b in (stack, overflow))
+overflow, = [b for b in blocks if b['type'] == 'container']
+assert overflow['title']['text'] == '8 more reviews'
+assert overflow['width'] == 'standard' and overflow['is_collapsible'] and overflow['default_collapsed']
+preview = blocks[1]['text']['text']
+assert all(token in preview for token in ('Reviews you owe (11)', 'stack #6913', '7 layers', 'Layer 7', 'Layer 6', 'objection'))
+assert 'Waiting on others (0)' in dm['text']
 
 
 def visible_rows(expanded):
@@ -70,14 +70,14 @@ def visible_rows(expanded):
     return [int(n) for b in sections for n in re.findall(r'\|platform#(\d+)>', b['text']['text'])]
 
 
-assert visible_rows(False) == [10, 1234]
-assert visible_rows(True) == [11, 9, 8, 7, 6, 5, 4, 10, 3, 2, 1, 1234]
+assert visible_rows(False) == [11, 9, 10, 1234]
+assert visible_rows(True) == [11, 9, 10, 8, 7, 6, 5, 4, 3, 2, 1, 1234]
 assert dm['text'].count('stack #6913') == 1
-assert '7 of 7 layers shown' in dm['text']
+assert '7 layers' in dm['text']
 assert 'Layer 7' in dm['text'] and 'stack #6913' not in short['text']
 assert '|Open your page →>' in blocks[-1]['text']['text']
 
 assert all(b["type"] == "section" for b in overflow["child_blocks"])
 hidden = "\n".join(b["text"]["text"] for b in overflow["child_blocks"])
-assert hidden.count("stack #8000") == 1 and "2 of 4 layers shown" in hidden
-assert "stack #6913" not in hidden
+assert hidden.count("stack #8000") == 1 and "4 layers" in hidden
+assert hidden.count("stack #6913") == 1 and "Layer 5" in hidden
