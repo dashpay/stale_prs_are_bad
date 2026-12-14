@@ -254,8 +254,13 @@ fn build_personal<'a>(
             if let Some(next) = &pr.next_action {
                 let action = if next
                     .starts_with("Author must tick the Self-review box or post /self-reviewed ")
+                    || next.starts_with("Author must post /self-reviewed ")
                 {
-                    "Tick the Self-review checkbox on GitHub"
+                    if next.ends_with(" after bot completion") {
+                        "Tick the Self-review checkbox on GitHub after the bots finish"
+                    } else {
+                        "Tick the Self-review checkbox on GitHub"
+                    }
                 } else {
                     next
                 };
@@ -1096,16 +1101,20 @@ mod tests {
     fn personal_self_review_guidance_fits_without_the_command_or_head_sha() {
         let mut view = fixture_view();
         let sha = "8a74b9c47811d1d5c671cfc8511d5e1cfc883478";
-        view.prs
-            .iter_mut()
-            .find(|p| p.number == 1234)
-            .unwrap()
-            .next_action = Some(format!(
-            "Author must tick the Self-review box or post /self-reviewed {sha}"
-        ));
-        let msg = person_blocks(&view, view.person("alice").unwrap(), BOARD).to_string();
-        assert!(msg.contains("Tick the Self-review checkbox"), "{msg}");
-        assert!(!msg.contains("/self-reviewed") && !msg.contains(&sha[..8]));
+        for action in [
+            format!("Author must tick the Self-review box or post /self-reviewed {sha}"),
+            format!("Author must post /self-reviewed {sha}"),
+            format!("Author must post /self-reviewed {sha} after bot completion"),
+        ] {
+            view.prs
+                .iter_mut()
+                .find(|p| p.number == 1234)
+                .unwrap()
+                .next_action = Some(action);
+            let msg = person_blocks(&view, view.person("alice").unwrap(), BOARD).to_string();
+            assert!(msg.contains("Tick the Self-review checkbox"), "{msg}");
+            assert!(!msg.contains("/self-reviewed") && !msg.contains(&sha[..8]));
+        }
     }
 
     #[test]
