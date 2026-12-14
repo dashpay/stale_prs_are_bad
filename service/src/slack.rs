@@ -1148,22 +1148,41 @@ mod tests {
                     .filter(|s| s.contains("*Waiting on others"))
             })
             .unwrap();
-        for text in [preview, msg["text"].as_str().unwrap()] {
-            let ranks: Vec<_> = (1..=3)
-                .map(|n| text.find(&format!("|platform#{n}>")).unwrap())
-                .collect();
-            assert!(ranks.is_sorted(), "{text}");
-        }
+        let links = |text: &str| {
+            text.split("|platform#")
+                .skip(1)
+                .map(|s| s.split_once('>').unwrap().0.parse::<u64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let overflow = blocks.iter().find(|b| b["type"] == "container").unwrap();
+        let hidden = overflow["child_blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"]["text"].as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(links(preview), [1, 2, 3]);
+        assert_eq!(links(&hidden), [4, 5]);
+        assert_eq!(links(msg["text"].as_str().unwrap()), [1, 2, 3, 4, 5]);
+        assert_eq!(preview.matches("stack #6753").count(), 2);
+        assert_eq!(hidden.matches("stack #6753").count(), 1);
     }
 
     #[test]
     fn personal_self_review_guidance_fits_without_the_command_or_head_sha() {
         let mut view = fixture_view();
         let sha = "8a74b9c47811d1d5c671cfc8511d5e1cfc883478";
-        for action in [
-            format!("Author must tick the Self-review box or post /self-reviewed {sha}"),
-            format!("Author must post /self-reviewed {sha}"),
-            format!("Author must post /self-reviewed {sha} after bot completion"),
+        for (action, after_bots) in [
+            (
+                format!("Author must tick the Self-review box or post /self-reviewed {sha}"),
+                false,
+            ),
+            (format!("Author must post /self-reviewed {sha}"), false),
+            (
+                format!("Author must post /self-reviewed {sha} after bot completion"),
+                true,
+            ),
         ] {
             view.prs
                 .iter_mut()
@@ -1172,6 +1191,7 @@ mod tests {
                 .next_action = Some(action);
             let msg = person_blocks(&view, view.person("alice").unwrap(), BOARD).to_string();
             assert!(msg.contains("Tick the Self-review checkbox"), "{msg}");
+            assert_eq!(msg.contains("after the bots finish"), after_bots);
             assert!(!msg.contains("/self-reviewed") && !msg.contains(&sha[..8]));
         }
     }
