@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::dashboard::{ClosedPr, ClosedRead, DecisiveReview, PrFacts, Verdict};
+use crate::dashboard::{ClosedPr, ClosedRead, DecisiveReview, PrFacts, Priority, Verdict};
 use crate::model::{
     LastCommit, Mergeable, RawComment, RawPr, RawThread, Review, ReviewState, StatusState,
 };
@@ -44,7 +44,7 @@ query PrHygieneList($owner: String!, $name: String!, $cursor: String, $prs: Int!
         milestone { title }
         files(first: 50) { totalCount pageInfo { endCursor hasNextPage } nodes { path } }
         author { login __typename ... on User { databaseId } ... on Bot { databaseId } }
-        labels(first: 20) { nodes { name } }
+        labels(first: 20) { pageInfo { hasNextPage } nodes { name } }
         commits(last: 1) {
           nodes { commit {
             committedDate
@@ -1105,6 +1105,7 @@ pub fn parse_pr_node(node: &Value, repo: &str) -> Result<ParsedPr> {
                 .map(|title| Some(title.to_owned())),
             None => None,
         },
+        priority: label_priority(node),
     };
 
     Ok(ParsedPr {
@@ -1133,6 +1134,33 @@ pub fn parse_pr_node(node: &Value, repo: &str) -> Result<ParsedPr> {
         files_cursor,
         facts,
     })
+}
+
+/// The priority a PR's labels give. A visible `priority: critical` settles
+/// it, since nothing outranks it, whatever else the list holds. Otherwise
+/// only a complete read of readable names can say: when GitHub holds more
+/// labels than were read, or a label's name cannot be read, that label
+/// could be a more urgent one. A node without a label list says nothing.
+fn label_priority(node: &Value) -> Option<Option<Priority>> {
+    let labels = node.get("labels")?;
+    let names: Vec<Option<&str>> = labels
+        .get("nodes")?
+        .as_array()?
+        .iter()
+        .map(|n| n.get("name").and_then(Value::as_str))
+        .collect();
+    if names
+        .iter()
+        .flatten()
+        .any(|&name| name == Priority::Critical.label())
+    {
+        return Some(Some(Priority::Critical));
+    }
+    let names = names.into_iter().collect::<Option<Vec<_>>>()?;
+    match labels.pointer("/pageInfo/hasNextPage")?.as_bool()? {
+        false => Some(Priority::from_labels(names)),
+        true => None,
+    }
 }
 
 /// The PRs on one page of the closed list that were closed since `since`,
@@ -2434,6 +2462,93 @@ pub(crate) mod tests {
         node["milestone"] = json!({ "title": "v5.0.0" });
         assert_eq!(milestone(&node), Some(Some("v5.0.0".to_string())));
         assert!(asks(PR_LIST_QUERY, "milestone { title }"));
+    }
+
+    /// Only an exact `priority: <level>` label counts, and the most urgent
+    /// one wins. A complete label list without one says "none"; a list
+    /// GitHub cut short says nothing, unless it already shows the most
+    /// urgent priority there is.
+    #[test]
+    fn a_priority_is_read_from_exact_labels_and_unknown_when_labels_are_cut_short() {
+        use crate::dashboard::Priority::*;
+        let priority = |labels: &[&str], more: bool| {
+            let mut node = open_node(user("alice", 1001), vec![]);
+            let nodes: Vec<Value> = labels.iter().map(|n| json!({ "name": n })).collect();
+            node["labels"] = json!({ "pageInfo": { "hasNextPage": more }, "nodes": nodes });
+            parse_pr_node(&node, "dashpay/platform")
+                .unwrap()
+                .facts
+                .priority
+        };
+        assert_eq!(priority(&[], false), Some(None));
+        assert_eq!(priority(&["bug", "postponed"], false), Some(None));
+        assert_eq!(priority(&["priority: low"], false), Some(Some(Low)));
+        assert_eq!(priority(&["priority: medium"], false), Some(Some(Medium)));
+        assert_eq!(
+            priority(&["priority: low", "priority: high", "bug"], false),
+            Some(Some(High))
+        );
+        assert_eq!(
+            priority(&["priority: medium", "priority: critical"], false),
+            Some(Some(Critical))
+        );
+        for near_miss in [
+            "Priority: High",
+            "priority:high",
+            "priority: high ",
+            "priority: urgent",
+            "high",
+        ] {
+            assert_eq!(priority(&[near_miss], false), Some(None), "{near_miss}");
+        }
+        // Cut short: the unread labels could outrank what was read.
+        assert_eq!(priority(&[], true), None);
+        assert_eq!(priority(&["priority: high"], true), None);
+        assert_eq!(
+            priority(&["priority: low", "priority: critical"], true),
+            Some(Some(Critical))
+        );
+
+        let mut node = open_node(user("alice", 1001), vec![]);
+        let read = |node: &Value| {
+            parse_pr_node(node, "dashpay/platform")
+                .unwrap()
+                .facts
+                .priority
+        };
+        assert_eq!(read(&node), None, "no labels field");
+        node["labels"] = Value::Null;
+        assert_eq!(read(&node), None, "labels null");
+        node["labels"] = json!({ "nodes": [{ "name": "priority: high" }] });
+        assert_eq!(read(&node), None, "no pageInfo");
+        node["labels"] = json!({ "pageInfo": { "hasNextPage": false }, "nodes": null });
+        assert_eq!(read(&node), None, "nodes null");
+        node["labels"] = json!({ "pageInfo": { "hasNextPage": false }, "nodes": [{}] });
+        assert_eq!(read(&node), None, "a label without a name");
+        // An unreadable sibling cannot hide a visible `priority: critical`,
+        // which nothing outranks; it still leaves any lesser level unknown.
+        for more in [true, false] {
+            node["labels"] = json!({ "pageInfo": { "hasNextPage": more },
+                "nodes": [null, { "name": 7 }, { "name": "priority: critical" }] });
+            assert_eq!(
+                read(&node),
+                Some(Some(Critical)),
+                "critical beside null, more={more}"
+            );
+            node["labels"] = json!({ "pageInfo": { "hasNextPage": more },
+                "nodes": [null, { "name": "priority: high" }] });
+            assert_eq!(read(&node), None, "high beside null, more={more}");
+        }
+        node["labels"] = json!({ "nodes": [{ "name": "priority: critical" }] });
+        assert_eq!(
+            read(&node),
+            Some(Some(Critical)),
+            "critical without pageInfo"
+        );
+        assert!(asks(
+            PR_LIST_QUERY,
+            "labels(first: 20) { pageInfo { hasNextPage } nodes { name } }"
+        ));
     }
 
     /// Whether a query holds `selection`, however either is laid out.

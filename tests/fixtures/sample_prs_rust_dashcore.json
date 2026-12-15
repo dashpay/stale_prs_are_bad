@@ -17,7 +17,7 @@
             "baseRefName": "dev",
             "milestone": null,
             "author": { "login": "bob" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "files": {
               "totalCount": 2,
               "nodes": [
@@ -54,7 +54,7 @@
             "baseRefName": "dev",
             "milestone": null,
             "author": { "login": "alice" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "files": {
               "totalCount": 1,
               "nodes": [

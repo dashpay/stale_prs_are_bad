@@ -1257,6 +1257,7 @@ mod tests {
             author_id: Some(ALICE),
             reviews: vec![],
             milestone: None,
+            priority: None,
         }
     }
 

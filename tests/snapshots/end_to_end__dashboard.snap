@@ -185,7 +185,8 @@ expression: board
       "merge_conflict": true,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": null
     },
     {
       "key": "dashpay/platform#2001",
@@ -214,7 +215,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": null
     },
     {
       "key": "dashpay/platform#2988",
@@ -245,7 +247,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": "v3.0.0"
+      "milestone": "v3.0.0",
+      "priority": null
     },
     {
       "key": "dashpay/platform#3000",
@@ -292,7 +295,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": "critical"
     },
     {
       "key": "dashpay/platform#3001",
@@ -323,7 +327,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": null
     },
     {
       "key": "dashpay/platform#5000",
@@ -352,7 +357,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": null
     },
     {
       "key": "dashpay/platform#6000",
@@ -381,7 +387,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": null
     },
     {
       "key": "dashpay/platform#7000",
@@ -412,7 +419,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": "high"
     },
     {
       "key": "dashpay/platform#8000",
@@ -450,7 +458,8 @@ expression: board
           "at": "2026-05-05T00:00:00Z"
         }
       ],
-      "milestone": null
+      "milestone": null,
+      "priority": null
     },
     {
       "key": "dashpay/platform#9100",
@@ -520,7 +529,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": null
     },
     {
       "key": "dashpay/rust-dashcore#102",
@@ -551,7 +561,8 @@ expression: board
       "merge_conflict": false,
       "changes_requested": false,
       "tracked": true,
-      "milestone": null
+      "milestone": null,
+      "priority": null
     }
   ],
   "people": [

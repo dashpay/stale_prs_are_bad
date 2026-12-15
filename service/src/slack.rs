@@ -13,8 +13,9 @@ use crate::digest::{
 };
 use crate::view::View;
 use chrono::{DateTime, Utc};
-use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, SinceBasis, Stage};
+use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, Priority, SinceBasis, Stage};
 use serde_json::{json, Value};
+use std::ops::Range;
 
 /// The number of PRs initially visible in a personal digest section.
 const SECTION_ITEMS: usize = 3;
@@ -59,11 +60,60 @@ fn shorten(text: &str, max: usize) -> String {
 /// A PR's title for a list: without its commit type, about seventy
 /// characters at most.
 fn short_title(title: &str) -> String {
+    title_within(title, TITLE_CHARS)
+}
+
+fn title_within(title: &str, max: usize) -> String {
     let title = match title.split_once(": ") {
         Some((prefix, rest)) if is_commit_type(prefix) && !rest.trim().is_empty() => rest,
         _ => title,
     };
-    shorten(title.trim(), TITLE_CHARS)
+    shorten(title.trim(), max)
+}
+
+/// Marks a critical PR's title in every Slack list.
+const CRITICAL_MARKER: &str = "[critical] ";
+
+/// A PR's listed title, marked when its priority is critical. The marker
+/// takes its room from the title's own length limit, so a marked title is
+/// never longer than the longest unmarked one. In a disclosure, where rows
+/// are packed into sections, `marked_titles` gives the shorter forms that
+/// keep the packing the unmarked rows would have.
+fn listed_title(pr: &PrOut) -> String {
+    if is_critical(pr) {
+        let room = TITLE_CHARS - CRITICAL_MARKER.chars().count();
+        format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room))
+    } else {
+        short_title(&pr.title)
+    }
+}
+
+fn is_critical(pr: &PrOut) -> bool {
+    pr.priority == Some(Some(Priority::Critical))
+}
+
+/// The forms a listed title can take, each shorter than the one before:
+/// the listed title, then for a critical PR its marked title cut ever
+/// shorter, the bare marker, and last the unmarked title when that is
+/// shorter still.
+fn marked_titles(pr: &PrOut) -> Vec<String> {
+    let mut titles = vec![listed_title(pr)];
+    if !is_critical(pr) {
+        return titles;
+    }
+    let shorter = (0..TITLE_CHARS - CRITICAL_MARKER.chars().count())
+        .rev()
+        .map(|room| format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room)))
+        .chain([
+            CRITICAL_MARKER.trim_end().to_string(),
+            short_title(&pr.title),
+        ]);
+    for title in shorter {
+        if title.chars().count() < titles[titles.len() - 1].chars().count() {
+            titles.push(title);
+        }
+    }
+    titles
 }
 
 /// Whole hours under a day, whole days from a day on.
@@ -102,7 +152,7 @@ fn review_names(names: &[String], separator: &str) -> String {
 }
 
 fn personal_row(pr: &PrOut, details: &[String]) -> String {
-    let mut row = format!("• {} {}", pr_link(pr), short_title(&pr.title));
+    let mut row = format!("• {} {}", pr_link(pr), listed_title(pr));
     if !details.is_empty() {
         row.push_str("\n  ");
         row.push_str(&details.join(" · "));
@@ -182,6 +232,7 @@ struct Entry<'a> {
     line: String,
 }
 
+#[derive(Clone, Copy)]
 enum PersonalList {
     Reviews,
     Actions,
@@ -378,7 +429,7 @@ fn build_personal<'a>(
     }
 }
 
-impl PersonalDigest<'_> {
+impl<'a> PersonalDigest<'a> {
     fn text(&self, limit: usize) -> String {
         let mut out = self.head.clone();
         for list in &self.lists {
@@ -416,28 +467,66 @@ impl PersonalDigest<'_> {
         None
     }
 
+    #[cfg(test)]
     fn accessible_text(&self) -> String {
         self.full_text().unwrap_or_else(|| self.compact_text())
     }
 
+    #[cfg(test)]
     fn compact_text(&self) -> String {
-        for n in (1..=SECTION_ITEMS).rev() {
-            let compact = self.text(n);
-            if compact.chars().count() <= FALLBACK_CHARS {
-                return compact;
-            }
-        }
-        self.text(0)
+        self.text(self.compact_limit())
     }
 
+    /// The most rows per list, three at most, that keep the text within the
+    /// sender's limit.
+    fn compact_limit(&self) -> usize {
+        (1..=SECTION_ITEMS)
+            .rev()
+            .find(|&n| self.text(n).chars().count() <= FALLBACK_CHARS)
+            .unwrap_or(0)
+    }
+
+    /// This digest with every critical title unmarked.
+    fn unmarked(&self) -> PersonalDigest<'a> {
+        PersonalDigest {
+            grouped: self.grouped,
+            head: self.head.clone(),
+            foot: self.foot.clone(),
+            lists: self
+                .lists
+                .iter()
+                .map(|l| List {
+                    heading: l.heading.clone(),
+                    kind: l.kind,
+                    items: l
+                        .items
+                        .iter()
+                        .map(|e| Entry {
+                            pr: e.pr,
+                            line: unmarked_line(e.pr, &e.line),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    #[cfg(test)]
     fn blocks(&self, fallback: &str) -> Vec<Value> {
+        self.message(fallback, fallback).0
+    }
+
+    /// The blocks and the fallback text to send with them: `fallback`, or
+    /// `plain_fallback`, the same layout unmarked, when its markers would
+    /// cost a disclosure room.
+    fn message(&self, fallback: &str, plain_fallback: &str) -> (Vec<Value>, String) {
         let head = self.head.trim_end();
         let foot = self.foot.trim();
         if [head, foot]
             .iter()
             .any(|s| s.chars().count() > SECTION_CHARS)
         {
-            return vec![];
+            return (vec![], fallback.to_string());
         }
         let (notes, link) = foot.rsplit_once('\n').unwrap_or(("", foot));
         let mut footer = vec![json!({"type": "divider"})];
@@ -446,13 +535,26 @@ impl PersonalDigest<'_> {
         }
         footer.push(text_block(link));
 
-        // Reserve the visible parts of every list before distributing room to overflow.
+        // Reserve the visible parts of every list before distributing room to
+        // overflow: as shown, and as they would be shown unmarked.
         let mut previews = Vec::new();
+        let mut plain_previews = Vec::new();
         for list in &self.lists {
-            let visible = list.items.len().min(SECTION_ITEMS);
-            let Some(preview) = list.preview(&list.items[..visible], self.grouped) else {
-                return vec![];
+            let visible = &list.items[..list.items.len().min(SECTION_ITEMS)];
+            let Some(preview) = list.preview(visible, self.grouped) else {
+                return (vec![], fallback.to_string());
             };
+            let plain: Vec<_> = visible
+                .iter()
+                .map(|e| Entry {
+                    pr: e.pr,
+                    line: unmarked_line(e.pr, &e.line),
+                })
+                .collect();
+            plain_previews.push(
+                list.preview(&plain, self.grouped)
+                    .unwrap_or(preview.clone()),
+            );
             previews.push(preview);
         }
         let mut blocks = vec![text_block(head)];
@@ -466,66 +568,74 @@ impl PersonalDigest<'_> {
             .iter()
             .filter(|l| l.items.len() > SECTION_ITEMS)
             .count();
-        let visible = blocks
+        let shown = |previews: &[Vec<Value>]| {
+            blocks
+                .iter()
+                .chain(&footer)
+                .chain(previews.iter().flatten())
+                .map(block_chars)
+                .sum::<usize>()
+                + 150 * overflowing // disclosure title and remaining dashboard count
+        };
+        let (marked_shown, plain_shown) = (shown(&previews), shown(&plain_previews));
+        let fixed_blocks = blocks
             .iter()
             .chain(&footer)
-            .chain(previews.iter().flatten());
-        let fixed_chars = fallback.chars().count()
-            + visible.clone().map(block_chars).sum::<usize>()
-            + 150 * overflowing; // disclosure title and remaining dashboard count
-        let fixed_blocks = visible.map(block_count).sum::<usize>()
+            .chain(previews.iter().flatten())
+            .map(block_count)
+            .sum::<usize>()
             + self.lists.len().saturating_sub(1)
             + overflowing; // reserve one dashboard count or disclosure for each overflowing list
+
+        // Disclosures are laid out in the room the message would leave
+        // unmarked; markers anywhere only spend what that leaves spare.
         let (Some(chars), Some(slots)) = (
-            40_000usize.checked_sub(fixed_chars),
+            40_000usize.checked_sub(plain_fallback.chars().count() + plain_shown),
             50usize.checked_sub(fixed_blocks),
         ) else {
-            return vec![];
+            return (vec![], fallback.to_string());
         };
-        let mut best = Vec::new();
+        let mut best = None;
         let mut best_count = 0;
         // Try the full layout first. When space is tight, compare packed layouts
         // across all queues so earlier decoration does not crowd out later links.
         for (native, grouped) in [(true, self.grouped), (false, self.grouped), (false, false)] {
-            let (mut room, mut extra) = (chars, slots);
-            let mut overflow = Vec::new();
-            let mut count = 0;
-            for list in &self.lists {
-                let hidden = list.items.get(SECTION_ITEMS..).unwrap_or_default();
-                let mut tail = Vec::new();
-                if !hidden.is_empty() {
-                    let (mut children, mut included) =
-                        list.overflow(hidden, grouped, native, room, extra.min(10));
-                    if included < hidden.len() && !children.is_empty() && children.len() == extra {
-                        // A partial disclosure also needs a separate dashboard count.
-                        (children, included) =
-                            list.overflow(hidden, grouped, native, room, extra - 1);
-                    }
-                    room -= children.iter().map(block_chars).sum::<usize>();
-                    if included > 0 {
-                        extra -= children.len();
-                        tail.push(container(list.more(included), children));
-                    }
-                    if included < hidden.len() {
-                        extra -= usize::from(included > 0);
-                        tail.push(context_block(&format!(
-                            "{} more on your dashboard",
-                            hidden.len() - included
-                        )));
-                    }
-                    count += included;
-                }
-                overflow.push(tail);
-            }
-            if best.is_empty() || count > best_count {
-                best = overflow;
+            // Lay every disclosure out as its unmarked rows would be laid
+            // out, then let critical markers spend only the room all of
+            // them, unmarked, leave spare: an earlier disclosure's markers
+            // never cost a later one a link.
+            let (_, _, unmarked) = self.overflows(chars, slots, grouped, native, 0);
+            let left = 40_000 - unmarked;
+            // Visible rows and the fallback text keep their markers first,
+            // then the visible rows alone, while that leaves the disclosures
+            // their unmarked room.
+            let (shown, text) = [
+                (marked_shown, fallback),
+                (marked_shown, plain_fallback),
+                (plain_shown, plain_fallback),
+            ]
+            .into_iter()
+            .find(|(shown, text)| shown + text.chars().count() <= left)
+            .unwrap_or((plain_shown, plain_fallback));
+            let spare = left - shown - text.chars().count();
+            let (overflow, count, _) = self.overflows(chars, slots, grouped, native, spare);
+            if best.is_none() || count > best_count {
+                let previews = if shown == marked_shown {
+                    &previews
+                } else {
+                    &plain_previews
+                };
+                best = Some((overflow, previews.clone(), text.to_string()));
                 best_count = count;
             }
             if count == hidden_count {
                 break;
             }
         }
-        for (idx, (preview, overflow)) in previews.into_iter().zip(best).enumerate() {
+        let Some((overflow, previews, text)) = best else {
+            return (vec![], fallback.to_string());
+        };
+        for (idx, (preview, overflow)) in previews.into_iter().zip(overflow).enumerate() {
             if idx > 0 {
                 blocks.push(json!({"type": "divider"}));
             }
@@ -533,7 +643,53 @@ impl PersonalDigest<'_> {
             blocks.extend(overflow);
         }
         blocks.extend(footer);
-        blocks
+        (blocks, text)
+    }
+
+    /// Every list's disclosure and dashboard count within `chars` and
+    /// `slots`, laid out by unmarked row sizes, with `spare` characters for
+    /// critical markers beyond that. Returns the blocks per list, the links
+    /// they hold, and the characters the unmarked layout takes.
+    fn overflows(
+        &self,
+        chars: usize,
+        slots: usize,
+        grouped: bool,
+        native: bool,
+        mut spare: usize,
+    ) -> (Vec<Vec<Value>>, usize, usize) {
+        let (mut room, mut extra) = (chars, slots);
+        let mut overflow = Vec::new();
+        let mut count = 0;
+        for list in &self.lists {
+            let hidden = list.items.get(SECTION_ITEMS..).unwrap_or_default();
+            let mut tail = Vec::new();
+            if !hidden.is_empty() {
+                let (mut children, mut included, mut cost) =
+                    list.overflow(hidden, grouped, native, room, extra.min(10), spare);
+                if included < hidden.len() && !children.is_empty() && children.len() == extra {
+                    // A partial disclosure also needs a separate dashboard count.
+                    (children, included, cost) =
+                        list.overflow(hidden, grouped, native, room, extra - 1, spare);
+                }
+                room -= cost;
+                spare = spare + cost - children.iter().map(block_chars).sum::<usize>();
+                if included > 0 {
+                    extra -= children.len();
+                    tail.push(container(list.more(included), children));
+                }
+                if included < hidden.len() {
+                    extra -= usize::from(included > 0);
+                    tail.push(context_block(&format!(
+                        "{} more on your dashboard",
+                        hidden.len() - included
+                    )));
+                }
+                count += included;
+            }
+            overflow.push(tail);
+        }
+        (overflow, count, chars - room)
     }
 }
 
@@ -602,9 +758,10 @@ impl List<'_> {
         native: bool,
         room: usize,
         children_limit: usize,
-    ) -> (Vec<Value>, usize) {
+        spare: usize,
+    ) -> (Vec<Value>, usize, usize) {
         if children_limit == 0 {
-            return (vec![], 0);
+            return (vec![], 0, 0);
         }
         let ordered = self.ordered(entries, grouped);
         // A disclosure cannot contain another container. Give each hidden layer
@@ -624,13 +781,35 @@ impl List<'_> {
                 .unwrap_or_default()
         };
         if native && entries.len() <= children_limit {
-            let children: Option<Vec<_>> = ordered.iter().map(|e| e.blocks(&prefix(e))).collect();
-            if let Some(children) = children {
-                let children: Vec<_> = children.into_iter().flatten().collect();
-                if children.len() <= children_limit
-                    && children.iter().map(block_chars).sum::<usize>() <= room
-                {
-                    return (children, entries.len());
+            let rows: Option<Vec<_>> = ordered
+                .iter()
+                .map(|e| {
+                    let plain = Entry {
+                        pr: e.pr,
+                        line: unmarked_line(e.pr, &e.line),
+                    };
+                    Some((e.blocks(&prefix(e))?, plain.blocks(&prefix(e))?))
+                })
+                .collect();
+            if let Some(rows) = rows {
+                let size = |b: &[Value]| b.iter().map(block_chars).sum::<usize>();
+                let cost: usize = rows.iter().map(|(_, plain)| size(plain)).sum();
+                let count: usize = rows.iter().map(|(_, plain)| plain.len()).sum();
+                if count <= children_limit && cost <= room {
+                    // Each row is laid out unmarked; its marker stays while
+                    // the spare room holds it.
+                    let mut spare = spare;
+                    let mut children = Vec::new();
+                    for (marked, plain) in rows {
+                        let (m, p) = (size(&marked), size(&plain));
+                        if m <= p + spare {
+                            spare = spare + p - m;
+                            children.extend(marked);
+                        } else {
+                            children.extend(plain);
+                        }
+                    }
+                    return (children, entries.len(), cost);
                 }
             }
         }
@@ -642,17 +821,13 @@ impl List<'_> {
                 format!("{label}{}", e.line.strip_prefix("• ").unwrap_or(&e.line))
             }
         };
-        let decorated: Vec<_> = ordered.into_iter().map(decorate).collect();
-        let packed = overflow_blocks(decorated.iter().map(String::as_str), room, children_limit);
+        let decorated: Vec<_> = ordered.into_iter().map(|e| (e.pr, decorate(e))).collect();
+        let packed = pack_marked(&decorated, room, children_limit, spare);
         if grouped && packed.1 < entries.len() {
             // Repack in the original order so a younger layer cannot displace
             // an older PR. The digest-wide compact pass compares link counts.
-            let chronological: Vec<_> = entries.iter().map(decorate).collect();
-            return overflow_blocks(
-                chronological.iter().map(String::as_str),
-                room,
-                children_limit,
-            );
+            let chronological: Vec<_> = entries.iter().map(|e| (e.pr, decorate(e))).collect();
+            return pack_marked(&chronological, room, children_limit, spare);
         }
         packed
     }
@@ -771,54 +946,140 @@ fn text_block(text: &str) -> Value {
     json!({"type": "section", "expand": true, "text": {"type": "mrkdwn", "text": text, "verbatim": true}})
 }
 
-/// Pack whole rows so a truncation cannot split a PR link or an escape.
-fn overflow_blocks<'a>(
-    rows: impl IntoIterator<Item = &'a str>,
-    mut room: usize,
+/// Pack disclosure rows into the sections their unmarked forms fill, so a
+/// critical marker never moves a row into another section or out of the
+/// disclosure. Markers stay whole while they fit; a section they push past
+/// Slack's limit, or sections more than `spare` past their unmarked size,
+/// give back characters from their longest marked titles first, down to
+/// the unmarked title if need be. Returns the sections, the rows they hold
+/// and their unmarked size.
+fn pack_marked(
+    rows: &[(&PrOut, String)],
+    room: usize,
     children_limit: usize,
-) -> (Vec<Value>, usize) {
-    let mut children = Vec::new();
-    let mut chunk = String::new();
-    let mut length = 0;
-    let mut included = 0;
-    for row in rows {
-        let size = row.chars().count();
+    spare: usize,
+) -> (Vec<Value>, usize, usize) {
+    // Per row: its forms, longest first, as (line, size, title size); and
+    // the size of its unmarked form, which the last form never exceeds.
+    let mut forms: Vec<Vec<(String, usize, usize)>> = Vec::new();
+    let mut unmarked = Vec::new();
+    for (pr, line) in rows {
+        let link = pr_link(pr);
+        let titles = marked_titles(pr);
+        let anchor = format!("{link} {}", titles[0]);
+        let with = |title: &str| line.replacen(&anchor, &format!("{link} {title}"), 1);
+        debug_assert_eq!(with(&short_title(&pr.title)), unmarked_line(pr, line));
+        unmarked.push(with(&short_title(&pr.title)).chars().count());
+        forms.push(
+            titles
+                .iter()
+                .map(|t| {
+                    let line = with(t);
+                    let size = line.chars().count();
+                    (line, size, t.chars().count())
+                })
+                .collect(),
+        );
+    }
+    let chunks = pack(&unmarked, room, children_limit);
+    let included = chunks.last().map_or(0, |c| c.end);
+    let cost = chunks
+        .iter()
+        .map(|c| c.clone().map(|i| unmarked[i]).sum::<usize>() + 2 * (c.len() - 1))
+        .sum::<usize>();
+    let mut level = vec![0; included];
+    loop {
+        let lens: Vec<usize> = chunks
+            .iter()
+            .map(|c| c.clone().map(|i| forms[i][level[i]].1).sum::<usize>() + 2 * (c.len() - 1))
+            .collect();
+        let scope = match chunks.iter().zip(&lens).find(|(_, &l)| l > SECTION_CHARS) {
+            Some((c, _)) => c.clone(),
+            None if lens.iter().sum::<usize>() > cost + spare => 0..included,
+            None => break,
+        };
+        let Some(i) = scope
+            .filter(|&i| level[i] + 1 < forms[i].len())
+            .max_by_key(|&i| forms[i][level[i]].2)
+        else {
+            break;
+        };
+        level[i] += 1;
+    }
+    let children = chunks
+        .into_iter()
+        .map(|c| {
+            let rows: Vec<&str> = c.map(|i| forms[i][level[i]].0.as_str()).collect();
+            text_block(&rows.join("\n\n"))
+        })
+        .collect();
+    (children, included, cost)
+}
+
+/// A listed row with its title unmarked: what it takes without `[critical]`.
+fn unmarked_line(pr: &PrOut, line: &str) -> String {
+    let link = pr_link(pr);
+    line.replacen(
+        &format!("{link} {}", listed_title(pr)),
+        &format!("{link} {}", short_title(&pr.title)),
+        1,
+    )
+}
+
+/// Which rows, by size, go into each section: whole rows, so a cut can
+/// never split a PR link or an escape, in order, each section within
+/// Slack's limit and all of them within `room`, sections joined by a blank
+/// line.
+fn pack(sizes: &[usize], mut room: usize, children_limit: usize) -> Vec<Range<usize>> {
+    let mut chunks = Vec::new();
+    let (mut start, mut end, mut length) = (0, 0, 0);
+    for &size in sizes {
         if size > SECTION_CHARS || size > room {
             break;
         }
         if length > 0 && (length + 2 + size > SECTION_CHARS || size + 2 > room) {
-            children.push(text_block(&chunk));
-            chunk.clear();
+            chunks.push(start..end);
+            start = end;
             length = 0;
-            if children.len() == children_limit {
-                break;
+            if chunks.len() == children_limit {
+                return chunks;
             }
         }
         if length > 0 {
-            chunk.push_str("\n\n");
             length += 2;
             room -= 2;
         }
-        chunk.push_str(row);
         length += size;
         room -= size;
-        included += 1;
+        end += 1;
     }
-    if !chunk.is_empty() {
-        children.push(text_block(&chunk));
+    if end > start {
+        chunks.push(start..end);
     }
-    (children, included)
+    chunks
 }
 
 /// Compact text and disclosures have independent limits. Within either one,
 /// omit decoration before dropping a PR link that fits the existing message.
+/// The layout — the grouped three rows a list, else as many flat rows as
+/// fit — is chosen with every title unmarked, so a critical marker never
+/// costs a row; the text is sent marked when that layout still fits.
 pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
     let grouped = build_personal(view, person, dashboard, true);
-    let preview = grouped.text(SECTION_ITEMS);
-    if preview.chars().count() <= FALLBACK_CHARS {
-        return preview;
+    let unmarked = grouped.unmarked();
+    let (marked, unmarked) = if unmarked.text(SECTION_ITEMS).chars().count() <= FALLBACK_CHARS {
+        (grouped.text(SECTION_ITEMS), unmarked.text(SECTION_ITEMS))
+    } else {
+        let plain = build_personal(view, person, dashboard, false);
+        let unmarked = plain.unmarked();
+        let rows = unmarked.compact_limit();
+        (plain.text(rows), unmarked.text(rows))
+    };
+    if marked.chars().count() <= FALLBACK_CHARS {
+        marked
+    } else {
+        unmarked
     }
-    build_personal(view, person, dashboard, false).compact_text()
 }
 
 pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value {
@@ -829,27 +1090,59 @@ pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value 
         .flat_map(|s| &s.items)
         .any(|r| r.pr.stack.is_some())
     {
-        let text = plain.accessible_text();
-        return json!({"blocks": plain.blocks(&text), "text": text});
+        let (text, plain_text) = fallback_texts(&plain, None);
+        let (blocks, text) = plain.message(&text, &plain_text);
+        return json!({"blocks": blocks, "text": text});
     }
     let grouped = build_personal(view, person, dashboard, true);
-    let text = grouped
-        .full_text()
-        .or_else(|| plain.full_text())
-        .unwrap_or_else(|| {
-            let preview = grouped.text(SECTION_ITEMS);
-            if preview.chars().count() <= FALLBACK_CHARS {
-                preview
-            } else {
-                plain.compact_text()
-            }
-        });
-    let blocks = grouped.blocks(&text);
+    let (text, plain_text) = fallback_texts(&plain, Some(&grouped));
+    let (blocks, text) = grouped.message(&text, &plain_text);
     if !blocks.is_empty() {
         return json!({"blocks": blocks, "text": text});
     }
-    let text = plain.accessible_text();
-    json!({"blocks": plain.blocks(&text), "text": text})
+    let (text, plain_text) = fallback_texts(&plain, None);
+    let (blocks, text) = plain.message(&text, &plain_text);
+    json!({"blocks": blocks, "text": text})
+}
+
+/// The accessible text sent with the blocks, marked and unmarked. Its
+/// layout — grouped or flat, every row or how many per list — is chosen on
+/// the unmarked digests, so a marker never costs the text a row; the marked
+/// text is that same layout, and only where it still fits the sender's
+/// limit, else the unmarked one.
+fn fallback_texts(plain: &PersonalDigest, grouped: Option<&PersonalDigest>) -> (String, String) {
+    let unmarked_plain = plain.unmarked();
+    let unmarked_grouped = grouped.map(PersonalDigest::unmarked);
+    let (use_grouped, limit) = fallback_layout(&unmarked_plain, unmarked_grouped.as_ref());
+    let (marked, unmarked) = match (grouped, &unmarked_grouped) {
+        (Some(g), Some(u)) if use_grouped => (g.text(limit), u.text(limit)),
+        _ => (plain.text(limit), unmarked_plain.text(limit)),
+    };
+    if marked.chars().count() <= FALLBACK_CHARS {
+        (marked, unmarked)
+    } else {
+        (unmarked.clone(), unmarked)
+    }
+}
+
+/// Which digest the accessible text uses (grouped or not) and how many rows
+/// per list: every row where they fit, else the grouped three, else as
+/// many as fit of the flat lists.
+fn fallback_layout(plain: &PersonalDigest, grouped: Option<&PersonalDigest>) -> (bool, usize) {
+    if let Some(g) = grouped {
+        if g.full_text().is_some() {
+            return (true, usize::MAX);
+        }
+        if plain.full_text().is_some() {
+            return (false, usize::MAX);
+        }
+        if g.text(SECTION_ITEMS).chars().count() <= FALLBACK_CHARS {
+            return (true, SECTION_ITEMS);
+        }
+    } else if plain.full_text().is_some() {
+        return (false, usize::MAX);
+    }
+    (false, plain.compact_limit())
 }
 
 /// Who a late PR waits on: its author on the author's move, else the
@@ -967,7 +1260,7 @@ pub fn team(view: &View, dashboard: &str) -> String {
                 format!(
                     "• {} {} · {}{age} · {}\n",
                     pr_link(pr),
-                    short_title(&pr.title),
+                    listed_title(pr),
                     crate::stack_rows::stage_label(pr),
                     owed_by(pr, *owner)
                 ),
@@ -1096,6 +1389,68 @@ mod tests {
         );
     }
 
+    /// A listed critical title keeps its words and the marker within the
+    /// title limit; only `critical` is marked. Its shorter forms, for a
+    /// packed disclosure, shrink step by step and end no longer than the
+    /// unmarked title.
+    #[test]
+    fn a_critical_title_stays_readable_and_has_shorter_forms_for_packing() {
+        let view = fixture_view();
+        let mut pr = pr_in(&view, 1, "review", 1, "ok");
+        let titles = [
+            LONG.to_string(),
+            "x".repeat(200),
+            "word ".repeat(40),
+            "a < b && c > d: escapes grow when cleaned, & & & & & & &".into(),
+            "Docs: clarify mempool ordering".into(),
+            "fix: short".into(),
+            "fix: a".into(),
+        ];
+        for title in &titles {
+            pr.title = title.clone();
+            pr.priority = Some(Some(Priority::Critical));
+            let marked = listed_title(&pr);
+            assert!(marked.starts_with(CRITICAL_MARKER), "{marked}");
+            if !title.contains(['<', '>', '&']) {
+                assert!(marked.chars().count() <= TITLE_CHARS + 1, "{marked}");
+            }
+            let forms = marked_titles(&pr);
+            assert_eq!(forms[0], marked);
+            let sizes: Vec<_> = forms.iter().map(|t| t.chars().count()).collect();
+            assert!(sizes.windows(2).all(|w| w[1] < w[0]), "{forms:?}");
+            assert!(sizes[sizes.len() - 1] <= short_title(title).chars().count());
+            for other in [None, Some(None), Some(Some(Priority::High))] {
+                pr.priority = other;
+                assert_eq!(listed_title(&pr), short_title(title));
+                assert_eq!(marked_titles(&pr), vec![short_title(title)]);
+            }
+        }
+        pr.priority = Some(Some(Priority::Critical));
+        for (title, marked) in [
+            ("fix: short", "[critical] short"),
+            (
+                "Docs: clarify mempool ordering",
+                "[critical] Docs: clarify mempool ordering",
+            ),
+        ] {
+            pr.title = title.into();
+            assert_eq!(listed_title(&pr), marked);
+        }
+        pr.title = "fix: short".into();
+        assert_eq!(
+            marked_titles(&pr),
+            [
+                "[critical] short",
+                "[critical] sho…",
+                "[critical] sh…",
+                "[critical] s…",
+                "[critical] …",
+                "[critical]",
+                "short"
+            ]
+        );
+    }
+
     #[test]
     fn ages_are_whole_days_from_a_day_on() {
         use chrono::{DateTime, TimeDelta, Utc};
@@ -1124,7 +1479,7 @@ mod tests {
             text.contains(
                 "\n*Reviews you owe (1)* oldest first\n\
                  • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-                 Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
+                 [critical] Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
                  (you or QuantumExplorer) · re-review or resolve your objection\n"
             ),
             "{text}"
@@ -1228,12 +1583,9 @@ mod tests {
     #[test]
     fn packed_rows_can_use_the_entire_remaining_character_budget() {
         for (first, second) in [(2500, 1500), (400, 500)] {
-            let a = "a".repeat(first);
-            let b = "b".repeat(second);
-            let (children, included) =
-                overflow_blocks([a.as_str(), b.as_str()], first + second, 10);
-            assert_eq!(included, 2);
-            assert_eq!(children.len(), 2);
+            let chunks = pack(&[first, second], first + second, 10);
+            assert_eq!(chunks.last().unwrap().end, 2);
+            assert_eq!(chunks.len(), 2);
         }
     }
 
@@ -1304,6 +1656,499 @@ mod tests {
             disclosure(message["blocks"].as_array().unwrap())["title"]["text"],
             "1 more review"
         );
+    }
+
+    /// The text right after each PR link: the start of its listed title.
+    fn titled(text: &str) -> Vec<(u64, bool)> {
+        text.split("|platform#")
+            .skip(1)
+            .map(|s| {
+                let (n, rest) = s.split_once("> ").unwrap();
+                (n.parse().unwrap(), rest.starts_with(CRITICAL_MARKER))
+            })
+            .collect()
+    }
+
+    /// Every block, every container's children and every text within the
+    /// limits Slack and the scheduled sender set.
+    fn within_slack_limits(message: &Value) {
+        let blocks = message["blocks"].as_array().unwrap();
+        let mut count = 0;
+        let mut chars = message["text"].as_str().unwrap().chars().count();
+        assert!(chars <= FALLBACK_CHARS);
+        for block in blocks {
+            count += block_count(block);
+            chars += block_chars(block);
+            if let Some(children) = block["child_blocks"].as_array() {
+                assert!(children.len() <= 10);
+            }
+        }
+        assert!(
+            count <= 50 && chars <= 40_000,
+            "{count} blocks, {chars} chars"
+        );
+        for text in blocks_text(blocks).split('\n') {
+            assert!(text.chars().count() <= SECTION_CHARS);
+        }
+    }
+
+    /// A critical PR's title carries `[critical]` in the DM's blocks, its
+    /// accessible text and the plain Slack DM, visible or behind the
+    /// disclosure. The marker reorders nothing and adds no block.
+    #[test]
+    fn a_critical_pr_is_marked_in_every_personal_layout_without_moving_or_growing() {
+        let mut view = fixture_view();
+        view.prs = (1..=7)
+            .map(|n| pr_in(&view, n, "review", n as i64, "late"))
+            .chain((8..=11).map(|n| pr_in(&view, n, "self-review", n as i64, "ok")))
+            .chain((12..=15).map(|n| pr_in(&view, n, "queued", 0, "ok")))
+            .chain((16..=20).map(|n| pr_in(&view, n, "review", n as i64, "ok")))
+            .collect();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
+            "owes": (1..=7).map(|n| json!({"pr":format!("dashpay/platform#{n}"),"areas":[],"rereview":false})).collect::<Vec<_>>(),
+            "authored": (8..=20).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        })).unwrap();
+        let before = person_blocks(&view, &me, BOARD);
+        let plain_before = person(&view, &me, BOARD);
+        let critical = [2, 6, 8, 9, 13, 15, 17, 20];
+        for pr in &mut view.prs {
+            pr.priority = Some(if critical.contains(&pr.number) {
+                Some(Priority::Critical)
+            } else if pr.number % 2 == 0 {
+                Some(Priority::High)
+            } else {
+                None
+            });
+        }
+        let after = person_blocks(&view, &me, BOARD);
+        let plain_after = person(&view, &me, BOARD);
+        within_slack_limits(&after);
+
+        let (blocks_before, blocks_after) = (
+            before["blocks"].as_array().unwrap(),
+            after["blocks"].as_array().unwrap(),
+        );
+        assert_eq!(blocks_before.len(), blocks_after.len());
+        for (b, a) in blocks_before.iter().zip(blocks_after) {
+            assert_eq!(b["type"], a["type"]);
+            assert_eq!(b["title"], a["title"], "disclosure titles and counts hold");
+            assert_eq!(
+                b["child_blocks"].as_array().map(Vec::len),
+                a["child_blocks"].as_array().map(Vec::len)
+            );
+        }
+        for (old, new) in [
+            (blocks_text(blocks_before), blocks_text(blocks_after)),
+            (
+                before["text"].as_str().unwrap().into(),
+                after["text"].as_str().unwrap().into(),
+            ),
+            (plain_before.clone(), plain_after.clone()),
+        ] {
+            let marked = titled(&new);
+            assert_eq!(links(&old), links(&new), "same PRs in the same order");
+            assert!(titled(&old).iter().all(|(_, m)| !m));
+            for (n, m) in &marked {
+                assert_eq!(*m, critical.contains(n), "#{n} in:\n{new}");
+            }
+        }
+        // Hidden behind a disclosure, a critical review is still marked.
+        let hidden = disclosure(blocks_after);
+        assert_eq!(hidden["title"]["text"], "4 more reviews");
+        assert!(
+            titled(&blocks_text(hidden["child_blocks"].as_array().unwrap())).contains(&(2, true))
+        );
+        assert!(!plain_after.contains("[high]"));
+    }
+
+    /// Marking every PR critical packs the overflow exactly as before: with
+    /// 28 queued PRs, short titles and four-digit numbers, the 25 hidden
+    /// rows fill the same child sections with the same links, and no
+    /// section, message or fallback grows.
+    #[test]
+    fn critical_markers_keep_the_overflow_packed_as_before() {
+        let mut view = fixture_view();
+        view.prs = (1001..=1028)
+            .map(|n| {
+                let mut pr = pr_in(&view, n, "queued", 0, "ok");
+                pr.title = format!("Rework mempool ordering of the queued tx set {n}x");
+                assert_eq!(pr.title.chars().count(), 50);
+                pr.stack = None;
+                pr
+            })
+            .collect();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {}, "owes": [],
+            "authored": (1001..=1028).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let before = person_blocks(&view, &me, BOARD);
+        let plain_before = person(&view, &me, BOARD);
+        for pr in &mut view.prs {
+            pr.priority = Some(Some(Priority::Critical));
+        }
+        let after = person_blocks(&view, &me, BOARD);
+        let plain_after = person(&view, &me, BOARD);
+        within_slack_limits(&after);
+        let children = |m: &Value| -> Vec<String> {
+            disclosure(m["blocks"].as_array().unwrap())["child_blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"]["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (old, new) = (children(&before), children(&after));
+        assert_eq!(old.len(), new.len(), "same child sections");
+        assert_eq!(
+            disclosure(after["blocks"].as_array().unwrap())["title"]["text"],
+            "25 more queued PRs"
+        );
+        assert!(old[0].chars().count() + 25 * CRITICAL_MARKER.len() > SECTION_CHARS);
+        for (old, new) in old.iter().zip(&new) {
+            assert_eq!(links(old), links(new));
+            assert!(titled(new).iter().all(|(_, marked)| *marked), "{new}");
+            assert!(new.chars().count() <= SECTION_CHARS, "{new}");
+        }
+        // Outside the disclosure nothing is packed: every title is whole.
+        for (old, new) in [
+            (
+                before["text"].as_str().unwrap(),
+                after["text"].as_str().unwrap(),
+            ),
+            (plain_before.as_str(), plain_after.as_str()),
+        ] {
+            assert_eq!(links(old), links(new));
+            assert!(new.contains("[critical] Rework mempool ordering of the queued tx set 1001x"));
+        }
+    }
+
+    /// A mixed section: 24 hidden rows of 56-character titles fill a
+    /// section to just under Slack's limit, and the 25th, `fix: short`, is
+    /// critical. The section still holds all 25 links: the marker gives way
+    /// in the disclosure, while the same title keeps `[critical] short`
+    /// wherever there is room.
+    #[test]
+    fn a_marker_that_would_overflow_a_full_section_gives_way_only_there() {
+        let mut view = fixture_view();
+        view.prs = (1001..=1028)
+            .map(|n| {
+                let mut pr = pr_in(&view, n, "queued", 0, "ok");
+                pr.title = "x".repeat(56);
+                pr.stack = None;
+                pr
+            })
+            .collect();
+        view.prs[27].title = "fix: short".into();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {}, "owes": [],
+            "authored": (1001..=1028).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let section = |m: &Value| -> Vec<String> {
+            disclosure(m["blocks"].as_array().unwrap())["child_blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"]["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let before = section(&person_blocks(&view, &me, BOARD));
+        assert_eq!(before.len(), 1);
+        let size = before[0].chars().count();
+        assert!(
+            size <= SECTION_CHARS && size + CRITICAL_MARKER.len() > SECTION_CHARS,
+            "{size}"
+        );
+        view.prs[27].priority = Some(Some(Priority::Critical));
+        let message = person_blocks(&view, &me, BOARD);
+        within_slack_limits(&message);
+        let after = section(&message);
+        assert_eq!(after.len(), 1, "still one packed section");
+        assert!(after[0].chars().count() <= SECTION_CHARS);
+        assert_eq!(links(&after[0]), (1004..=1028).collect::<Vec<_>>());
+        // With a whole section of room, the same PR keeps its title.
+        view.prs.truncate(4);
+        for i in [0, 3] {
+            view.prs[i].title = "fix: short".into();
+            view.prs[i].priority = Some(Some(Priority::Critical));
+        }
+        let roomy = person_blocks(&view, &me, BOARD);
+        let hidden = blocks_text(roomy["blocks"].as_array().unwrap());
+        assert!(
+            hidden.contains("|platform#1004> [critical] short"),
+            "{hidden}"
+        );
+        let text = person(&view, &me, BOARD);
+        assert!(
+            text.contains("|platform#1001> [critical] short\n"),
+            "{text}"
+        );
+        assert!(roomy["text"]
+            .as_str()
+            .unwrap()
+            .contains("|platform#1001> [critical] short\n"));
+    }
+
+    /// Two disclosures share the message's character budget with the
+    /// visible rows and the fallback text. Markers spend only what the
+    /// whole message, unmarked, leaves spare, so marking the hidden reviews,
+    /// or every review, visible ones included, costs the later queue no
+    /// link and adds no dashboard count.
+    #[test]
+    fn markers_in_an_earlier_disclosure_leave_a_later_one_its_links() {
+        let mut view = fixture_view();
+        let pr = |view: &View, n: u64, stage: &str| {
+            let mut pr = pr_in(view, n, stage, 1, "ok");
+            pr.title = "x".repeat(50);
+            pr.stack = None;
+            pr
+        };
+        let reviews: Vec<u64> = (1000..1103).collect();
+        let queued: Vec<u64> = (2000..2216).collect();
+        view.prs = reviews
+            .iter()
+            .map(|&n| pr(&view, n, "review"))
+            .chain(queued.iter().map(|&n| pr(&view, n, "queued")))
+            .collect();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
+            "owes": reviews.iter().map(|n| json!({"pr": format!("dashpay/platform#{n}"), "areas": [], "rereview": false})).collect::<Vec<_>>(),
+            "authored": queued.iter().map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let before = person_blocks(&view, &me, BOARD);
+        let blocks = before["blocks"].as_array().unwrap();
+        let visible: Vec<u64> = links(&blocks_text(
+            &blocks[..blocks
+                .iter()
+                .position(|b| b["is_collapsible"] == true)
+                .unwrap()],
+        ));
+        let hidden: Vec<u64> = reviews
+            .iter()
+            .copied()
+            .filter(|n| !visible.contains(n))
+            .collect();
+        assert_eq!(hidden.len(), 100);
+        let shape = |m: &Value| -> Vec<(Value, Option<usize>)> {
+            m["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| {
+                    (
+                        b["type"].clone(),
+                        b["child_blocks"].as_array().map(Vec::len),
+                    )
+                })
+                .collect()
+        };
+        let all = |m: &Value| links(&blocks_text(m["blocks"].as_array().unwrap()));
+        let counts = |m: &Value| -> Vec<String> {
+            blocks_text(m["blocks"].as_array().unwrap())
+                .lines()
+                .filter(|l| l.ends_with("more on your dashboard"))
+                .map(str::to_owned)
+                .collect()
+        };
+        for marked in [&hidden, &reviews] {
+            for pr in &mut view.prs {
+                pr.priority = marked
+                    .contains(&pr.number)
+                    .then_some(Some(Priority::Critical));
+            }
+            let after = person_blocks(&view, &me, BOARD);
+            within_slack_limits(&after);
+            let what = marked.len();
+            assert_eq!(
+                shape(&after),
+                shape(&before),
+                "{what}: same blocks and sections"
+            );
+            assert_eq!(all(&after), all(&before), "{what}: no link dropped");
+            assert_eq!(counts(&after), counts(&before), "{what}");
+            assert!(blocks_text(after["blocks"].as_array().unwrap()).contains("> [critical] x"));
+            if marked.len() == reviews.len() {
+                // The visible rows keep their markers before the fallback.
+                let blocks = after["blocks"].as_array().unwrap();
+                let preview = blocks_text(
+                    &blocks[..blocks
+                        .iter()
+                        .position(|b| b["is_collapsible"] == true)
+                        .unwrap()],
+                );
+                for n in &visible {
+                    assert!(
+                        preview.contains(&format!("|platform#{n}> [critical] x")),
+                        "#{n}: {preview}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The plain Slack DM chooses its layout on unmarked rows too: marking
+    /// every PR critical never costs it a link, and it keeps the markers
+    /// whenever that layout still fits the sender's limit.
+    #[test]
+    fn markers_never_cost_the_plain_dm_a_row() {
+        let base = fixture_view();
+        let me = |k: usize| -> PersonOut {
+            serde_json::from_value(json!({
+                "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
+                "owes": (1..=5).map(|n| json!({"pr": format!("dashpay/platform#{n}"),
+                    "areas": [{"area": "core", "others": ["o".repeat(k)]}], "rereview": false}))
+                    .collect::<Vec<_>>(),
+                "authored": (6..=20).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+            }))
+            .unwrap()
+        };
+        let view = |critical: bool| {
+            let mut view = base.clone();
+            view.prs = (1..=20)
+                .map(|n| {
+                    let stage = ["review", "self-review", "review", "queued"][(n as usize - 1) / 5];
+                    let mut pr = pr_in(&base, n, stage, 1, "ok");
+                    pr.title = "fix: short".into();
+                    pr.priority = critical.then_some(Some(Priority::Critical));
+                    pr
+                })
+                .collect();
+            view
+        };
+        let (plain, marked) = (view(false), view(true));
+        let preview = |v: &View, k: usize| {
+            build_personal(v, &me(k), BOARD, true)
+                .text(SECTION_ITEMS)
+                .chars()
+                .count()
+        };
+        // The longest "your part" at which three unmarked rows a list fit.
+        let k = (0..4000)
+            .take_while(|&k| preview(&plain, k) <= FALLBACK_CHARS)
+            .last()
+            .unwrap();
+        assert!(preview(&marked, k) > FALLBACK_CHARS, "markers push it over");
+        let (before, after) = (
+            person(&plain, &me(k), BOARD),
+            person(&marked, &me(k), BOARD),
+        );
+        assert_eq!(links(&before).len(), 12);
+        assert_eq!(links(&after), links(&before), "no link lost to markers");
+        assert!(after.chars().count() <= FALLBACK_CHARS);
+        // With room to spare the same layout is sent marked.
+        let after = person(&marked, &me(k - 100), BOARD);
+        assert_eq!(links(&after), links(&person(&plain, &me(k - 100), BOARD)));
+        assert_eq!(titled(&after).iter().filter(|(_, m)| *m).count(), 12);
+    }
+
+    /// The accessible text's layout is chosen on unmarked rows: where
+    /// markers would push three rows a list past the sender's limit, the
+    /// text keeps three unmarked rather than drop to two marked; where the
+    /// marked text fits, it is sent marked.
+    #[test]
+    fn markers_never_cost_the_accessible_text_a_row() {
+        let mut view = fixture_view();
+        view.prs = (1..=20)
+            .map(|n| {
+                let mut pr = pr_in(&view, n, "review", 1, "ok");
+                pr.title = "fix: short".into();
+                pr.priority = Some(Some(Priority::Critical));
+                pr
+            })
+            .collect();
+        let view = view;
+        let digest = |detail: usize| PersonalDigest {
+            grouped: false,
+            head: "Good morning\n".into(),
+            lists: (0..4)
+                .map(|l| List {
+                    heading: format!("List {l} (5)"),
+                    items: view.prs[l * 5..l * 5 + 5]
+                        .iter()
+                        .map(|pr| Entry {
+                            pr,
+                            line: personal_row(pr, &["d".repeat(detail)]),
+                        })
+                        .collect(),
+                    kind: PersonalList::Reviews,
+                })
+                .collect(),
+            foot: "\n<https://example.org|Open your page →>\n".into(),
+        };
+        let base = digest(1).unmarked().text(SECTION_ITEMS).chars().count();
+        // Twelve rows shown: grow each so three unmarked rows a list just fit.
+        let detail = 1 + (FALLBACK_CHARS - base) / 12;
+        let tight = digest(detail);
+        assert!(tight.unmarked().text(SECTION_ITEMS).chars().count() <= FALLBACK_CHARS);
+        assert!(tight.text(SECTION_ITEMS).chars().count() > FALLBACK_CHARS);
+        assert_eq!(
+            links(&tight.accessible_text()).len(),
+            8,
+            "marked alone drops a row a list"
+        );
+        let (text, plain) = fallback_texts(&tight, None);
+        assert_eq!(links(&plain).len(), 12);
+        assert_eq!(text, plain, "unmarked, keeping every row");
+        assert!(!text.contains("[critical]"));
+
+        let roomy = digest(detail - 12);
+        let (text, plain) = fallback_texts(&roomy, None);
+        assert_eq!(links(&text).len(), 12);
+        assert_eq!(titled(&text).iter().filter(|(_, m)| *m).count(), 12);
+        assert!(text.chars().count() <= FALLBACK_CHARS);
+        assert_eq!(links(&plain), links(&text));
+    }
+
+    /// A critical stack layer keeps its layer label and its stack, in the
+    /// preview and behind the disclosure, with the marker in its title.
+    #[test]
+    fn a_critical_stack_layer_keeps_its_place_in_the_stack() {
+        let mut view = fixture_view();
+        view.prs = (1..=5)
+            .map(|n| pr_in(&view, n, "review", 100 - n as i64, "ok"))
+            .collect();
+        for (idx, position) in [(0, 1), (1, 3), (4, 4)] {
+            view.prs[idx].stack = Some(pr_hygiene::stacks::Stack {
+                number: 6753,
+                position,
+                size: 4,
+                closed: 0,
+            });
+            view.prs[idx].priority = Some(Some(Priority::Critical));
+        }
+        let mut me = view.people[0].clone();
+        me.authored.clear();
+        me.owes = view
+            .prs
+            .iter()
+            .map(|pr| Owed {
+                pr: pr.key.clone(),
+                areas: vec![],
+                rereview: false,
+            })
+            .collect();
+        let message = person_blocks(&view, &me, BOARD);
+        within_slack_limits(&message);
+        let blocks = message["blocks"].as_array().unwrap();
+        let stack = blocks
+            .iter()
+            .find(|b| b["is_collapsible"] == false)
+            .unwrap();
+        let layers = blocks_text(stack["child_blocks"].as_array().unwrap());
+        assert_eq!(titled(&layers), [(1, true), (2, true)]);
+        assert!(layers.starts_with("Layer 1 · <"), "{layers}");
+        let hidden = blocks_text(disclosure(blocks)["child_blocks"].as_array().unwrap());
+        assert!(
+            hidden.contains("stack #6753 · 4 layers · Layer 4 · <"),
+            "{hidden}"
+        );
+        assert_eq!(titled(&hidden), [(4, false), (5, true)]);
+        let text = person(&view, &me, BOARD);
+        assert!(text.contains("Layer 1 · <"), "{text}");
+        assert_eq!(titled(&text)[0], (1, true));
     }
 
     #[test]
@@ -1869,7 +2714,7 @@ mod tests {
             \n\
             *Oldest late*\n\
             • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-            Docs: clarify mempool ordering · review 2d · QuantumExplorer, alice\n\
+            [critical] Docs: clarify mempool ordering · review 2d · QuantumExplorer, alice\n\
             • <https://github.com/dashpay/platform/pull/7000|platform#7000> \
             handle empty payload gracefully · bots 1d · the bots\n\
             \n\
@@ -1915,6 +2760,26 @@ mod tests {
         );
         assert!(text.contains("+10 more late\n"), "{text}");
         only_our_links(&text);
+    }
+
+    /// The channel's oldest-late list marks a critical PR's title and lists
+    /// the same PRs in the same order.
+    #[test]
+    fn the_channel_marks_a_critical_pr_without_reordering_the_oldest_late() {
+        let mut view = fixture_view();
+        view.prs = (1..=6)
+            .map(|n| pr_in(&view, n, "review", 100 + n as i64, "late"))
+            .collect();
+        let before = team(&view, BOARD);
+        view.prs[3].priority = Some(Some(Priority::Critical));
+        view.prs[5].priority = Some(Some(Priority::Critical));
+        view.prs[4].priority = Some(Some(Priority::High));
+        let after = team(&view, BOARD);
+        assert_eq!(links(&after), links(&before));
+        assert_eq!(links(&after), [6, 5, 4]);
+        assert_eq!(titled(&after), [(6, true), (5, false), (4, true)]);
+        assert!(after.contains("+3 more late\n"));
+        only_our_links(&after);
     }
 
     #[test]

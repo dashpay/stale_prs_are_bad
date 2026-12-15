@@ -30,7 +30,10 @@ regenerated and re-deployed every 6 hours. It shows where each PR is late and
 whose move it is (Team), what every person and bot owes and holds (People),
 and one person's own queue with the areas they are asked to review (Me). Each
 view can be narrowed to one GitHub milestone, or to PRs with none
-(`?milestone=v5.0.0`, `?milestone=none`). URL pattern:
+(`?milestone=v5.0.0`, `?milestone=none`). Team can also be narrowed to a
+priority from the PR's exact `priority: critical|high|medium|low` label
+(`?priority=critical`, `?priority=none`), and each PR row shows its level.
+URL pattern:
 
 ```
 https://<owner>.github.io/<repo>/

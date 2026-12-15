@@ -4,11 +4,11 @@
 // row. Lists sort by the same keys and URL parameters the tables used.
 
 import { h } from "./dom.js";
-import { LATENESS, areaLabel, has, formatDuration, formatHours, idleWords } from "./model.js";
+import { LATENESS, areaLabel, has, formatDuration, formatHours, idleWords, priorityKey, priorityLabel } from "./model.js";
 import { stackGroups, stackStage } from "./stacks.js";
 import { reviewDetails } from "./review-evidence.js";
 import { setFilters } from "./state.js";
-import { prLink, personLink, stageChip, timeCell, badges, asksList, areaName, sortRows } from "./ui.js";
+import { prLink, personLink, stageChip, timeCell, badges, asksList, areaName, sortRows, priorityBadge } from "./ui.js";
 
 // Rows for the same PR can appear twice on a page, so their element ids are numbered.
 let rowSeq = 0;
@@ -55,7 +55,8 @@ export function prRow(data, pr, { milestone = "", part = null, extra = null, blo
   li.append(
     h("span", { class: "c-time", id: `${id}-t` }, sr("In stage: "), timeCell(pr)),
     h("span", { class: "c-ref" }, prLink(pr, { withTitle: false }),
-      pr.stack ? h("span", { class: "row-sub stack-position" }, `Layer ${pr.stack.position}`) : null),
+      pr.stack ? h("span", { class: "row-sub stack-position" }, `Layer ${pr.stack.position}`) : null,
+      priorityBadge(pr)),
     h("span", { class: "c-main" }, title, part || subLine(pr, blockers), extra ? h("span", { class: "row-sub" }, extra) : null),
     h("span", { class: "c-stage", id: `${id}-s` }, sr("Stage: "), prStageChip(data, pr)),
     h("span", { class: "c-author" }, sr("Author: "), personLink(pr.author, pr.isBot, { withAvatar: true, milestone })),
@@ -101,6 +102,7 @@ function detail(data, pr) {
       flags.length ? kv("Flags", flags.join(" · ")) : null,
       kv("Areas", pr.areas.length ? pr.areas.map((a, i) => [i ? ", " : "", areaName(a)]) : "Area unavailable"),
       kv("Milestone", pr.milestone ?? (pr.milestoneRead ? "No milestone" : "Milestone unavailable")),
+      kv("Priority", priorityLabel(priorityKey(pr))),
       kv("Review evidence", reviewDetails(pr)),
       pr.updatedAgoMs !== null ? kv("Last update", `${formatDuration(pr.updatedAgoMs)} ago`) : null,
       pr.tracked ? null : kv("Note", "Known only from the review engine; the board's own filters left it out.")),

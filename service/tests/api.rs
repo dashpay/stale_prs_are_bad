@@ -69,6 +69,19 @@ async fn prs_are_filtered_by_every_filter_given() {
             &["dashpay/rust-dashcore#102"],
         ),
         ("area=validation", &[]),
+        ("priority=critical", &["dashpay/platform#3000"]),
+        ("priority=high", &["dashpay/platform#7000"]),
+        ("priority=medium", &[]),
+        ("priority=low", &[]),
+        ("priority=critical&stage=bots", &[]),
+        (
+            "priority=high&late=true&stage=bots",
+            &["dashpay/platform#7000"],
+        ),
+        (
+            "priority=none&repo=dashpay/rust-dashcore",
+            &["dashpay/rust-dashcore#101", "dashpay/rust-dashcore#102"],
+        ),
     ];
     for (query, expected) in cases {
         let (status, body) = get_json(&app, &format!("/api/v1/prs?{query}")).await;
@@ -78,6 +91,14 @@ async fn prs_are_filtered_by_every_filter_given() {
     let (_, all) = get_json(&app, "/api/v1/prs").await;
     let (_, on_time) = get_json(&app, "/api/v1/prs?late=false").await;
     assert_eq!(keys(&on_time).len(), keys(&all).len() - 2);
+    // A PR whose priority is unknown is neither a level nor "none".
+    let (_, none) = get_json(&app, "/api/v1/prs?priority=none").await;
+    let none = keys(&none);
+    for unknown in ["dashpay/platform#1234", "dashpay/platform#9100"] {
+        assert!(keys(&all).contains(&unknown.to_string()));
+        assert!(!none.contains(&unknown.to_string()), "{unknown}");
+    }
+    assert_eq!(none.len(), keys(&all).len() - 4);
 }
 
 #[tokio::test]
@@ -87,6 +108,10 @@ async fn an_unknown_or_malformed_parameter_is_a_400() {
         "/api/v1/prs?state=open",
         "/api/v1/prs?stage=sleeping",
         "/api/v1/prs?late=maybe",
+        "/api/v1/prs?priority=urgent",
+        "/api/v1/prs?priority=Critical",
+        "/api/v1/prs?priority=",
+        "/api/v1/prs?priority=high&priority=low",
         "/api/v1/prs?repo=platform",
         "/api/v1/prs?author=%3C%21channel%3E",
         "/api/v1/prs?repo=dashpay/platform&repo=dashpay/grovedb",
@@ -538,6 +563,26 @@ async fn slack_gets_its_own_layout_of_both_digests() {
         dm.ends_with(&format!("<{AUDIENCE}/#/people/alice|Open your page →>\n")),
         "{dm}"
     );
+    // #3000 carries `priority: critical`; #7000 `priority: high` is not marked.
+    let critical = "|platform#3000> [critical] Docs: clarify mempool ordering";
+    let team = text_body(get(&app, "/api/v1/digest?format=slack").await).await;
+    let blocks = text_body(get(&app, "/api/v1/people/alice?format=slack-blocks").await).await;
+    let blocks: Value = serde_json::from_str(&blocks).unwrap();
+    for (what, text) in [
+        ("personal text", dm.clone()),
+        ("team", team.clone()),
+        ("blocks", blocks["blocks"].to_string()),
+        ("blocks text", blocks["text"].as_str().unwrap().to_string()),
+    ] {
+        assert!(text.contains(critical), "{what}: {text}");
+        assert!(!text.contains("[high]"), "{what}: {text}");
+    }
+    assert!(
+        team.contains("|platform#7000> handle empty payload"),
+        "{team}"
+    );
+    let plain = text_body(get(&app, "/api/v1/digest?format=text").await).await;
+    assert!(!plain.contains("[critical]"), "{plain}");
     for format in ["slack", "slack-blocks"] {
         let res = get(&app, &format!("/api/v1/people/nobody-here?format={format}")).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);

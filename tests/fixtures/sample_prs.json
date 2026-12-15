@@ -15,7 +15,7 @@
             "createdAt": "2026-04-01T10:00:00Z",
             "updatedAt": "2026-05-18T20:00:00Z",
             "author": { "login": "alice", "__typename": "User", "databaseId": 1001 },
-            "labels": { "nodes": [{ "name": "feature" }] },
+            "labels": { "pageInfo": { "hasNextPage": true }, "nodes": [{ "name": "feature" }] },
             "commits": {
               "nodes": [
                 {
@@ -142,7 +142,7 @@
             "createdAt": "2026-03-15T00:00:00Z",
             "updatedAt": "2026-05-10T00:00:00Z",
             "author": { "login": "alice" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "commits": {
               "nodes": [
                 {
@@ -187,7 +187,7 @@
             "createdAt": "2026-04-25T00:00:00Z",
             "updatedAt": "2026-05-12T00:00:00Z",
             "author": { "login": "carol", "__typename": "User", "databaseId": 3003 },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "files": { "totalCount": 60, "nodes": [{ "path": "src/validators.rs" }] },
             "commits": {
               "nodes": [
@@ -235,7 +235,7 @@
             "createdAt": "2026-05-10T00:00:00Z",
             "updatedAt": "2026-05-18T00:00:00Z",
             "author": { "login": "carol" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [{ "name": "priority: high" }] },
             "files": { "nodes": [] },
             "commits": {
               "nodes": [
@@ -265,7 +265,7 @@
             "createdAt": "2026-04-01T00:00:00Z",
             "updatedAt": "2026-05-18T00:00:00Z",
             "author": { "login": "thepastaclaw" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "files": {
               "totalCount": 1,
               "nodes": [
@@ -299,7 +299,7 @@
             "createdAt": "2026-05-01T00:00:00Z",
             "updatedAt": "2026-05-17T00:00:00Z",
             "author": { "login": "bob" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "commits": {
               "nodes": [
                 {
@@ -344,7 +344,7 @@
             "createdAt": "2026-04-15T00:00:00Z",
             "updatedAt": "2026-04-15T00:00:00Z",
             "author": { "login": "carol" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [{ "name": "priority: low" }, { "name": "priority: critical" }] },
             "commits": {
               "nodes": [
                 {
@@ -377,7 +377,7 @@
             "createdAt": "2026-03-01T00:00:00Z",
             "updatedAt": "2026-04-01T00:00:00Z",
             "author": { "login": "alice" },
-            "labels": { "nodes": [{ "name": "postponed" }] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [{ "name": "postponed" }] },
             "commits": {
               "nodes": [
                 {
@@ -421,7 +421,7 @@
             "createdAt": "2026-05-10T00:00:00Z",
             "updatedAt": "2026-05-10T00:00:00Z",
             "author": { "login": "alice" },
-            "labels": { "nodes": [{ "name": "wip" }] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [{ "name": "wip" }] },
             "commits": {
               "nodes": [
                 {
@@ -449,7 +449,7 @@
             "createdAt": "2026-04-20T00:00:00Z",
             "updatedAt": "2026-05-01T00:00:00Z",
             "author": { "login": "bob" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "commits": {
               "nodes": [
                 {
@@ -478,7 +478,7 @@
             "createdAt": "2026-03-20T00:00:00Z",
             "updatedAt": "2026-05-15T00:00:00Z",
             "author": { "login": "PastaPastaPasta" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "files": {
               "totalCount": 2,
               "nodes": [
@@ -513,7 +513,7 @@
             "createdAt": "2026-05-18T00:00:00Z",
             "updatedAt": "2026-05-18T00:00:00Z",
             "author": { "login": "dependabot[bot]" },
-            "labels": { "nodes": [] },
+            "labels": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
             "commits": {
               "nodes": [
                 {

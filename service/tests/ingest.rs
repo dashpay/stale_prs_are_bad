@@ -654,3 +654,33 @@ async fn a_conflicting_optional_stack_never_hides_its_pr_or_changes_slots() {
         json!(alice)["review_slots"]
     );
 }
+
+/// A snapshot fitted to the ingest limit with every priority case — a level,
+/// `null` for none and absent for unknown — is stored and served back as
+/// it was written.
+#[tokio::test]
+async fn a_fitted_snapshot_with_priorities_is_stored_and_served_as_written() {
+    use pr_hygiene::dashboard::Priority;
+    let app = app();
+    let mut d = snapshot(5);
+    for (i, p) in d.prs.iter_mut().enumerate() {
+        p.priority = match i % 3 {
+            0 => Some(Some(Priority::ALL[i % 4])),
+            1 => Some(None),
+            _ => None,
+        };
+    }
+    let fitted = pr_hygiene::review_evidence::fit_snapshot(&mut d, 1024 * 1024).unwrap();
+    assert!(fitted.len() < 1024 * 1024 / 10);
+    let (status, body) = post(&app, Some(&token()), fitted.into_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, served) = get_json(&app, "/dashboard.json").await;
+    assert_eq!(status, StatusCode::OK);
+    for (want, got) in d.prs.iter().zip(served["prs"].as_array().unwrap()) {
+        assert_eq!(got["key"], want.key.as_str());
+        match want.priority {
+            Some(p) => assert_eq!(got["priority"], serde_json::to_value(p).unwrap()),
+            None => assert!(got.get("priority").is_none(), "{got}"),
+        }
+    }
+}

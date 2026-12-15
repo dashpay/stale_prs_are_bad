@@ -233,7 +233,7 @@ function header(route, f) {
 function filters(data, path, f, opts) {
   const form = filterBar(data, path, f, { ...opts, onText: render });
   if (!form) return null;
-  const used = ["repo", "milestone", "area", "stage", "who"].filter((k) => opts.show.includes(k) && f[k]).length;
+  const used = ["repo", "milestone", "area", "stage", "priority", "who"].filter((k) => opts.show.includes(k) && f[k]).length;
   const button = h("button", {
     type: "button", class: "filters-toggle", id: "filters-toggle", "aria-expanded": String(filtersOpen), "aria-controls": "filters",
   }, "Filters", used ? h("span", { class: "count" }, String(used)) : null);
@@ -275,7 +275,7 @@ function draw() {
   let content;
   if (route.view === "team") {
     bar = filters(data, "/", f, {
-      show: ["repo", "milestone", "area", "stage", "who", "late", "q", "owner"], whoDefault: "people",
+      show: ["repo", "milestone", "area", "stage", "priority", "who", "late", "q", "owner"], whoDefault: "people",
       searchHint: "author, reviewer or title",
     });
     content = teamView(data, f, knownMe(data, render));

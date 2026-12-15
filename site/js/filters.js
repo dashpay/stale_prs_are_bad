@@ -2,7 +2,7 @@
 // the page re-renders from it.
 
 import { h } from "./dom.js";
-import { milestoneKey, areaLabel, milestoneLabel, ownerLabel, shortRepo } from "./model.js";
+import { NO_PRIORITY, PRIORITIES, UNKNOWN_PRIORITY, milestoneKey, areaLabel, milestoneLabel, ownerLabel, priorityKey, priorityLabel, shortRepo } from "./model.js";
 import { buildHash, setFilters } from "./state.js";
 
 /** Which PRs or people a view shows when the URL does not say. */
@@ -24,6 +24,11 @@ export function matchesMilestone(pr, m) {
   return m.includes(milestoneKey(pr));
 }
 
+/** Whether a PR has priority `p`; a PR whose labels were not read has none of them. */
+export function matchesPriority(pr, p) {
+  return !p || priorityKey(pr) === p;
+}
+
 /**
  * PRs left after the filters. By default the Team view keeps what people must
  * act on: humans' PRs, and bots' PRs waiting on reviewers or maintainers.
@@ -36,6 +41,7 @@ export function filterPrs(prs, f, { ignoreOwner = false } = {}) {
     matchesMilestone(p, f.milestone) &&
     (!f.area || areaKeys(p).some((key) => f.area.includes(key)) || p.areas.some((id) => f.area.includes(id))) &&
     (!f.stage || p.stage === f.stage) &&
+    matchesPriority(p, f.priority) &&
     (ignoreOwner || !f.owner || p.owner === f.owner) &&
     (who === "all" || (who === "bot" ? p.isBot : who === "human" ? !p.isBot : p.needsPeople)) &&
     (!f.late || p.lateRank >= 2) &&
@@ -144,6 +150,13 @@ export function filterBar(data, path, f, { show, whoDefault, onText, searchHint,
     controls.push(field("Stage", "f-stage", select("f-stage",
       [["", "All stages"], ...data.stages.map((s) => [s.key, s.inFlow ? s.label : `${s.label} (parked)`])],
       f.stage, (v) => go({ stage: v }))));
+  }
+  if (show.includes("priority")) {
+    const counts = facetCounts(filterPrs(data.prs, { ...f, priority: "" }), (p) => [priorityKey(p)]);
+    const keys = [...PRIORITIES, NO_PRIORITY, UNKNOWN_PRIORITY].filter((k) => counts.has(k) || k === f.priority);
+    controls.push(field("Priority", "f-priority", select("f-priority",
+      [["", "All priorities"], ...keys.map((k) => [k, `${priorityLabel(k)} (${counts.get(k) || 0})`])],
+      f.priority, (v) => go({ priority: v }))));
   }
   if (show.includes("who")) {
     const label = whoDefault === "people" ? "Show" : "Authors";

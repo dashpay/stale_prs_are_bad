@@ -82,6 +82,48 @@ pub struct PrFacts {
     /// The milestone's title, `Some(None)` for none; `None` when GitHub's
     /// answer did not say.
     pub milestone: Option<Option<String>>,
+    /// The priority its labels give, `Some(None)` for none; `None` when the
+    /// labels were not all read and none of those read settles it.
+    pub priority: Option<Option<Priority>>,
+}
+
+/// How urgent a PR is, from its exact `priority: <level>` label. Declared
+/// from most to least urgent, so the derived order ranks `Critical` first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 4] = [
+        Priority::Critical,
+        Priority::High,
+        Priority::Medium,
+        Priority::Low,
+    ];
+
+    /// The GitHub label that sets this priority, exactly as written.
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::Critical => "priority: critical",
+            Priority::High => "priority: high",
+            Priority::Medium => "priority: medium",
+            Priority::Low => "priority: low",
+        }
+    }
+
+    /// The most urgent priority among `labels`; `None` when no label is
+    /// exactly a priority label.
+    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Option<Priority> {
+        labels
+            .into_iter()
+            .filter_map(|name| Priority::ALL.into_iter().find(|p| p.label() == name))
+            .min()
+    }
 }
 
 /// A PR merged or closed within the run's window.
@@ -335,6 +377,16 @@ pub struct PrOut {
         deserialize_with = "present"
     )]
     pub milestone: Option<Option<String>>,
+    /// The priority its exact `priority: <level>` label gives, `null` for
+    /// none. Absent when the PR was not in GitHub's list of open PRs when it
+    /// was read, or its labels were not all read and none read was
+    /// `priority: critical`, so an unread PR is never said to have none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub priority: Option<Option<Priority>>,
 }
 
 /// A field that is present, `null` included; one left out is `None` by
@@ -545,6 +597,7 @@ fn tracked_pr(s: &ScoredPr, inp: &Inputs<'_>) -> PrOut {
         author_id: facts.author_id,
         reviews: facts.reviews,
         milestone: facts.milestone,
+        priority: facts.priority,
     }
 }
 
@@ -606,6 +659,7 @@ fn engine_only_pr(repo: &str, number: u64, state: &PolicyState, inp: &Inputs<'_>
         author_id: facts.author_id,
         reviews: facts.reviews,
         milestone: facts.milestone,
+        priority: facts.priority,
     }
 }
 
@@ -1868,6 +1922,80 @@ mod tests {
         assert_eq!(read, vec![Some(Some("v5.0.0".into())), Some(None), None]);
     }
 
+    /// A PR's priority is written lowercase, `null` when its labels were
+    /// read and hold none, and left out when they were not all read — and
+    /// for an engine-only row GitHub was not read for. Both row builders
+    /// carry it, and each case reads back as written.
+    #[test]
+    fn a_priority_none_and_unknown_are_written_apart_and_read_back() {
+        let with = |p: Option<Option<Priority>>| PrFacts {
+            priority: p,
+            ..PrFacts::default()
+        };
+        let facts = HashMap::from([(
+            REPO.to_string(),
+            HashMap::from([
+                (1, with(Some(Some(Priority::Critical)))),
+                (2, with(Some(None))),
+                (3, with(None)),
+                (77, with(Some(Some(Priority::Low)))),
+            ]),
+        )]);
+        let engine = HashMap::from([(
+            REPO.to_string(),
+            HashMap::from([
+                (77, ready(&["bob"], vec![], "2026-09-30T12:00:00Z")),
+                (78, ready(&["bob"], vec![], "2026-09-30T12:00:00Z")),
+            ]),
+        )]);
+        let cfg = Config::default();
+        let d = build(&Inputs {
+            scored: &[
+                scored(1, "alice", "v5.0-dev", None),
+                scored(2, "alice", "v5.0-dev", None),
+                scored(3, "alice", "v5.0-dev", None),
+            ],
+            engine: &engine,
+            evidence: &HashMap::new(),
+            facts: &facts,
+            closed: &HashMap::new(),
+            policies: &policies(),
+            repos: &[],
+            cfg: &cfg,
+            now: now(),
+            commit: None,
+        });
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["prs"][0]["priority"], "critical");
+        assert_eq!(json["prs"][1]["priority"], serde_json::Value::Null);
+        assert!(json["prs"][1].get("priority").is_some());
+        assert!(json["prs"][2].get("priority").is_none());
+        assert_eq!(json["prs"][3]["number"], 77);
+        assert_eq!(json["prs"][3]["priority"], "low");
+        assert_eq!(json["prs"][4]["number"], 78);
+        assert!(json["prs"][4].get("priority").is_none());
+        let read: Dashboard = serde_json::from_value(json).unwrap();
+        let read: Vec<_> = read.prs.iter().map(|p| p.priority).collect();
+        assert_eq!(
+            read,
+            vec![
+                Some(Some(Priority::Critical)),
+                Some(None),
+                None,
+                Some(Some(Priority::Low)),
+                None
+            ]
+        );
+        for (level, word) in Priority::ALL
+            .into_iter()
+            .zip(["critical", "high", "medium", "low"])
+        {
+            assert_eq!(serde_json::to_value(level).unwrap(), word);
+            assert_eq!(level.label(), format!("priority: {word}"));
+        }
+        assert!(serde_json::from_value::<Priority>(serde_json::json!("urgent")).is_err());
+    }
+
     /// The closed PRs of a repository that could not be read are said to be
     /// missing, not shown as none; the other repositories' still count.
     #[test]
@@ -1927,6 +2055,7 @@ mod tests {
         assert!(json["prs"][0].get("author_id").is_none());
         assert!(json["prs"][0].get("reviews").is_none());
         assert!(json["prs"][0].get("milestone").is_none());
+        assert!(json["prs"][0].get("priority").is_none());
         let read: Dashboard = serde_json::from_value(json).unwrap();
         assert!(read.closed.is_empty());
         assert_eq!(read.prs[0].author_id, None);

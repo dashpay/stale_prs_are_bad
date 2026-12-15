@@ -4,7 +4,7 @@
 
 import { h, svg, openPr } from "./dom.js";
 import {
-  DAY_MS, LATENESS, PARKED, formatDuration, formatHours, shortRepo, closeOrRevive, idleWords, findPerson,
+  DAY_MS, LATENESS, PARKED, formatDuration, formatHours, shortRepo, closeOrRevive, idleWords, findPerson, priorityRank,
 } from "./model.js";
 import { buildHash } from "./state.js";
 import { filterPrs } from "./filters.js";
@@ -290,6 +290,7 @@ function prSorts(data) {
     pr: { label: "Title", sort: (p) => [p.title] },
     author: { label: "Author", sort: (p) => [p.author ?? ""] },
     stage: { label: "Stage", sort: (p) => [data.stage[p.stage].order, -(p.ageMs ?? -1)] },
+    priority: { label: "Priority", title: "Most urgent first, then longest in stage", sort: (p) => [priorityRank(p), -(p.ageMs ?? -1)] },
     next: { label: "Next action", sort: (p) => [p.next_action ?? "~"] },
     flags: { label: "Flags", firstDir: "desc", sort: (p) => [flagCount(p), p.unresolved_comments] },
   };
