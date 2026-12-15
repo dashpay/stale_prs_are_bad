@@ -274,7 +274,7 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
 def _mark_unreadable(api, policy, pr):
     try:
         current = api.pull(pr['number'])
-        if current['state'] == 'open' and same_pr_identity(current, pr) and governs(policy, trunk(current)):
+        if current['state'] == 'open' and current['head'] == pr['head'] and governs(policy, trunk(current)):
             if any(p['number'] != current['number'] and p['head'] == current['head'] for p in api.open_prs(inventory_only=True)):
                 return
             api.post_status(current['head'], 'error', 'Incomplete policy evidence; reconciliation required')

@@ -502,9 +502,15 @@ class PublicationTests(unittest.TestCase):
                 main.publish(self.api, self.policy, pr, result, [pr], apply=True)
             self.assertEqual(self.api.set_state_label.called, not correct, (state, waived, labels))
 
+    def test_failed_read_invalidates_the_same_head_after_its_governed_base_advances(self):
+        self.api.pull.return_value = dict(self.pr, base_sha="c" * 40)
+        main._mark_unreadable(self.api, self.policy, self.pr)
+        self.api.post_status.assert_called_once_with(self.pr["head"], "error", "Incomplete policy evidence; reconciliation required")
+
     def test_a_failed_writer_cannot_mark_a_newer_head_in_error(self):
         self.api.pull.return_value = dict(self.pr, head="c" * 40)
         main._mark_unreadable(self.api, self.policy, self.pr)
+        self.api.pull.assert_called_once_with(self.pr["number"])
         self.api.post_status.assert_not_called()
 
     def test_a_pass_gives_every_pull_request_its_turn_before_failing(self):
@@ -622,6 +628,7 @@ class NudgeTests(unittest.TestCase):
         self.pr.update(base="feature", stack_base="dev", draft=False)
         self.api.pull.return_value = dict(self.pr, stack_base=None)
         posted, _ = self.nudge(["thepastaclaw"], 1)
+        self.api.pull.assert_called_once_with(self.pr["number"])
         self.assertEqual(posted, 0)
         self.api.comment.assert_not_called()
 

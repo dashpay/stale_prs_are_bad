@@ -17,6 +17,10 @@ class GitHubError(RuntimeError):
     """GitHub evidence or a requested effect could not be verified."""
 
 
+class _StackIdentityChanged(GitHubError):
+    """The REST and GraphQL reads observed different PR identities."""
+
+
 STATE_MARKER = "<!-- platform-pr-review-state-v1"
 STATE_PATTERN = re.compile(r"<!-- platform-pr-review-state-v1 (\{[^\r\n]*\}) -->")
 # The diff this pull request carries, beside the record rather than inside it.
@@ -609,7 +613,7 @@ class GitHub:
                             or node["baseRefName"] != pr["base"]
                             or node["isDraft"] is not pr["draft"] or node["baseRefOid"] != pr["base_sha"]
                             or node["state"] not in (("OPEN",) if pr["state"] == "open" else ("CLOSED", "MERGED"))):
-                        raise GitHubError(f"PR #{pr['number']} changed during stack lookup")
+                        raise _StackIdentityChanged(f"PR #{pr['number']} changed during stack lookup")
                     if node["stack"] is not None:
                         pr["stack_base"] = _text(node["stack"]["baseRefName"], "stack base branch")
             except (KeyError, TypeError) as error:
@@ -624,17 +628,24 @@ class GitHub:
         return self._resolved_pr(self.request("GET", f"{self.root}/pulls/{number}"))
 
     def open_prs(self, *, stack_author=None, inventory_only=False):
-        prs = _unique([self._pr(raw) for raw in self.pages(f"{self.root}/pulls?state=open")], "number", "PR")
-        # Shared-head and closure checks need the full inventory. Scope reads
-        # for an author's queue must not depend on other authors' stack lookups.
-        scoped = []
-        for idx, pr in enumerate(prs):
-            if inventory_only or (stack_author and pr["author"].casefold() != stack_author.casefold()):
-                prs[idx] = {key: pr[key] for key in ("number", "author", "head")}
-            else:
-                scoped.append(pr)
-        self._resolve_stacks(scoped)
-        return prs
+        # A push or closure between endpoints invalidates this listing. Retry
+        # the inventory once; a writer reading an individual PR must stop.
+        for attempt in range(2):
+            prs = _unique([self._pr(raw) for raw in self.pages(f"{self.root}/pulls?state=open")], "number", "PR")
+            # Shared-head and closure checks need the full inventory. Scope reads
+            # for an author's queue must not depend on other authors' stack lookups.
+            scoped = []
+            for idx, pr in enumerate(prs):
+                if inventory_only or (stack_author and pr["author"].casefold() != stack_author.casefold()):
+                    prs[idx] = {key: pr[key] for key in ("number", "author", "head")}
+                else:
+                    scoped.append(pr)
+            try:
+                self._resolve_stacks(scoped)
+                return prs
+            except _StackIdentityChanged:
+                if attempt:
+                    raise
 
     def comments(self, number):
         try:

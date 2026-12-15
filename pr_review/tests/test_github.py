@@ -1602,6 +1602,21 @@ class GitHubTests(unittest.TestCase):
             with self.assertRaisesRegex(GitHubError, "Duplicate"):
                 self.api.snapshot(1, {"fallback": ["owner"], "areas": []})
 
+    def test_full_discovery_refreshes_a_listing_that_raced_a_closure(self):
+        first = self.pr()
+        second = dict(first, number=2, stack={"base": {"ref": "dev"}})
+        closed = {"number": 1, "headRefOid": first["head"]["sha"], "baseRefName": first["base"]["ref"],
+                  "isDraft": False, "baseRefOid": first["base"]["sha"], "state": "CLOSED", "stack": None}
+        with patch.object(self.api, "pages", side_effect=[[first, second], [second]]) as pages, \
+                patch.object(self.api, "request", return_value={"data": {"repository": {"pr1": closed}}}):
+            self.assertEqual([p["number"] for p in self.api.open_prs()], [2])
+            self.assertEqual(pages.call_count, 2)
+        with patch.object(self.api, "pages", return_value=[first]) as pages, \
+                patch.object(self.api, "request", return_value={"data": {"repository": {"pr1": closed}}}):
+            with self.assertRaises(GitHubError):
+                self.api.open_prs()
+            self.assertEqual(pages.call_count, 2)
+
     def test_native_stack_base_agrees_across_discovery_snapshot_and_fresh_reads(self):
         from pr_review.policy import governs, trunk
         raw = self.pr()

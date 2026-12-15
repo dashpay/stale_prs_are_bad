@@ -2098,10 +2098,12 @@ class StaleMarkTests(unittest.TestCase):
         api.pull.return_value = dict(pr, stack_base='v4.2-dev')
         api.histories.return_value = self.history()
         main.clear_marks(api, self.policy, [pr], apply=True)
+        api.pull.assert_called_once_with(pr["number"])
         api.set_label.assert_not_called()
 
     def clear_marks(self, api, prs, apply=True):
-        api.pull.return_value, = prs
+        by_number = {pr["number"]: pr for pr in prs}
+        api.pull.side_effect = by_number.__getitem__
         main.clear_marks(api, self.policy, prs, apply=apply)
 
     def test_a_pull_request_mid_stack_keeps_its_marks(self):
