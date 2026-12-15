@@ -42,42 +42,64 @@ assert solo_overflow["title"]["text"] == "8 more reviews"
 assert newcomer['channel'] == 'UNEWCOMER'
 assert 'Waiting on others (1)' in newcomer['text']
 assert '|platform#9100>' in newcomer['text'] and 'QuantumExplorer can approve' in newcomer['text']
-assert not newcomer.get('blocks')
+assert any(b['type'] == 'context' for b in newcomer.get('blocks', [])), 'Short DMs need native metadata blocks'
 assert team['channel'] == 'CTEAM' and 'blocks' not in team
 assert dm['channel'] == 'UALICE'
-assert short['channel'] == 'USHORT' and 'blocks' not in short
+assert short['channel'] == 'USHORT' and any(b['type'] == 'context' for b in short['blocks'])
 assert len(busy['text']) <= 3900 and 'Your move' in busy['text']
 assert '|Open your page →>' in busy['text']
 assert any(len(b.get('child_blocks', [])) > 1 for b in busy['blocks'])
-assert all(len(post.get("blocks", [])) <= 50 for post in posts)
-blocks = dm['blocks']
-overflow, = [b for b in blocks if b['type'] == 'container']
-assert overflow['title']['text'] == '8 more reviews'
-assert overflow['width'] == 'standard' and overflow['is_collapsible'] and overflow['default_collapsed']
-preview = blocks[1]['text']['text']
-assert all(token in preview for token in ('Reviews you owe (11)', 'stack #6913', '7 layers', 'Layer 7', 'Layer 6', 'objection'))
-assert 'Waiting on others (0)' in dm['text']
 
 
-def visible_rows(expanded):
-    sections = []
+def walk(blocks, expanded=True):
     for block in blocks:
+        yield block
+        if expanded or not block.get('is_collapsible'):
+            yield from walk(block.get('child_blocks', []), expanded)
+
+
+def block_text(block):
+    return block.get('text', {}).get('text', '')
+
+
+def rows(blocks, expanded=True):
+    return [int(n) for b in walk(blocks, expanded)
+            for n in re.findall(r'\|platform#(\d+)>', block_text(b))]
+
+
+for post in posts:
+    blocks = list(walk(post.get('blocks', [])))
+    assert len(blocks) <= 50
+    for block in blocks:
+        assert len(block.get('child_blocks', [])) <= 10
+        assert len(block_text(block)) <= 3000
+        if block['type'] == 'context':
+            assert all(e['verbatim'] and len(e['text']) <= 3000 for e in block['elements'])
         if block['type'] == 'container':
-            if expanded:
-                sections.extend(block['child_blocks'])
-        else:
-            sections.append(block)
-    return [int(n) for b in sections for n in re.findall(r'\|platform#(\d+)>', b['text']['text'])]
+            assert len(block['title']['text']) <= 150
+            assert all(c['type'] != 'container' for c in block['child_blocks'])
 
-
-assert visible_rows(False) == [11, 9, 10, 1234]
-assert visible_rows(True) == [11, 9, 10, 8, 7, 6, 5, 4, 3, 2, 1, 1234]
+blocks = dm['blocks']
+overflow, = [b for b in blocks if b.get('is_collapsible')]
+assert overflow['title']['text'] == '8 more reviews'
+assert overflow['width'] == 'standard' and overflow['default_collapsed']
+stack, = [b for b in blocks if b.get('is_collapsible') is False]
+assert stack['title']['text'] == 'platform stack #6913 · 7 layers'
+assert rows([stack]) == [11, 9]
+assert [b['type'] for b in stack['child_blocks']] == ['section', 'context'] * 2
+assert 'Layer 7' in block_text(stack['child_blocks'][0])
+assert 'Layer 6' in block_text(stack['child_blocks'][2])
+sibling = blocks.index(stack) + 1
+assert rows(blocks[sibling:sibling + 2]) == [10]
+assert blocks[sibling + 1]['type'] == 'context'
+assert sum(b['type'] == 'divider' for b in blocks) >= 3
+assert 'Waiting on others (0)' in dm['text']
+assert rows(blocks, False) == [11, 9, 10, 1234]
+assert rows(blocks, True) == [11, 9, 10, 8, 7, 6, 5, 4, 3, 2, 1, 1234]
 assert dm['text'].count('stack #6913') == 1
 assert '7 layers' in dm['text']
 assert 'Layer 7' in dm['text'] and 'stack #6913' not in short['text']
-assert '|Open your page →>' in blocks[-1]['text']['text']
-
-assert all(b["type"] == "section" for b in overflow["child_blocks"])
-hidden = "\n".join(b["text"]["text"] for b in overflow["child_blocks"])
-assert hidden.count("stack #8000") == 1 and "4 layers" in hidden
-assert hidden.count("stack #6913") == 1 and "Layer 5" in hidden
+assert '|Open your page →>' in block_text(blocks[-1])
+hidden = "\n".join(block_text(b) for b in overflow["child_blocks"])
+assert "stack #8000" in hidden and "4 layers" in hidden
+assert "stack #6913" in hidden and "Layer 5" in hidden
