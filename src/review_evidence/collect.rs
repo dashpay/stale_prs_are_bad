@@ -560,6 +560,51 @@ mod tests {
         assert!(!p.threads_complete && p.findings.is_empty());
         assert_eq!(fit_snapshot(&mut d, before.len()).unwrap(), before);
     }
+    /// Priority is core data: fitting a snapshot to the ingest limit sheds
+    /// review evidence but keeps every row's priority, each of its three
+    /// cases reads back as written, and a row's priority costs at most the
+    /// bytes of `,"priority":"critical"`.
+    #[test]
+    fn a_fitted_snapshot_keeps_every_priority_and_reads_back() {
+        use crate::dashboard::Priority;
+        let limit = 1024 * 1024;
+        let mut d = board();
+        let bare = serde_json::to_vec(&d).unwrap().len();
+        for (i, p) in d.prs.iter_mut().enumerate() {
+            p.priority = match i % 3 {
+                0 => Some(Some(Priority::ALL[i % 4])),
+                1 => Some(None),
+                _ => None,
+            };
+        }
+        let expected: Vec<_> = d.prs.iter().map(|p| p.priority).collect();
+        let marked = serde_json::to_vec(&d).unwrap().len();
+        let per_row = r#","priority":"critical""#.len();
+        assert!(marked <= bare + per_row * d.prs.len());
+        assert!(
+            marked < limit / 10,
+            "{marked} bytes is well within the ingest limit"
+        );
+        let node: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json")).unwrap();
+        d.prs[0].review_evidence = observation(
+            &node,
+            "dashpay/platform",
+            6775,
+            node["headRefOid"].as_str().unwrap(),
+        );
+        let full = serde_json::to_vec(&d).unwrap().len();
+        let fitted = fit_snapshot(&mut d, full - 5).unwrap();
+        assert!(fitted.len() < full && fitted.len() <= limit);
+        let read: Dashboard = serde_json::from_str(&fitted).unwrap();
+        let read: Vec<_> = read.prs.iter().map(|p| p.priority).collect();
+        assert_eq!(read, expected);
+        let json: Value = serde_json::from_str(&fitted).unwrap();
+        assert_eq!(json["prs"][0]["priority"], "critical");
+        assert!(json["prs"][1]["priority"].is_null());
+        assert!(json["prs"][2].get("priority").is_none());
+    }
+
     #[test]
     fn a_nearly_full_snapshot_keeps_stack_positions_and_never_loses_core_prs() {
         use crate::stacks::Stack;

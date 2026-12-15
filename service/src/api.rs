@@ -14,7 +14,7 @@ use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use pr_hygiene::dashboard::{Lateness, PrOut, Stage};
+use pr_hygiene::dashboard::{Lateness, PrOut, Priority, Stage};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -132,6 +132,33 @@ pub struct PrsQuery {
     author: Option<String>,
     reviewer: Option<String>,
     late: Option<bool>,
+    priority: Option<PriorityFilter>,
+}
+
+/// `?priority=`: one level, or `none` for PRs whose labels were read and
+/// carry no priority. A PR whose priority is unknown matches neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PriorityFilter {
+    Critical,
+    High,
+    Medium,
+    Low,
+    #[serde(rename = "none")]
+    Unlabeled,
+}
+
+impl PriorityFilter {
+    fn matches(self, pr: &PrOut) -> bool {
+        let want = match self {
+            PriorityFilter::Critical => Some(Priority::Critical),
+            PriorityFilter::High => Some(Priority::High),
+            PriorityFilter::Medium => Some(Priority::Medium),
+            PriorityFilter::Low => Some(Priority::Low),
+            PriorityFilter::Unlabeled => None,
+        };
+        pr.priority == Some(want)
+    }
 }
 
 impl PrsQuery {
@@ -182,6 +209,7 @@ pub async fn prs(
                 late == matches!(p.lateness, Some(Lateness::Late | Lateness::VeryLate))
             })
         })
+        .filter(|p| q.priority.is_none_or(|want| want.matches(p)))
         .collect();
     Ok(json_response(
         &headers,

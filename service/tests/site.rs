@@ -22,6 +22,17 @@ async fn the_page_reads_the_merged_view_in_the_analyzers_own_shape() {
     assert_eq!(got.schema_version, sent.schema_version);
     assert_eq!(got.prs.len(), sent.prs.len());
     assert_eq!(got.people.len(), sent.people.len());
+    // The page tells a priority, none and unknown apart from what it is
+    // served, exactly as from the analyzer's own file.
+    let priorities =
+        |d: &Dashboard| -> Vec<_> { d.prs.iter().map(|p| (p.key.clone(), p.priority)).collect() };
+    assert_eq!(priorities(&got), priorities(&sent));
+    assert!(sent.prs.iter().any(|p| p.priority.is_none()));
+    assert!(sent.prs.iter().any(|p| p.priority == Some(None)));
+    assert!(sent
+        .prs
+        .iter()
+        .any(|p| p.priority == Some(Some(pr_hygiene::dashboard::Priority::Critical))));
 }
 
 #[tokio::test]

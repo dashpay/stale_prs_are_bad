@@ -465,7 +465,7 @@ Before the first snapshot, every endpoint answers 503.
 
 | Endpoint | |
 |---|---|
-| `GET /prs` | Open PRs. Filters, all optional and combined: `repo` (`owner/name`), `area`, `stage` (`draft`, `bots`, `self-review`, `ci`, `queued`, `review`, `mergeable`, `blocked`, `not-governed`, `unknown`), `author`, `reviewer` (someone who owes a review on it), `late` (`true`/`false`). |
+| `GET /prs` | Open PRs. Filters, all optional and combined: `repo` (`owner/name`), `area`, `stage` (`draft`, `bots`, `self-review`, `ci`, `queued`, `review`, `mergeable`, `blocked`, `not-governed`, `unknown`), `author`, `reviewer` (someone who owes a review on it), `late` (`true`/`false`), `priority` (`critical`, `high`, `medium`, `low` from the PR's exact `priority: <level>` label, or `none` for a PR whose labels were read and carry none; a PR whose labels were not all read matches neither). |
 | `GET /prs/{owner}/{repo}/{n}` | One PR, with the stage changes recorded for it. |
 | `GET /people` | Everyone, sorted by login: what each owes and holds, and their areas. Nothing per person that ranks: no lateness, no "oldest owed". |
 | `GET /people/{login}` | One person, any case: owed reviews (oldest first, with the PR) and authored PRs. `has_authored_review_wait` indicates an authored PR in an in-flow reviewer-owned stage. `?format=text`: the digest below; `?format=slack`: its compact Slack message. `?format=slack-blocks` returns the personal message as JSON. |

@@ -13,7 +13,7 @@ use crate::digest::{
 };
 use crate::view::View;
 use chrono::{DateTime, Utc};
-use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, SinceBasis, Stage};
+use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, Priority, SinceBasis, Stage};
 use serde_json::{json, Value};
 
 /// The number of PRs initially visible in a personal digest section.
@@ -59,11 +59,30 @@ fn shorten(text: &str, max: usize) -> String {
 /// A PR's title for a list: without its commit type, about seventy
 /// characters at most.
 fn short_title(title: &str) -> String {
+    title_within(title, TITLE_CHARS)
+}
+
+fn title_within(title: &str, max: usize) -> String {
     let title = match title.split_once(": ") {
         Some((prefix, rest)) if is_commit_type(prefix) && !rest.trim().is_empty() => rest,
         _ => title,
     };
-    shorten(title.trim(), TITLE_CHARS)
+    shorten(title.trim(), max)
+}
+
+/// Marks a critical PR's title in every Slack list.
+const CRITICAL_MARKER: &str = "[critical] ";
+
+/// A PR's listed title, marked when its priority is critical. The marker
+/// takes its room from the title, so a marked title keeps to the length
+/// every listed title keeps to, and the message budgets size it as before.
+fn listed_title(pr: &PrOut) -> String {
+    if pr.priority == Some(Some(Priority::Critical)) {
+        let room = TITLE_CHARS - CRITICAL_MARKER.chars().count();
+        format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room))
+    } else {
+        short_title(&pr.title)
+    }
 }
 
 /// Whole hours under a day, whole days from a day on.
@@ -102,7 +121,7 @@ fn review_names(names: &[String], separator: &str) -> String {
 }
 
 fn personal_row(pr: &PrOut, details: &[String]) -> String {
-    let mut row = format!("• {} {}", pr_link(pr), short_title(&pr.title));
+    let mut row = format!("• {} {}", pr_link(pr), listed_title(pr));
     if !details.is_empty() {
         row.push_str("\n  ");
         row.push_str(&details.join(" · "));
@@ -967,7 +986,7 @@ pub fn team(view: &View, dashboard: &str) -> String {
                 format!(
                     "• {} {} · {}{age} · {}\n",
                     pr_link(pr),
-                    short_title(&pr.title),
+                    listed_title(pr),
                     crate::stack_rows::stage_label(pr),
                     owed_by(pr, *owner)
                 ),
@@ -1096,6 +1115,28 @@ mod tests {
         );
     }
 
+    /// The marker takes its room from the title: a marked title is no
+    /// longer than the longest unmarked one, and only `critical` is marked.
+    #[test]
+    fn a_critical_title_keeps_to_the_listed_title_length() {
+        let view = fixture_view();
+        let mut pr = pr_in(&view, 1, "review", 1, "ok");
+        for title in [LONG, "fix: short", &"x".repeat(200), &"word ".repeat(40)] {
+            pr.title = title.to_string();
+            pr.priority = Some(Some(Priority::Critical));
+            let marked = listed_title(&pr);
+            assert!(marked.starts_with(CRITICAL_MARKER), "{marked}");
+            assert!(marked.chars().count() <= TITLE_CHARS + 1, "{marked}");
+            for other in [None, Some(None), Some(Some(Priority::High))] {
+                pr.priority = other;
+                assert_eq!(listed_title(&pr), short_title(title));
+            }
+        }
+        pr.title = "fix: short".into();
+        pr.priority = Some(Some(Priority::Critical));
+        assert_eq!(listed_title(&pr), "[critical] short");
+    }
+
     #[test]
     fn ages_are_whole_days_from_a_day_on() {
         use chrono::{DateTime, TimeDelta, Utc};
@@ -1124,7 +1165,7 @@ mod tests {
             text.contains(
                 "\n*Reviews you owe (1)* oldest first\n\
                  • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-                 Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
+                 [critical] Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
                  (you or QuantumExplorer) · re-review or resolve your objection\n"
             ),
             "{text}"
@@ -1304,6 +1345,159 @@ mod tests {
             disclosure(message["blocks"].as_array().unwrap())["title"]["text"],
             "1 more review"
         );
+    }
+
+    /// The text right after each PR link: the start of its listed title.
+    fn titled(text: &str) -> Vec<(u64, bool)> {
+        text.split("|platform#")
+            .skip(1)
+            .map(|s| {
+                let (n, rest) = s.split_once("> ").unwrap();
+                (n.parse().unwrap(), rest.starts_with(CRITICAL_MARKER))
+            })
+            .collect()
+    }
+
+    /// Every block, every container's children and every text within the
+    /// limits Slack and the scheduled sender set.
+    fn within_slack_limits(message: &Value) {
+        let blocks = message["blocks"].as_array().unwrap();
+        let mut count = 0;
+        let mut chars = message["text"].as_str().unwrap().chars().count();
+        assert!(chars <= FALLBACK_CHARS);
+        for block in blocks {
+            count += block_count(block);
+            chars += block_chars(block);
+            if let Some(children) = block["child_blocks"].as_array() {
+                assert!(children.len() <= 10);
+            }
+        }
+        assert!(
+            count <= 50 && chars <= 40_000,
+            "{count} blocks, {chars} chars"
+        );
+        for text in blocks_text(blocks).split('\n') {
+            assert!(text.chars().count() <= SECTION_CHARS);
+        }
+    }
+
+    /// A critical PR's title carries `[critical]` in the DM's blocks, its
+    /// accessible text and the plain Slack DM, visible or behind the
+    /// disclosure. The marker reorders nothing and adds no block.
+    #[test]
+    fn a_critical_pr_is_marked_in_every_personal_layout_without_moving_or_growing() {
+        let mut view = fixture_view();
+        view.prs = (1..=7)
+            .map(|n| pr_in(&view, n, "review", n as i64, "late"))
+            .chain((8..=11).map(|n| pr_in(&view, n, "self-review", n as i64, "ok")))
+            .chain((12..=15).map(|n| pr_in(&view, n, "queued", 0, "ok")))
+            .chain((16..=20).map(|n| pr_in(&view, n, "review", n as i64, "ok")))
+            .collect();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
+            "owes": (1..=7).map(|n| json!({"pr":format!("dashpay/platform#{n}"),"areas":[],"rereview":false})).collect::<Vec<_>>(),
+            "authored": (8..=20).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        })).unwrap();
+        let before = person_blocks(&view, &me, BOARD);
+        let plain_before = person(&view, &me, BOARD);
+        let critical = [2, 6, 8, 9, 13, 15, 17, 20];
+        for pr in &mut view.prs {
+            pr.priority = Some(if critical.contains(&pr.number) {
+                Some(Priority::Critical)
+            } else if pr.number % 2 == 0 {
+                Some(Priority::High)
+            } else {
+                None
+            });
+        }
+        let after = person_blocks(&view, &me, BOARD);
+        let plain_after = person(&view, &me, BOARD);
+        within_slack_limits(&after);
+
+        let (blocks_before, blocks_after) = (
+            before["blocks"].as_array().unwrap(),
+            after["blocks"].as_array().unwrap(),
+        );
+        assert_eq!(blocks_before.len(), blocks_after.len());
+        for (b, a) in blocks_before.iter().zip(blocks_after) {
+            assert_eq!(b["type"], a["type"]);
+            assert_eq!(b["title"], a["title"], "disclosure titles and counts hold");
+            assert_eq!(
+                b["child_blocks"].as_array().map(Vec::len),
+                a["child_blocks"].as_array().map(Vec::len)
+            );
+        }
+        for (old, new) in [
+            (blocks_text(blocks_before), blocks_text(blocks_after)),
+            (
+                before["text"].as_str().unwrap().into(),
+                after["text"].as_str().unwrap().into(),
+            ),
+            (plain_before.clone(), plain_after.clone()),
+        ] {
+            let marked = titled(&new);
+            assert_eq!(links(&old), links(&new), "same PRs in the same order");
+            assert!(titled(&old).iter().all(|(_, m)| !m));
+            for (n, m) in &marked {
+                assert_eq!(*m, critical.contains(n), "#{n} in:\n{new}");
+            }
+        }
+        // Hidden behind a disclosure, a critical review is still marked.
+        let hidden = disclosure(blocks_after);
+        assert_eq!(hidden["title"]["text"], "4 more reviews");
+        assert!(
+            titled(&blocks_text(hidden["child_blocks"].as_array().unwrap())).contains(&(2, true))
+        );
+        assert!(!plain_after.contains("[high]"));
+    }
+
+    /// A critical stack layer keeps its layer label and its stack, in the
+    /// preview and behind the disclosure, with the marker in its title.
+    #[test]
+    fn a_critical_stack_layer_keeps_its_place_in_the_stack() {
+        let mut view = fixture_view();
+        view.prs = (1..=5)
+            .map(|n| pr_in(&view, n, "review", 100 - n as i64, "ok"))
+            .collect();
+        for (idx, position) in [(0, 1), (1, 3), (4, 4)] {
+            view.prs[idx].stack = Some(pr_hygiene::stacks::Stack {
+                number: 6753,
+                position,
+                size: 4,
+                closed: 0,
+            });
+            view.prs[idx].priority = Some(Some(Priority::Critical));
+        }
+        let mut me = view.people[0].clone();
+        me.authored.clear();
+        me.owes = view
+            .prs
+            .iter()
+            .map(|pr| Owed {
+                pr: pr.key.clone(),
+                areas: vec![],
+                rereview: false,
+            })
+            .collect();
+        let message = person_blocks(&view, &me, BOARD);
+        within_slack_limits(&message);
+        let blocks = message["blocks"].as_array().unwrap();
+        let stack = blocks
+            .iter()
+            .find(|b| b["is_collapsible"] == false)
+            .unwrap();
+        let layers = blocks_text(stack["child_blocks"].as_array().unwrap());
+        assert_eq!(titled(&layers), [(1, true), (2, true)]);
+        assert!(layers.starts_with("Layer 1 · <"), "{layers}");
+        let hidden = blocks_text(disclosure(blocks)["child_blocks"].as_array().unwrap());
+        assert!(
+            hidden.contains("stack #6753 · 4 layers · Layer 4 · <"),
+            "{hidden}"
+        );
+        assert_eq!(titled(&hidden), [(4, false), (5, true)]);
+        let text = person(&view, &me, BOARD);
+        assert!(text.contains("Layer 1 · <"), "{text}");
+        assert_eq!(titled(&text)[0], (1, true));
     }
 
     #[test]
@@ -1869,7 +2063,7 @@ mod tests {
             \n\
             *Oldest late*\n\
             • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-            Docs: clarify mempool ordering · review 2d · QuantumExplorer, alice\n\
+            [critical] Docs: clarify mempool ordering · review 2d · QuantumExplorer, alice\n\
             • <https://github.com/dashpay/platform/pull/7000|platform#7000> \
             handle empty payload gracefully · bots 1d · the bots\n\
             \n\
@@ -1915,6 +2109,26 @@ mod tests {
         );
         assert!(text.contains("+10 more late\n"), "{text}");
         only_our_links(&text);
+    }
+
+    /// The channel's oldest-late list marks a critical PR's title and lists
+    /// the same PRs in the same order.
+    #[test]
+    fn the_channel_marks_a_critical_pr_without_reordering_the_oldest_late() {
+        let mut view = fixture_view();
+        view.prs = (1..=6)
+            .map(|n| pr_in(&view, n, "review", 100 + n as i64, "late"))
+            .collect();
+        let before = team(&view, BOARD);
+        view.prs[3].priority = Some(Some(Priority::Critical));
+        view.prs[5].priority = Some(Some(Priority::Critical));
+        view.prs[4].priority = Some(Some(Priority::High));
+        let after = team(&view, BOARD);
+        assert_eq!(links(&after), links(&before));
+        assert_eq!(links(&after), [6, 5, 4]);
+        assert_eq!(titled(&after), [(6, true), (5, false), (4, true)]);
+        assert!(after.contains("+3 more late\n"));
+        only_our_links(&after);
     }
 
     #[test]
