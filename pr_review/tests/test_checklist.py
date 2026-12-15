@@ -1990,12 +1990,12 @@ class SecondReviewTests(unittest.TestCase):
         api = Mock()
         api.open_prs.return_value = [dict(pr, controller_state=None)]
         api.histories.side_effect = lambda numbers: {n: {'comments': [], 'lifecycle_at': None} for n in numbers}
-        api.latest_state_from_status.return_value = 'waiting-build'
+        api.policy_statuses.return_value = {pr['head']: ('pending', 'waiting-build')}
         with patch.object(main, 'load_histories', side_effect=lambda a, s: [
                 dict(p, controller_state=None, controller_comment_id=None, comments=[], lifecycle_at=None) for p in s]):
             main.collect(api, self.policy, waiting_on_build=True)
         self.assertEqual([c.args[0] for c in api.snapshot.call_args_list], [pr['number']])
-        api.latest_state_from_status.assert_called_once_with(pr['head'])
+        api.policy_statuses.assert_called_once_with([pr['head']])
 
     def test_the_holder_is_the_comment_the_record_was_read_from(self):
         # Two record comments; the older one was written last. The record was

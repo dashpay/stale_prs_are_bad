@@ -104,13 +104,51 @@ def periodic_batch(prs, size, epoch_seconds=None, cadence=SWEEP_SECONDS):
     return [ordered[(start + offset) % len(ordered)] for offset in range(min(size, len(ordered)))]
 
 
-# The build scan runs between sweeps and reconciles only pull requests already
-# recorded as waiting on one. A build turning green raises no event this
-# controller hears, so without it a pull request waits for the hourly rotation
-# to reach it; with it the scan costs a listing and one batched read when
-# nothing is waiting, which is the usual case.
+# Three intervening scans per hour. The fourth quarter-hour belongs to the sweep.
 BUILD_SCAN_SECONDS = 900
 BUILD_SCAN_SIZE = 12
+
+
+def needs_status_retry(recorded, published):
+    """Compare a same-head record with the public status, allowing its display spellings."""
+    if published is None:
+        return bool(recorded)
+    state, description = published
+    token = description.partition(': ')[0]
+    if state == 'pending' and (token == 'waiting-build' or description == 'Evaluating current review policy'
+                               or description.endswith('; reconciliation required')):
+        return True
+    if state == 'error':
+        # A completed configuration error intentionally preserves the prior verified record.
+        return description == 'Incomplete policy evidence; reconciliation required'
+    if not recorded:
+        return False
+    if recorded == 'waiting-author':
+        recorded = 'waiting-self-review'
+    if token in ('Missing human approval', 'Human review unresolved'):
+        token = 'too-many-open-prs'
+    expected = 'success' if recorded == 'ready-to-merge' else 'pending'
+    return (state, token) != (expected, recorded)
+
+
+def frequent_scan_batch(api, candidates):
+    waiting = []
+    others = []
+    for pr in candidates:
+        record = pr.get('controller_state') or {}
+        recorded = record.get('state') if record.get('head') == pr['head'] else None
+        if recorded == 'waiting-build':
+            waiting.append(pr)
+        else:
+            others.append((pr, recorded))
+    statuses = api.policy_statuses([pr['head'] for pr, _ in others]) if others else {}
+    waiting.extend(pr for pr, recorded in others
+                   if pr['head'] in statuses and needs_status_retry(recorded, statuses[pr['head']]))
+    # Count actual scan slots. Counting the hourly sweep as a fourth scan
+    # would skip the same slice forever with e.g. 48 candidates.
+    hours, quarter = divmod(int(clock().timestamp()) // BUILD_SCAN_SECONDS, 4)
+    tick = hours * 3 + max(0, quarter - 1)
+    return periodic_batch(waiting, BUILD_SCAN_SIZE, epoch_seconds=tick * BUILD_SCAN_SECONDS, cadence=BUILD_SCAN_SECONDS)
 
 
 def policy_indexed(policy, pr, known_numbers=()):
@@ -200,17 +238,7 @@ def collect(api, policy, number=None, apply=False, reconcile_author=False, batch
         if batch_numbers is not None:
             requested = [p for p in requested if p['number'] in batch_numbers]
         if waiting_on_build:
-            # The recorded state, not a fresh verdict: knowing which pull
-            # requests are worth a snapshot is the whole saving. A pull request
-            # with no record yet — a state reached before any move was
-            # announced — is asked by its own last status, one read per head.
-            def waiting_on(p):
-                recorded = p.get('controller_state') or {}
-                if recorded:
-                    return recorded.get('state') == 'waiting-build'
-                return api.latest_state_from_status(p['head']) == 'waiting-build'
-            waiting = [p for p in candidates if waiting_on(p)]
-            requested = periodic_batch(waiting, BUILD_SCAN_SIZE, cadence=BUILD_SCAN_SECONDS)
+            requested = frequent_scan_batch(api, candidates)
         requested = [p for p in requested if policy_indexed(policy, p)]
         if number is not None and not requested and not reconcile_author:
             raise GitHubError(f'PR #{number} is not open on a configured target branch')
@@ -1317,7 +1345,7 @@ def run(argv=None):
                         help='origin of frozen targets, used to scope failure statuses')
     parser.add_argument('--batch-size', type=int)
     parser.add_argument('--waiting-on-build', action='store_true',
-                        help='reconcile only pull requests recorded as waiting on a build')
+                        help='reconcile build waits and deferred or unpublished policy statuses')
     parser.add_argument('--user')
     parser.add_argument('--format', choices=['markdown', 'json'], default='markdown')
     parser.add_argument('--check', action='store_true')

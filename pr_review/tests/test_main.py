@@ -150,7 +150,7 @@ class PublicationTests(unittest.TestCase):
             self.api.post_status.reset_mock()
             self.api.histories.side_effect = lambda numbers: {
                 number: {'comments': [], 'lifecycle_at': None} for number in numbers}
-            self.api.latest_state_from_status.side_effect = GitHubError('HTTP 502: Bad Gateway')
+            self.api.policy_statuses.side_effect = GitHubError('HTTP 502: Bad Gateway')
             with self.assertRaises(GitHubError):
                 main.collect(self.api, self.policy, apply=True, reconcile_author=True, waiting_on_build=True)
             self.api.post_status.assert_not_called()
@@ -343,10 +343,12 @@ class PublicationTests(unittest.TestCase):
                         'the run must carry on and publish a status, not stop at the refusal')
 
     def waiting_on_build(self, *states):
-        prs = [dict(self.pr, number=n + 1) for n in range(len(states))]
+        prs = [dict(self.pr, number=n + 1, head=f'{n + 1:040x}') for n in range(len(states))]
         self.api.open_prs.return_value = prs
         self.api.histories.side_effect = lambda numbers: {
             pr['number']: {'comments': [], 'lifecycle_at': None} for pr in prs}
+        self.api.policy_statuses.return_value = {pr['head']: ('pending', state) if state else None
+                                                 for pr, state in zip(prs, states)}
         recorded = {pr['number']: state for pr, state in zip(prs, states)}
         with patch.object(main, 'parse_controller_state',
                           side_effect=lambda comments: (None, None)):
@@ -363,7 +365,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_the_build_scan_costs_nothing_when_nothing_is_waiting(self):
         # The point of reading the recorded state first: on a quiet repository
-        # this is a listing and one batched read, and no snapshots at all.
+        # the listing and batched reads suffice without full snapshots.
         self.waiting_on_build('waiting-bots', 'ready-for-human', None)
         self.api.snapshot.assert_not_called()
 
