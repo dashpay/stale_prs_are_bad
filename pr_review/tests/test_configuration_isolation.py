@@ -33,6 +33,7 @@ class ConfigurationIsolationTests(unittest.TestCase):
         self.api.post_status.assert_called_once_with(
             self.pr['head'], 'error', 'Invalid policy configuration; inspect workflow log',
             target_url='https://github.com/dashpay/platform/actions/runs/36384504598')
+        self.api.open_prs.assert_called_once_with(inventory_only=True)
         self.assertEqual([c.args[0] for c in self.api.pull.call_args_list], [1, 1])
 
     def test_draft_stacked_pr_cannot_invalidate_unrelated_heads(self):

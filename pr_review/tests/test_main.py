@@ -502,6 +502,11 @@ class PublicationTests(unittest.TestCase):
                 main.publish(self.api, self.policy, pr, result, [pr], apply=True)
             self.assertEqual(self.api.set_state_label.called, not correct, (state, waived, labels))
 
+    def test_a_failed_writer_cannot_mark_a_newer_head_in_error(self):
+        self.api.pull.return_value = dict(self.pr, head="c" * 40)
+        main._mark_unreadable(self.api, self.policy, self.pr)
+        self.api.post_status.assert_not_called()
+
     def test_a_pass_gives_every_pull_request_its_turn_before_failing(self):
         # Stopping at the first failure left the rest with whatever status
         # they had — on a full pass, possibly a passing one from before the
