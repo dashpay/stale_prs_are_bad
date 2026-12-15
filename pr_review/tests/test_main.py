@@ -502,6 +502,17 @@ class PublicationTests(unittest.TestCase):
                 main.publish(self.api, self.policy, pr, result, [pr], apply=True)
             self.assertEqual(self.api.set_state_label.called, not correct, (state, waived, labels))
 
+    def test_failed_read_invalidates_the_same_head_after_its_governed_base_advances(self):
+        self.api.pull.return_value = dict(self.pr, base_sha="c" * 40)
+        main._mark_unreadable(self.api, self.policy, self.pr)
+        self.api.post_status.assert_called_once_with(self.pr["head"], "error", "Incomplete policy evidence; reconciliation required")
+
+    def test_a_failed_writer_cannot_mark_a_newer_head_in_error(self):
+        self.api.pull.return_value = dict(self.pr, head="c" * 40)
+        main._mark_unreadable(self.api, self.policy, self.pr)
+        self.api.pull.assert_called_once_with(self.pr["number"])
+        self.api.post_status.assert_not_called()
+
     def test_a_pass_gives_every_pull_request_its_turn_before_failing(self):
         # Stopping at the first failure left the rest with whatever status
         # they had — on a full pass, possibly a passing one from before the
@@ -612,6 +623,14 @@ class NudgeTests(unittest.TestCase):
         with patch('sys.stderr', new_callable=io.StringIO) as said:
             posted = main.nudge(self.api, self.pr, {'nudge': bots}, allowance)
         return posted, said.getvalue()
+
+    def test_leaving_a_stack_before_a_nudge_does_not_ping_the_bot(self):
+        self.pr.update(base="feature", stack_base="dev", draft=False)
+        self.api.pull.return_value = dict(self.pr, stack_base=None)
+        posted, _ = self.nudge(["thepastaclaw"], 1)
+        self.api.pull.assert_called_once_with(self.pr["number"])
+        self.assertEqual(posted, 0)
+        self.api.comment.assert_not_called()
 
     def test_a_run_whose_allowance_is_spent_asks_nobody(self):
         # The allowance is what is left of the run's: once one pull request has

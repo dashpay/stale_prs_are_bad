@@ -21,7 +21,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         case.prs = {1: case.prs[1]}
         case.sync([1])
         case.prs[1].update(base='outside-policy', labels=[], body='')
-        case.api.open_prs.side_effect = lambda: [
+        case.api.open_prs.side_effect = lambda **_scope: [
             {k: copy.deepcopy(v) for k, v in case.prs[1].items()
              if k not in {'controller_state', 'controller_comment_id', 'controller_diff', 'comments'}}]
         for selected in ([['--batch-size', '6']], [[]]):

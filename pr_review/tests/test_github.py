@@ -327,7 +327,9 @@ class BuildVerdictTests(unittest.TestCase):
                     {"id": 2, "user": "chatter", "body": "nice", "created_at": "2026-09-11T01:00:00Z", "updated_at": "2026-09-11T01:00:00Z"}]
         looked_up = []
         pages = {"/files": [{"filename": "packages/rs-drive/x"}], "/reviews": [], "/statuses": []}
-        with patch.object(api, "request", return_value=raw), \
+        unstacked = {"data": {"repository": {"pr1": {"number": 1, "headRefOid": raw["head"]["sha"],
+                     "baseRefName": raw["base"]["ref"], "isDraft": False, "baseRefOid": "b" * 40, "state": "OPEN", "stack": None}}}}
+        with patch.object(api, "request", side_effect=lambda method, path, *a: unstacked if path == "graphql" else raw), \
              patch.object(api, "pages", side_effect=lambda path: next(v for k, v in pages.items() if path.endswith(k))), \
              patch.object(api, "threads", return_value=[]), \
              patch.object(api, "self_review_clicks", return_value=[]), \
@@ -406,8 +408,7 @@ class BuildVerdictTests(unittest.TestCase):
     def test_the_snapshot_names_the_trunk_of_a_github_stack(self):
         # A pull request above the bottom of a GitHub stack targets the branch
         # below it, but GitHub holds it to the rules of the stack's base. The
-        # REST pull request carries that base, on the listing and on a single
-        # read alike.
+        # REST listing carries that base when GitHub includes the stack.
         raw = {"number": 6364, "user": {"login": "Claudius-Maginificent", "type": "User"},
                "head": {"sha": "a" * 40}, "base": {"ref": "chore/gitleaks-clean-tree", "sha": "b" * 40},
                "stack": {"base": {"ref": "v5.2-dev", "sha": "c" * 40}, "id": 4246699, "number": 6367,
@@ -834,6 +835,10 @@ class GitHubTests(unittest.TestCase):
                 # One fixture answers three queries; they are told apart the
                 # same way the engine tells them apart — by what was asked for.
                 query = (payload or {}).get("query", "")
+                if "stack {" in query:
+                    pr = self.pr()
+                    return {"data": {"repository": {"pr1": {"number": 1, "headRefOid": pr["head"]["sha"],
+                            "baseRefName": pr["base"]["ref"], "isDraft": False, "baseRefOid": "b" * 40, "state": "OPEN", "stack": None}}}}
                 if "statusCheckRollup" in query:
                     return checks or self.checks()
                 if "userContentEdits" in query:
@@ -1597,6 +1602,71 @@ class GitHubTests(unittest.TestCase):
             with self.assertRaisesRegex(GitHubError, "Duplicate"):
                 self.api.snapshot(1, {"fallback": ["owner"], "areas": []})
 
+    def test_full_discovery_refreshes_a_listing_that_raced_a_closure(self):
+        first = self.pr()
+        second = dict(first, number=2, stack={"base": {"ref": "dev"}})
+        closed = {"number": 1, "headRefOid": first["head"]["sha"], "baseRefName": first["base"]["ref"],
+                  "isDraft": False, "baseRefOid": first["base"]["sha"], "state": "CLOSED", "stack": None}
+        with patch.object(self.api, "pages", side_effect=[[first, second], [second]]) as pages, \
+                patch.object(self.api, "request", return_value={"data": {"repository": {"pr1": closed}}}):
+            self.assertEqual([p["number"] for p in self.api.open_prs()], [2])
+            self.assertEqual(pages.call_count, 2)
+        with patch.object(self.api, "pages", return_value=[first]) as pages, \
+                patch.object(self.api, "request", return_value={"data": {"repository": {"pr1": closed}}}):
+            with self.assertRaises(GitHubError):
+                self.api.open_prs()
+            self.assertEqual(pages.call_count, 2)
+
+    def test_native_stack_base_agrees_across_discovery_snapshot_and_fresh_reads(self):
+        from pr_review.policy import governs, trunk
+        raw = self.pr()
+        raw["base"]["ref"] = "feat/parent"
+        member = {"base": {"ref": "dev"}}
+        policy = {"target_branches": ["dev"], "fallback": ["owner"], "areas": []}
+        node = {"number": 1, "headRefOid": raw["head"]["sha"], "baseRefName": "feat/parent",
+                "isDraft": False, "baseRefOid": "b" * 40, "state": "OPEN", "stack": {"baseRefName": "dev"}}
+        response = {"data": {"repository": {"pr1": node}}}
+        request, pages = self.snapshot_fixture()
+        with request as transport, pages, patch.object(self, "pr", return_value=raw):
+            normal_request = transport.side_effect
+            def route(method, path, payload=None):
+                if path == "graphql" and "stack {" in payload["query"]:
+                    return response
+                return normal_request(method, path, payload)
+            transport.side_effect = route
+            with patch.object(self.api, "pages", return_value=[dict(raw, stack=member)]):
+                listed, = self.api.open_prs()
+            detailed = self.api.snapshot(1, policy)
+            fresh = self.api.pull(1)
+            self.assertEqual([trunk(p) for p in [listed, detailed, fresh]], ["dev"] * 3)
+            node["stack"] = None
+            with patch.object(self.api, "pages", return_value=[raw]):
+                unstacked, = self.api.open_prs()
+            self.assertFalse(governs(policy, trunk(unstacked)))
+            self.assertFalse(governs(policy, trunk(self.api.pull(1))))
+            foreign = dict(raw, number=2, user={"login":"another-author"})
+            with patch.object(self.api, "pages", return_value=[raw, foreign]):
+                inventory = self.api.open_prs(stack_author=raw["user"]["login"])
+                self.assertEqual([p["number"] for p in inventory], [1, 2])
+                self.assertNotIn("stack_base", inventory[1])
+                before = transport.call_count
+                self.assertEqual(len(self.api.open_prs(inventory_only=True)), 2)
+                self.assertEqual(transport.call_count, before)
+            for key, changed in (("baseRefOid", "c" * 40), ("isDraft", True)):
+                with patch.dict(node, {key:changed}), self.assertRaises(GitHubError):
+                    self.api.pull(1)
+            del node["stack"]
+            with self.assertRaises(GitHubError):
+                self.api.pull(1)
+            node["stack"] = None
+            response["errors"] = [{"message": "stack unavailable"}]
+            with self.assertRaises(GitHubError):
+                self.api.pull(1)
+            del response["errors"]
+            node["baseRefName"] = "retargeted"
+            with self.assertRaises(GitHubError):
+                self.api.pull(1)
+
     def test_who_the_pull_request_was_handed_to_is_read(self):
         # A hand-over is written down as an assignment, and whoever is holding
         # the pull request is who may say they have read it. Every route that
@@ -1607,9 +1677,9 @@ class GitHubTests(unittest.TestCase):
         with request, pages:
             read = self.api.snapshot(1, {"fallback": ["owner"], "areas": []})
         self.assertEqual(read["assignees"], ["romchornyi"])
-        with patch.object(self.api, "request", return_value=self.pr()):
+        request, _ = self.snapshot_fixture()
+        with request, patch.object(self.api, "pages", return_value=[self.pr()]):
             self.assertEqual(self.api.pull(1)["assignees"], ["romchornyi"])
-        with patch.object(self.api, "pages", return_value=[self.pr()]):
             self.assertEqual(self.api.open_prs()[0]["assignees"], ["romchornyi"])
 
     def test_should_preserve_rename_source_and_reuse_access_until_told_otherwise(self):

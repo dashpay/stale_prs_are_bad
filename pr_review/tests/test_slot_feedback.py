@@ -26,7 +26,7 @@ class PublicationBoundaryTests(unittest.TestCase):
         case.api.histories.side_effect = lambda numbers: {
             n: dict(comments=copy.deepcopy(case.prs[n]['comments']), lifecycle_at=None) for n in numbers if n != 6}
         reads = 0
-        def listing():
+        def listing(**_scope):
             nonlocal reads
             reads += 1
             if reads > 1:
@@ -48,7 +48,7 @@ class PublicationBoundaryTests(unittest.TestCase):
         case = self.case
         case.prs = {1: case.prs[1]}
         reads = 0
-        def listing():
+        def listing(**_scope):
             nonlocal reads
             reads += 1
             if reads == 2:
@@ -121,7 +121,7 @@ class PublicationBoundaryTests(unittest.TestCase):
         case = self.case
         case.sync(list(case.prs))
         case.prs[1].update(base='outside-policy', labels=[], body='')
-        def listing():
+        def listing(**_scope):
             return [dict((k, copy.deepcopy(v)) for k, v in p.items()
                          if k not in {'controller_state', 'controller_diff', 'controller_comment_id', 'comments'})
                     for p in case.prs.values() if p['state'] == 'open']
@@ -149,7 +149,7 @@ class PublicationBoundaryTests(unittest.TestCase):
         case = self.case
         case.sync(list(case.prs))
         case.prs[1].update(base='outside-policy', labels=[], body='')
-        case.api.open_prs.side_effect = lambda: [dict((k, copy.deepcopy(v)) for k, v in p.items()
+        case.api.open_prs.side_effect = lambda **_scope: [dict((k, copy.deepcopy(v)) for k, v in p.items()
             if k not in {'controller_state', 'controller_diff', 'controller_comment_id', 'comments'}) for p in case.prs.values()]
         def histories(numbers):
             if 1 in numbers:

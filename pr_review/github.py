@@ -17,6 +17,10 @@ class GitHubError(RuntimeError):
     """GitHub evidence or a requested effect could not be verified."""
 
 
+class _StackIdentityChanged(GitHubError):
+    """The REST and GraphQL reads observed different PR identities."""
+
+
 STATE_MARKER = "<!-- platform-pr-review-state-v1"
 STATE_PATTERN = re.compile(r"<!-- platform-pr-review-state-v1 (\{[^\r\n]*\}) -->")
 # The diff this pull request carries, beside the record rather than inside it.
@@ -575,7 +579,7 @@ class GitHub:
                 # In a GitHub stack, the branch the whole stack merges into.
                 # GitHub holds every pull request in the stack to that
                 # branch's rules, not to those of the branch it targets.
-                "stack_base": _text(raw["stack"]["base"]["ref"], "stack base branch") if raw.get("stack") else None,
+                "stack_base": _text(raw["stack"]["base"]["ref"], "stack base branch") if raw.get("stack") is not None else None,
                 "created_at": _text(raw["created_at"], "PR creation time"),
                 "draft": raw["draft"], "state": raw["state"],
                 "url": _text(raw["html_url"], "PR URL"), "title": raw["title"],
@@ -588,11 +592,60 @@ class GitHub:
         except (KeyError, TypeError) as error:
             raise GitHubError("Incomplete PR identity") from error
 
-    def pull(self, number):
-        return self._pr(self.request("GET", f"{self.root}/pulls/{number}"))
+    def _resolve_stacks(self, prs):
+        # The REST listing can include a stack which the individual GET omits.
+        # An explicit GraphQL null establishes nonmembership. A failed or
+        # partial query cannot establish which branch governs a writer.
+        missing = [pr for pr in prs if pr["stack_base"] is None]
+        owner, repo = self.repo.split("/")
+        for start in range(0, len(missing), 50):
+            batch = missing[start:start + 50]
+            fields = "number headRefOid baseRefName baseRefOid isDraft state stack { baseRefName }"
+            selections = " ".join(f"pr{p['number']}: pullRequest(number:{p['number']}) {{ {fields} }}" for p in batch)
+            query = "query($owner:String!, $repo:String!) { repository(owner:$owner, name:$repo) { " + selections + " } }"
+            answer = self.request("POST", "graphql", {"query": query, "variables": {"owner": owner, "repo": repo}})
+            if not isinstance(answer, dict) or answer.get("errors"):
+                raise GitHubError("Could not resolve PR stack membership")
+            try:
+                for pr in batch:
+                    node = answer["data"]["repository"][f"pr{pr['number']}"]
+                    if (node["number"] != pr["number"] or node["headRefOid"] != pr["head"]
+                            or node["baseRefName"] != pr["base"]
+                            or node["isDraft"] is not pr["draft"] or node["baseRefOid"] != pr["base_sha"]
+                            or node["state"] not in (("OPEN",) if pr["state"] == "open" else ("CLOSED", "MERGED"))):
+                        raise _StackIdentityChanged(f"PR #{pr['number']} changed during stack lookup")
+                    if node["stack"] is not None:
+                        pr["stack_base"] = _text(node["stack"]["baseRefName"], "stack base branch")
+            except (KeyError, TypeError) as error:
+                raise GitHubError("Incomplete PR stack membership") from error
 
-    def open_prs(self):
-        return _unique([self._pr(raw) for raw in self.pages(f"{self.root}/pulls?state=open")], "number", "PR")
+    def _resolved_pr(self, raw):
+        pr = self._pr(raw)
+        self._resolve_stacks([pr])
+        return pr
+
+    def pull(self, number):
+        return self._resolved_pr(self.request("GET", f"{self.root}/pulls/{number}"))
+
+    def open_prs(self, *, stack_author=None, inventory_only=False):
+        # A push or closure between endpoints invalidates this listing. Retry
+        # the inventory once; a writer reading an individual PR must stop.
+        for attempt in range(2):
+            prs = _unique([self._pr(raw) for raw in self.pages(f"{self.root}/pulls?state=open")], "number", "PR")
+            # Shared-head and closure checks need the full inventory. Scope reads
+            # for an author's queue must not depend on other authors' stack lookups.
+            scoped = []
+            for idx, pr in enumerate(prs):
+                if inventory_only or (stack_author and pr["author"].casefold() != stack_author.casefold()):
+                    prs[idx] = {key: pr[key] for key in ("number", "author", "head")}
+                else:
+                    scoped.append(pr)
+            try:
+                self._resolve_stacks(scoped)
+                return prs
+            except _StackIdentityChanged:
+                if attempt:
+                    raise
 
     def comments(self, number):
         try:
@@ -1024,7 +1077,7 @@ class GitHub:
         """
         try:
             raw = self.request("GET", f"{self.root}/pulls/{number}")
-            result = self._pr(raw)
+            result = self._resolved_pr(raw)
             count = raw["changed_files"]
             if type(count) is not int or count < 0 or count > 3000:
                 raise GitHubError("Changed-file count unavailable or above GitHub's 3000-file limit")

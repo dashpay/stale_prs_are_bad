@@ -185,7 +185,7 @@ class SlotReconciliationTests(unittest.TestCase):
         self.api = Mock()
         self.invitations = []
         self.withdrawals = []
-        self.api.open_prs.side_effect = lambda: copy.deepcopy([p for p in self.prs.values() if p['state'] == 'open'])
+        self.api.open_prs.side_effect = lambda **_scope: copy.deepcopy([p for p in self.prs.values() if p['state'] == 'open'])
         self.api.pull.side_effect = lambda n: copy.deepcopy(self.prs[n])
         self.api.snapshot.side_effect = lambda n, policy, history=None: copy.deepcopy(self.prs[n])
         self.api.histories.side_effect = lambda ns: {n: dict(comments=copy.deepcopy(self.prs[n]['comments']), lifecycle_at=None) for n in ns}
