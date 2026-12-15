@@ -480,14 +480,21 @@ impl PersonalDigest<'_> {
         self.text(0)
     }
 
+    #[cfg(test)]
     fn blocks(&self, fallback: &str) -> Vec<Value> {
+        self.message(fallback).0
+    }
+
+    /// The blocks and the fallback text to send with them: `fallback`, or
+    /// the same text unmarked when its markers would cost a disclosure room.
+    fn message(&self, fallback: &str) -> (Vec<Value>, String) {
         let head = self.head.trim_end();
         let foot = self.foot.trim();
         if [head, foot]
             .iter()
             .any(|s| s.chars().count() > SECTION_CHARS)
         {
-            return vec![];
+            return (vec![], fallback.to_string());
         }
         let (notes, link) = foot.rsplit_once('\n').unwrap_or(("", foot));
         let mut footer = vec![json!({"type": "divider"})];
@@ -496,15 +503,29 @@ impl PersonalDigest<'_> {
         }
         footer.push(text_block(link));
 
-        // Reserve the visible parts of every list before distributing room to overflow.
+        // Reserve the visible parts of every list before distributing room to
+        // overflow: as shown, and as they would be shown unmarked.
         let mut previews = Vec::new();
+        let mut plain_previews = Vec::new();
         for list in &self.lists {
-            let visible = list.items.len().min(SECTION_ITEMS);
-            let Some(preview) = list.preview(&list.items[..visible], self.grouped) else {
-                return vec![];
+            let visible = &list.items[..list.items.len().min(SECTION_ITEMS)];
+            let Some(preview) = list.preview(visible, self.grouped) else {
+                return (vec![], fallback.to_string());
             };
+            let plain: Vec<_> = visible
+                .iter()
+                .map(|e| Entry {
+                    pr: e.pr,
+                    line: unmarked_line(e.pr, &e.line),
+                })
+                .collect();
+            plain_previews.push(
+                list.preview(&plain, self.grouped)
+                    .unwrap_or(preview.clone()),
+            );
             previews.push(preview);
         }
+        let plain_fallback = self.unmarked_text(fallback);
         let mut blocks = vec![text_block(head)];
         let hidden_count: usize = self
             .lists
@@ -516,23 +537,34 @@ impl PersonalDigest<'_> {
             .iter()
             .filter(|l| l.items.len() > SECTION_ITEMS)
             .count();
-        let visible = blocks
+        let shown = |previews: &[Vec<Value>]| {
+            blocks
+                .iter()
+                .chain(&footer)
+                .chain(previews.iter().flatten())
+                .map(block_chars)
+                .sum::<usize>()
+                + 150 * overflowing // disclosure title and remaining dashboard count
+        };
+        let (marked_shown, plain_shown) = (shown(&previews), shown(&plain_previews));
+        let fixed_blocks = blocks
             .iter()
             .chain(&footer)
-            .chain(previews.iter().flatten());
-        let fixed_chars = fallback.chars().count()
-            + visible.clone().map(block_chars).sum::<usize>()
-            + 150 * overflowing; // disclosure title and remaining dashboard count
-        let fixed_blocks = visible.map(block_count).sum::<usize>()
+            .chain(previews.iter().flatten())
+            .map(block_count)
+            .sum::<usize>()
             + self.lists.len().saturating_sub(1)
             + overflowing; // reserve one dashboard count or disclosure for each overflowing list
+
+        // Disclosures are laid out in the room the message would leave
+        // unmarked; markers anywhere only spend what that leaves spare.
         let (Some(chars), Some(slots)) = (
-            40_000usize.checked_sub(fixed_chars),
+            40_000usize.checked_sub(plain_fallback.chars().count() + plain_shown),
             50usize.checked_sub(fixed_blocks),
         ) else {
-            return vec![];
+            return (vec![], fallback.to_string());
         };
-        let mut best = Vec::new();
+        let mut best = None;
         let mut best_count = 0;
         // Try the full layout first. When space is tight, compare packed layouts
         // across all queues so earlier decoration does not crowd out later links.
@@ -542,17 +574,37 @@ impl PersonalDigest<'_> {
             // them, unmarked, leave spare: an earlier disclosure's markers
             // never cost a later one a link.
             let (_, _, unmarked) = self.overflows(chars, slots, grouped, native, 0);
-            let (overflow, count, _) =
-                self.overflows(chars, slots, grouped, native, chars - unmarked);
-            if best.is_empty() || count > best_count {
-                best = overflow;
+            let left = 40_000 - unmarked;
+            // Visible rows and the fallback text keep their markers first,
+            // then the visible rows alone, while that leaves the disclosures
+            // their unmarked room.
+            let (shown, text) = [
+                (marked_shown, fallback),
+                (plain_shown, fallback),
+                (plain_shown, plain_fallback.as_str()),
+            ]
+            .into_iter()
+            .find(|(shown, text)| shown + text.chars().count() <= left)
+            .unwrap_or((plain_shown, plain_fallback.as_str()));
+            let spare = left - shown - text.chars().count();
+            let (overflow, count, _) = self.overflows(chars, slots, grouped, native, spare);
+            if best.is_none() || count > best_count {
+                let previews = if shown == marked_shown {
+                    &previews
+                } else {
+                    &plain_previews
+                };
+                best = Some((overflow, previews.clone(), text.to_string()));
                 best_count = count;
             }
             if count == hidden_count {
                 break;
             }
         }
-        for (idx, (preview, overflow)) in previews.into_iter().zip(best).enumerate() {
+        let Some((overflow, previews, text)) = best else {
+            return (vec![], fallback.to_string());
+        };
+        for (idx, (preview, overflow)) in previews.into_iter().zip(overflow).enumerate() {
             if idx > 0 {
                 blocks.push(json!({"type": "divider"}));
             }
@@ -560,7 +612,22 @@ impl PersonalDigest<'_> {
             blocks.extend(overflow);
         }
         blocks.extend(footer);
-        blocks
+        (blocks, text)
+    }
+
+    /// `text` with every listed critical title unmarked.
+    fn unmarked_text(&self, text: &str) -> String {
+        let mut text = text.to_string();
+        for entry in self.lists.iter().flat_map(|l| &l.items) {
+            if is_critical(entry.pr) {
+                let link = pr_link(entry.pr);
+                text = text.replace(
+                    &format!("{link} {}", listed_title(entry.pr)),
+                    &format!("{link} {}", short_title(&entry.pr.title)),
+                );
+            }
+        }
+        text
     }
 
     /// Every list's disclosure and dashboard count within `chars` and
@@ -995,8 +1062,8 @@ pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value 
         .flat_map(|s| &s.items)
         .any(|r| r.pr.stack.is_some())
     {
-        let text = plain.accessible_text();
-        return json!({"blocks": plain.blocks(&text), "text": text});
+        let (blocks, text) = plain.message(&plain.accessible_text());
+        return json!({"blocks": blocks, "text": text});
     }
     let grouped = build_personal(view, person, dashboard, true);
     let text = grouped
@@ -1010,12 +1077,12 @@ pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value 
                 plain.compact_text()
             }
         });
-    let blocks = grouped.blocks(&text);
+    let (blocks, text) = grouped.message(&text);
     if !blocks.is_empty() {
         return json!({"blocks": blocks, "text": text});
     }
-    let text = plain.accessible_text();
-    json!({"blocks": plain.blocks(&text), "text": text})
+    let (blocks, text) = plain.message(&plain.accessible_text());
+    json!({"blocks": blocks, "text": text})
 }
 
 /// Who a late PR waits on: its author on the author's move, else the
@@ -1764,10 +1831,11 @@ mod tests {
             .contains("|platform#1001> [critical] short\n"));
     }
 
-    /// Two disclosures share the message's character budget. Markers on
-    /// the earlier one spend only what the later one, unmarked, leaves
-    /// spare, so marking the hidden reviews costs the later queue no link
-    /// and adds no dashboard count.
+    /// Two disclosures share the message's character budget with the
+    /// visible rows and the fallback text. Markers spend only what the
+    /// whole message, unmarked, leaves spare, so marking the hidden reviews,
+    /// or every review, visible ones included, costs the later queue no
+    /// link and adds no dashboard count.
     #[test]
     fn markers_in_an_earlier_disclosure_leave_a_later_one_its_links() {
         let mut view = fixture_view();
@@ -1804,13 +1872,6 @@ mod tests {
             .filter(|n| !visible.contains(n))
             .collect();
         assert_eq!(hidden.len(), 100);
-        for pr in &mut view.prs {
-            if hidden.contains(&pr.number) {
-                pr.priority = Some(Some(Priority::Critical));
-            }
-        }
-        let after = person_blocks(&view, &me, BOARD);
-        within_slack_limits(&after);
         let shape = |m: &Value| -> Vec<(Value, Option<usize>)> {
             m["blocks"]
                 .as_array()
@@ -1824,9 +1885,7 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(shape(&after), shape(&before), "same blocks and sections");
         let all = |m: &Value| links(&blocks_text(m["blocks"].as_array().unwrap()));
-        assert_eq!(all(&after), all(&before), "no link dropped");
         let counts = |m: &Value| -> Vec<String> {
             blocks_text(m["blocks"].as_array().unwrap())
                 .lines()
@@ -1834,8 +1893,24 @@ mod tests {
                 .map(str::to_owned)
                 .collect()
         };
-        assert_eq!(counts(&after), counts(&before));
-        assert!(blocks_text(after["blocks"].as_array().unwrap()).contains("> [critical] x"));
+        for marked in [&hidden, &reviews] {
+            for pr in &mut view.prs {
+                pr.priority = marked
+                    .contains(&pr.number)
+                    .then_some(Some(Priority::Critical));
+            }
+            let after = person_blocks(&view, &me, BOARD);
+            within_slack_limits(&after);
+            let what = marked.len();
+            assert_eq!(
+                shape(&after),
+                shape(&before),
+                "{what}: same blocks and sections"
+            );
+            assert_eq!(all(&after), all(&before), "{what}: no link dropped");
+            assert_eq!(counts(&after), counts(&before), "{what}");
+            assert!(blocks_text(after["blocks"].as_array().unwrap()).contains("> [critical] x"));
+        }
     }
 
     /// A critical stack layer keeps its layer label and its stack, in the
