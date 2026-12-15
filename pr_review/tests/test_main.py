@@ -613,6 +613,13 @@ class NudgeTests(unittest.TestCase):
             posted = main.nudge(self.api, self.pr, {'nudge': bots}, allowance)
         return posted, said.getvalue()
 
+    def test_leaving_a_stack_before_a_nudge_does_not_ping_the_bot(self):
+        self.pr.update(base="feature", stack_base="dev", draft=False)
+        self.api.pull.return_value = dict(self.pr, stack_base=None)
+        posted, _ = self.nudge(["thepastaclaw"], 1)
+        self.assertEqual(posted, 0)
+        self.api.comment.assert_not_called()
+
     def test_a_run_whose_allowance_is_spent_asks_nobody(self):
         # The allowance is what is left of the run's: once one pull request has
         # used it, the rest of a sweep must not mention a bot at all — not even

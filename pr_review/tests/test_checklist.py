@@ -2092,6 +2092,18 @@ class StaleMarkTests(unittest.TestCase):
         # What the history read answers: the comments, each with who last edited it.
         return {4660: {'comments': list(comments), 'lifecycle_at': None}}
 
+    def test_a_pull_request_joining_a_governed_stack_keeps_its_marks(self):
+        pr = self.pr('feature', ['waiting-bots'])
+        api = Mock()
+        api.pull.return_value = dict(pr, stack_base='v4.2-dev')
+        api.histories.return_value = self.history()
+        main.clear_marks(api, self.policy, [pr], apply=True)
+        api.set_label.assert_not_called()
+
+    def clear_marks(self, api, prs, apply=True):
+        api.pull.return_value, = prs
+        main.clear_marks(api, self.policy, prs, apply=apply)
+
     def test_a_pull_request_mid_stack_keeps_its_marks(self):
         # It targets a feature branch, but its stack's base is governed: the
         # marks are this controller's current verdict, and clearing them would
@@ -2102,7 +2114,7 @@ class StaleMarkTests(unittest.TestCase):
         api = Mock()
         api.histories.return_value = self.history(dict(id=7, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
                                                        body=GitHub.state_comment_body(record, main.POINTER)))
-        main.clear_marks(api, self.policy, [pr], apply=True)
+        self.clear_marks(api, [pr], apply=True)
         api.set_label.assert_not_called()
         api.remove_checklist.assert_not_called()
 
@@ -2117,7 +2129,7 @@ class StaleMarkTests(unittest.TestCase):
         api.histories.return_value = self.history(dict(id=7, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
                                                        body=GitHub.state_comment_body(record, main.POINTER)))
         with patch('sys.stderr', new_callable=io.StringIO) as err:
-            main.clear_marks(api, self.policy, [pr], apply=True)
+            self.clear_marks(api, [pr], apply=True)
         self.assertEqual(sorted(c.args[1] for c in api.set_label.call_args_list), ['bot-review-skipped', 'waiting-bots'])
         self.assertTrue(all(c.args[2] is False for c in api.set_label.call_args_list), 'removed, never added')
         api.remove_checklist.assert_called_once_with(4660)
@@ -2154,7 +2166,7 @@ class StaleMarkTests(unittest.TestCase):
         api = Mock()
         api.histories.return_value = self.history(original)
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
         comment_id, body = api.edit_comment.call_args.args
         diff_line = original['body'].split('\n\n', 1)[0].split('\n')[1]
         self.assertEqual(body.split('\n\n', 1)[0].split('\n')[1], diff_line, 'diff history byte for byte')
@@ -2174,7 +2186,7 @@ class StaleMarkTests(unittest.TestCase):
         api = Mock()
         api.histories.return_value = self.history(holder, older)
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
         self.assertEqual([c.args[0] for c in api.edit_comment.call_args_list], [50])
 
     def test_a_record_this_controller_refreshed_is_set_aside(self):
@@ -2210,13 +2222,13 @@ class StaleMarkTests(unittest.TestCase):
         api.histories.return_value = self.history(self.held())
         api.edit_comment.side_effect = main.GitHubError('no')
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
         api.set_label.assert_not_called()
         api.remove_checklist.assert_not_called()
         api = Mock()
         api.histories.return_value = self.history(self.held())
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
         names = [c[0] for c in api.mock_calls if c[0] in ('edit_comment', 'set_label')]
         self.assertEqual(names[0], 'edit_comment')
 
@@ -2224,12 +2236,12 @@ class StaleMarkTests(unittest.TestCase):
         api = Mock()
         api.histories.return_value = self.history(self.held())
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['ready-for-human'], 'x')], apply=True)
         done = dict(self.held(), body=api.edit_comment.call_args.args[1])
         api = Mock()
         api.histories.return_value = self.history(done)
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['waiting-bots'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['waiting-bots'], 'x')], apply=True)
         api.edit_comment.assert_not_called()
         api.set_label.assert_called_once()
 
@@ -2239,19 +2251,19 @@ class StaleMarkTests(unittest.TestCase):
         api.histories.return_value = self.history(dict(id=9, user='github-actions[bot]', created_at=NOW, updated_at=NOW,
                                                        body=GitHub.state_comment_body(dict(record, number=999), main.POINTER)))
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['waiting-bots'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['waiting-bots'], 'x')], apply=True)
         api.delete_comment.assert_not_called()
 
     def test_a_governed_pull_request_is_never_touched(self):
         api = Mock()
-        main.clear_marks(api, self.policy, [self.pr('v4.2-dev', ['waiting-bots'], 'x')], apply=True)
+        self.clear_marks(api, [self.pr('v4.2-dev', ['waiting-bots'], 'x')], apply=True)
         api.set_label.assert_not_called()
         api.remove_checklist.assert_not_called()
 
     def test_labels_that_are_not_ours_are_left_alone(self):
         api = Mock()
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['enhancement', 'bug'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['enhancement', 'bug'], 'x')], apply=True)
         api.set_label.assert_not_called()
         api.remove_checklist.assert_not_called()
 
@@ -2261,7 +2273,7 @@ class StaleMarkTests(unittest.TestCase):
         # controller does not govern, they are somebody else's labels.
         api = Mock(); api.comments.return_value = []
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['waiting-build', 'ready-to-merge'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['waiting-build', 'ready-to-merge'], 'x')], apply=True)
         api.set_label.assert_not_called()
 
     def test_a_retired_name_goes_with_the_marks_beside_it(self):
@@ -2271,7 +2283,7 @@ class StaleMarkTests(unittest.TestCase):
         # with no checklist beside it, which reads as a verdict and is not one.
         api = Mock(); api.histories.return_value = self.history()
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['waiting-bots', 'ready-to-merge'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['waiting-bots', 'ready-to-merge'], 'x')], apply=True)
         self.assertEqual(sorted(c.args[1] for c in api.set_label.call_args_list), ['ready-to-merge', 'waiting-bots'])
 
     def test_a_retired_name_alone_is_swept_where_the_record_says_it_is_ours(self):
@@ -2287,7 +2299,7 @@ class StaleMarkTests(unittest.TestCase):
                                           body=GitHub.state_comment_body(record, main.POINTER))]
         api.histories.return_value = self.history(*api.comments.return_value)
         with patch('sys.stderr', new_callable=io.StringIO):
-            main.clear_marks(api, self.policy, [self.pr('feature', ['ready-to-merge'], 'x')], apply=True)
+            self.clear_marks(api, [self.pr('feature', ['ready-to-merge'], 'x')], apply=True)
         self.assertEqual([c.args[1] for c in api.set_label.call_args_list], ['ready-to-merge'])
         api.delete_comment.assert_not_called()
         self.assertEqual(api.edit_comment.call_args.args[0], 7)
@@ -2295,7 +2307,7 @@ class StaleMarkTests(unittest.TestCase):
     def test_a_preview_run_says_what_it_would_clear_and_writes_nothing(self):
         api = Mock()
         with patch('sys.stderr', new_callable=io.StringIO) as err:
-            main.clear_marks(api, self.policy, [self.pr('feature', ['waiting-bots'], 'x')], apply=False)
+            self.clear_marks(api, [self.pr('feature', ['waiting-bots'], 'x')], apply=False)
         api.set_label.assert_not_called()
         self.assertIn('#4660', err.getvalue())
 

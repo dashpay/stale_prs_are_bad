@@ -55,6 +55,9 @@ class RunTests(unittest.TestCase):
                       'state': 'ready-for-human', 'status': 'pending', 'blockers': [], 'reviewers': [],
                       'objectors': [], 'areas': [], 'approvals': [], 'ready_since': None}
                      for n in (1, 2)]
+        self.api = Mock()
+        self.api.pull.side_effect = lambda n: dict(self.prs[n-1], state='open', base='v4.2-dev')
+        self.api.open_prs.return_value = self.prs
         self.events = []
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
@@ -94,7 +97,7 @@ class RunTests(unittest.TestCase):
                 patch.object(main, 'evaluate_snapshots', return_value=copy.deepcopy(self.rows)), \
                 patch.object(main, 'publish', side_effect=published), \
                 patch.object(main, 'clear_marks'), \
-                patch.object(main, 'GitHub', return_value=Mock()), \
+                patch.object(main, 'GitHub', return_value=self.api), \
                 patch.object(push, 'write', side_effect=write), \
                 patch('sys.stdout', self.stdout), patch('sys.stderr', self.stderr):
             try:
@@ -124,6 +127,13 @@ class RunTests(unittest.TestCase):
         self.assertIn('#2', str(outcome))
         self.assertIn('push', self.events)
         self.assertTrue(self.file.exists())
+
+    def test_failure_recovery_skips_a_head_whose_scope_cannot_be_verified(self):
+        self.api.pull.side_effect = main.GitHubError("Stack membership unavailable")
+        def fail(pr):
+            raise main.GitHubError("Incomplete pre-write identity")
+        self.assertIsInstance(self.sync(publish=fail), main.GitHubError)
+        self.api.post_status.assert_not_called()
 
     def test_a_pull_request_whose_status_failed_is_left_to_the_last_snapshot(self):
         # Its head now says error. Handing over the verdict the run could not
@@ -207,7 +217,7 @@ class ReconciliationTests(unittest.TestCase):
                 dict(row, number=2, head=prs[2]['head'], title='PR 2', state='draft', status='pending')]
         api = Mock()
         api.pull.side_effect = lambda number: copy.deepcopy(prs[number])
-        api.open_prs.side_effect = lambda: copy.deepcopy(list(prs.values()))
+        api.open_prs.side_effect = lambda **_scope: copy.deepcopy(list(prs.values()))
         api.histories.side_effect = lambda numbers: {n: dict(comments=copy.deepcopy(prs[n]['comments']), lifecycle_at=None)
                                                    for n in numbers}
         api.snapshot.side_effect = lambda number, *args, **kwargs: (

@@ -143,7 +143,7 @@ def author_histories(api, policy, prs, known_numbers=()):
             loaded.append(found)
     if uncertain:
         try:
-            present = {p['number'] for p in api.open_prs()}
+            present = {p['number'] for p in api.open_prs(inventory_only=True)}
         except GitHubError:
             present = {p['number'] for p in uncertain}
         for pr in uncertain:
@@ -159,10 +159,9 @@ def author_histories(api, policy, prs, known_numbers=()):
 def collect(api, policy, number=None, apply=False, reconcile_author=False, batch_size=None,
             waiting_on_build=False, author=None, numbers=None, failure_scope='event'):
     """Load global admission history, then full evidence for requested PRs."""
-    prs = api.open_prs()
-    selected = [p for p in prs if governs(policy, trunk(p))]
-    if author:
-        selected = [p for p in prs if p['author'].casefold() == author.casefold()]
+    prs = api.open_prs(stack_author=author)
+    selected = ([p for p in prs if p['author'].casefold() == author.casefold()] if author else
+                [p for p in prs if governs(policy, trunk(p))])
     batch_numbers = None
     if batch_size is not None:
         if number is not None:
@@ -276,7 +275,7 @@ def _mark_unreadable(api, policy, pr):
     try:
         current = api.pull(pr['number'])
         if current['state'] == 'open' and governs(policy, trunk(current)):
-            if any(p['number'] != current['number'] and p['head'] == current['head'] for p in api.open_prs()):
+            if any(p['number'] != current['number'] and p['head'] == current['head'] for p in api.open_prs(inventory_only=True)):
                 return
             api.post_status(current['head'], 'error', 'Incomplete policy evidence; reconciliation required')
     except GitHubError:
@@ -366,7 +365,11 @@ def clear_marks(api, policy, prs, apply=False):
             continue
         # The record goes first: if it cannot be written, the marks stay and
         # the next sweep comes back to it.
-        if not _set_aside_record(api, pr):
+        current = api.pull(pr['number'])
+        if (not same_pr_identity(current, pr) or current.get('labels') != pr.get('labels')
+                or current.get('body') != pr.get('body')):
+            continue
+        if not _set_aside_record(api, current):
             continue
         for label in stale:
             try:
@@ -850,6 +853,11 @@ def _hours_since(iso, now):
     return (b - a).total_seconds() / 3600
 
 
+def same_pr_identity(current, snapshot):
+    return all(current.get(key) == snapshot.get(key)
+               for key in ('head', 'base', 'stack_base', 'base_sha', 'draft', 'state'))
+
+
 def nudge(api, pr, result, allowance):
     """Ask a bot to look at this head, at most once per head and a few per run.
 
@@ -862,7 +870,7 @@ def nudge(api, pr, result, allowance):
         if posted >= allowance:
             break
         current = api.pull(pr['number'])
-        if current['state'] != 'open' or current['head'] != pr['head']:
+        if current['state'] != 'open' or not same_pr_identity(current, pr):
             break
         marker = f"{NUDGE_MARKER} bot={bot} sha={pr['head']} -->"
         body = (f"{marker}\n@{bot} review\n\n"
@@ -927,7 +935,7 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
                 and policy_indexed(policy, p, known_numbers)]
 
     def admission_valid(expected):
-        current_prs = api.open_prs()
+        current_prs = api.open_prs(stack_author=pr['author'])
         if context_fingerprint(indexed(current_prs), pr['author']) != context:
             return False
         # Only this author's histories can change this PR's admission decision.
@@ -943,11 +951,8 @@ def publish(api, policy, pr, result, context_prs, apply=False, candidates=None, 
         if confirmed is not None:
             confirmed.add(pr['number'])
 
-    identity = ('head', 'base', 'stack_base', 'base_sha', 'draft', 'state')
-
     def identity_matches():
-        current = api.pull(pr['number'])
-        return all(current.get(k) == pr.get(k) for k in identity)
+        return same_pr_identity(api.pull(pr['number']), pr)
 
     if not identity_matches():
         return
@@ -1457,10 +1462,7 @@ def run(argv=None):
                                 candidate['controller_state'] = reservation_writes[pr['number']]
                 print(f"PR #{pr['number']}: {error}", file=sys.stderr)
                 if apply:
-                    try:
-                        api.post_status(pr['head'], 'error', 'Policy reconciliation failed; inspect workflow log')
-                    except GitHubError:
-                        print(f"PR #{pr['number']}: unable to publish the failure either", file=sys.stderr)
+                    _mark_unreadable(api, policy, pr)
         published_rows.append(result)
     rows = published_rows
     if args.command == 'sync':
