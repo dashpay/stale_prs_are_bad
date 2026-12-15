@@ -1405,19 +1405,47 @@ class GitHub:
         self.request("PATCH", f"{self.root}/pulls/{number}", {"body": (head.rstrip() + tail).rstrip()})
         return True
 
-    def latest_state_from_status(self, head):
-        """The state this controller last published for `head`, from the commit status.
-
-        For a pull request that has no record comment yet — a state reached
-        before any move was announced — the status is the only trace, and it
-        is this controller's own, posted under one of its identities.
-        """
-        mine = [item for item in self._head_statuses(head)
-                if item.get("context") == "PR Hygiene"
-                and is_engine((item.get("creator") or {}).get("login"))]
-        if not mine:
-            return None
-        return max(mine, key=lambda item: (item.get("created_at") or "", item.get("id") or 0)).get("description")
+    def policy_statuses(self, heads):
+        """Latest public PR Hygiene status per commit. Omit unreadable commits."""
+        owner, repo = self.repo.split('/')
+        unique = sorted(set(heads))
+        statuses = {}
+        for start in range(0, len(unique), 50):
+            batch = unique[start:start + 50]
+            if any(not re.fullmatch('[0-9a-f]{40}', head) for head in batch):
+                raise GitHubError('Invalid policy status head')
+            fields = ' '.join(f'h{i}: object(oid:"{head}") {{ ...statusFields }}' for i, head in enumerate(batch))
+            query = ('query($owner:String!, $repo:String!) { repository(owner:$owner, name:$repo) {'
+                     + fields + '} } fragment statusFields on Commit { oid status { context(name:"PR Hygiene") '
+                     '{ state description creator { __typename login } } } }')
+            reply = self.request('POST', 'graphql', {'query': query, 'variables': {'owner': owner, 'repo': repo}})
+            repository = ((reply or {}).get('data') or {}).get('repository')
+            if not isinstance(repository, dict):
+                raise GitHubError('Could not read policy statuses')
+            failed = set()
+            for error in reply.get('errors') or []:
+                path = error.get('path') if isinstance(error, dict) else None
+                if not isinstance(path, list) or len(path) < 2 or path[0] != 'repository':
+                    raise GitHubError('Could not read policy statuses')
+                failed.add(path[1])
+            for i, head in enumerate(batch):
+                alias = f'h{i}'
+                commit = repository.get(alias)
+                if alias in failed or not commit or commit.get('oid') != head or 'status' not in commit:
+                    print(f'Commit {head}: policy status unavailable', file=sys.stderr)
+                    continue
+                status = commit['status']
+                if status is None or ('context' in status and status['context'] is None):
+                    statuses[head] = None
+                    continue
+                context = status.get('context') or {}
+                creator = context.get('creator')
+                if creator and is_engine(_graphql_login(creator)) and context.get('state'):
+                    statuses[head] = (context['state'].lower(), context.get('description') or '')
+                elif creator:
+                    # A foreign context cannot establish our verdict for the current record.
+                    statuses[head] = ('foreign', '')
+        return statuses
 
     def set_checklist(self, number, block):
         """Put this controller's block at the end of the description, and nothing else.

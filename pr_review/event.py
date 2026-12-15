@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .github import MANKI_APP, GitHub, GitHubError, current_checklist
-from .main import periodic_batch, load_histories, BUILD_SCAN_SIZE, BUILD_SCAN_SECONDS
+from .main import frequent_scan_batch, periodic_batch, load_histories
 from .policy import STATE_LABELS, governs, trunk, validate_policy
 from .registry import POLICIES, entry_for, load_registry, policy_path
 from .main import run
@@ -23,10 +23,7 @@ def selections(kind, event):
     if kind == 'schedule':
         fired = event.get('schedule')
         if fired == BUILD_SCAN_CRON:
-            # A build turning green raises no event this controller hears, so
-            # the pull requests already waiting on one are looked at between
-            # sweeps. Nothing is recorded as waiting where writes are off, so
-            # there is nothing for this to find.
+            # Build completions and deferred publications need another writer between sweeps.
             if os.environ.get('PR_REVIEW_AUTOMATION_ENABLED') != 'true':
                 return []
             return [['--waiting-on-build']]
@@ -104,9 +101,7 @@ def discover(api, policy, kind, event, selected=None):
             targets.extend(periodic_batch(listing, int(selection[1])))
         elif selection == ["--waiting-on-build"]:
             histories = load_histories(api, [p for p in listing if governs(policy, trunk(p))])
-            waiting = [p for p in histories if ((p.get("controller_state") or {}).get("state")
-                       or api.latest_state_from_status(p["head"])) == "waiting-build"]
-            targets.extend(periodic_batch(waiting, BUILD_SCAN_SIZE, cadence=BUILD_SCAN_SECONDS))
+            targets.extend(frequent_scan_batch(api, histories))
         else:
             targets.extend(listing)
     grouped = {}
