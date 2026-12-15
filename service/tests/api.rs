@@ -564,7 +564,7 @@ async fn slack_gets_its_own_layout_of_both_digests() {
         "{dm}"
     );
     // #3000 carries `priority: critical`; #7000 `priority: high` is not marked.
-    let critical = "|platform#3000> [critical] Docs: clarify…";
+    let critical = "|platform#3000> [critical] Docs: clarify mempool ordering";
     let team = text_body(get(&app, "/api/v1/digest?format=slack").await).await;
     let blocks = text_body(get(&app, "/api/v1/people/alice?format=slack-blocks").await).await;
     let blocks: Value = serde_json::from_str(&blocks).unwrap();

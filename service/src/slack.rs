@@ -15,6 +15,7 @@ use crate::view::View;
 use chrono::{DateTime, Utc};
 use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, Priority, SinceBasis, Stage};
 use serde_json::{json, Value};
+use std::ops::Range;
 
 /// The number of PRs initially visible in a personal digest section.
 const SECTION_ITEMS: usize = 3;
@@ -74,24 +75,45 @@ fn title_within(title: &str, max: usize) -> String {
 const CRITICAL_MARKER: &str = "[critical] ";
 
 /// A PR's listed title, marked when its priority is critical. The marker
-/// takes its room from the title itself: a marked title is no longer than
-/// the same title unmarked, so rows pack into the same sections and every
-/// message budget holds exactly as without the marker. A title too short to
-/// share its room is replaced by the bare `[critical]`; only one under ten
-/// characters is then longer, by at most nine.
+/// takes its room from the title's own length limit, so a marked title is
+/// never longer than the longest unmarked one. In a disclosure, where rows
+/// are packed into sections, `marked_titles` gives the shorter forms that
+/// keep the packing the unmarked rows would have.
 fn listed_title(pr: &PrOut) -> String {
-    let plain = short_title(&pr.title);
-    if pr.priority != Some(Some(Priority::Critical)) {
-        return plain;
+    if is_critical(pr) {
+        let room = TITLE_CHARS - CRITICAL_MARKER.chars().count();
+        format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room))
+    } else {
+        short_title(&pr.title)
     }
-    let budget = plain.chars().count();
-    let marker = CRITICAL_MARKER.chars().count();
-    // Cleaning can lengthen a title, so the cut is checked after it.
-    (0..=budget.saturating_sub(marker))
+}
+
+fn is_critical(pr: &PrOut) -> bool {
+    pr.priority == Some(Some(Priority::Critical))
+}
+
+/// The forms a listed title can take, each shorter than the one before:
+/// the listed title, then for a critical PR its marked title cut ever
+/// shorter, the bare marker, and last the unmarked title when that is
+/// shorter still.
+fn marked_titles(pr: &PrOut) -> Vec<String> {
+    let mut titles = vec![listed_title(pr)];
+    if !is_critical(pr) {
+        return titles;
+    }
+    let shorter = (0..TITLE_CHARS - CRITICAL_MARKER.chars().count())
         .rev()
         .map(|room| format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room)))
-        .find(|marked| marked.chars().count() <= budget)
-        .unwrap_or_else(|| CRITICAL_MARKER.trim_end().to_string())
+        .chain([
+            CRITICAL_MARKER.trim_end().to_string(),
+            short_title(&pr.title),
+        ]);
+    for title in shorter {
+        if title.chars().count() < titles[titles.len() - 1].chars().count() {
+            titles.push(title);
+        }
+    }
+    titles
 }
 
 /// Whole hours under a day, whole days from a day on.
@@ -670,17 +692,13 @@ impl List<'_> {
                 format!("{label}{}", e.line.strip_prefix("• ").unwrap_or(&e.line))
             }
         };
-        let decorated: Vec<_> = ordered.into_iter().map(decorate).collect();
-        let packed = overflow_blocks(decorated.iter().map(String::as_str), room, children_limit);
+        let decorated: Vec<_> = ordered.into_iter().map(|e| (e.pr, decorate(e))).collect();
+        let packed = pack_marked(&decorated, room, children_limit);
         if grouped && packed.1 < entries.len() {
             // Repack in the original order so a younger layer cannot displace
             // an older PR. The digest-wide compact pass compares link counts.
-            let chronological: Vec<_> = entries.iter().map(decorate).collect();
-            return overflow_blocks(
-                chronological.iter().map(String::as_str),
-                room,
-                children_limit,
-            );
+            let chronological: Vec<_> = entries.iter().map(|e| (e.pr, decorate(e))).collect();
+            return pack_marked(&chronological, room, children_limit);
         }
         packed
     }
@@ -799,43 +817,99 @@ fn text_block(text: &str) -> Value {
     json!({"type": "section", "expand": true, "text": {"type": "mrkdwn", "text": text, "verbatim": true}})
 }
 
-/// Pack whole rows so a truncation cannot split a PR link or an escape.
-fn overflow_blocks<'a>(
-    rows: impl IntoIterator<Item = &'a str>,
-    mut room: usize,
+/// Pack disclosure rows into the sections their unmarked forms fill, so a
+/// critical marker never moves a row into another section or out of the
+/// disclosure. Markers stay whole while they fit; a section they push past
+/// Slack's limit, or sections past `room`, give back characters from their
+/// longest marked titles first, down to the unmarked title if need be.
+fn pack_marked(
+    rows: &[(&PrOut, String)],
+    room: usize,
     children_limit: usize,
 ) -> (Vec<Value>, usize) {
-    let mut children = Vec::new();
-    let mut chunk = String::new();
-    let mut length = 0;
-    let mut included = 0;
-    for row in rows {
-        let size = row.chars().count();
+    // Per row: its forms, longest first, as (line, size, title size); and
+    // the size of its unmarked form, which the last form never exceeds.
+    let mut forms: Vec<Vec<(String, usize, usize)>> = Vec::new();
+    let mut unmarked = Vec::new();
+    for (pr, line) in rows {
+        let link = pr_link(pr);
+        let titles = marked_titles(pr);
+        let anchor = format!("{link} {}", titles[0]);
+        let with = |title: &str| line.replacen(&anchor, &format!("{link} {title}"), 1);
+        unmarked.push(with(&short_title(&pr.title)).chars().count());
+        forms.push(
+            titles
+                .iter()
+                .map(|t| {
+                    let line = with(t);
+                    let size = line.chars().count();
+                    (line, size, t.chars().count())
+                })
+                .collect(),
+        );
+    }
+    let chunks = pack(&unmarked, room, children_limit);
+    let included = chunks.last().map_or(0, |c| c.end);
+    let mut level = vec![0; included];
+    loop {
+        let lens: Vec<usize> = chunks
+            .iter()
+            .map(|c| c.clone().map(|i| forms[i][level[i]].1).sum::<usize>() + 2 * (c.len() - 1))
+            .collect();
+        let scope = match chunks.iter().zip(&lens).find(|(_, &l)| l > SECTION_CHARS) {
+            Some((c, _)) => c.clone(),
+            None if lens.iter().sum::<usize>() > room => 0..included,
+            None => break,
+        };
+        let Some(i) = scope
+            .filter(|&i| level[i] + 1 < forms[i].len())
+            .max_by_key(|&i| forms[i][level[i]].2)
+        else {
+            break;
+        };
+        level[i] += 1;
+    }
+    let children = chunks
+        .into_iter()
+        .map(|c| {
+            let rows: Vec<&str> = c.map(|i| forms[i][level[i]].0.as_str()).collect();
+            text_block(&rows.join("\n\n"))
+        })
+        .collect();
+    (children, included)
+}
+
+/// Which rows, by size, go into each section: whole rows, so a cut can
+/// never split a PR link or an escape, in order, each section within
+/// Slack's limit and all of them within `room`, sections joined by a blank
+/// line.
+fn pack(sizes: &[usize], mut room: usize, children_limit: usize) -> Vec<Range<usize>> {
+    let mut chunks = Vec::new();
+    let (mut start, mut end, mut length) = (0, 0, 0);
+    for &size in sizes {
         if size > SECTION_CHARS || size > room {
             break;
         }
         if length > 0 && (length + 2 + size > SECTION_CHARS || size + 2 > room) {
-            children.push(text_block(&chunk));
-            chunk.clear();
+            chunks.push(start..end);
+            start = end;
             length = 0;
-            if children.len() == children_limit {
-                break;
+            if chunks.len() == children_limit {
+                return chunks;
             }
         }
         if length > 0 {
-            chunk.push_str("\n\n");
             length += 2;
             room -= 2;
         }
-        chunk.push_str(row);
         length += size;
         room -= size;
-        included += 1;
+        end += 1;
     }
-    if !chunk.is_empty() {
-        children.push(text_block(&chunk));
+    if end > start {
+        chunks.push(start..end);
     }
-    (children, included)
+    chunks
 }
 
 /// Compact text and disclosures have independent limits. Within either one,
@@ -1124,51 +1198,66 @@ mod tests {
         );
     }
 
-    /// The marker takes its room from the title itself: a marked title is
-    /// no longer than the same title unmarked, escapes included, and only
-    /// `critical` is marked. A title with no room to share is the bare
-    /// marker, which outgrows only a title under ten characters.
+    /// A listed critical title keeps its words and the marker within the
+    /// title limit; only `critical` is marked. Its shorter forms, for a
+    /// packed disclosure, shrink step by step and end no longer than the
+    /// unmarked title.
     #[test]
-    fn a_critical_title_is_no_longer_than_the_same_title_unmarked() {
+    fn a_critical_title_stays_readable_and_has_shorter_forms_for_packing() {
         let view = fixture_view();
         let mut pr = pr_in(&view, 1, "review", 1, "ok");
         let titles = [
             LONG.to_string(),
             "x".repeat(200),
             "word ".repeat(40),
-            "Rework mempool ordering of the queued tx set 1001x".into(),
             "a < b && c > d: escapes grow when cleaned, & & & & & & &".into(),
             "Docs: clarify mempool ordering".into(),
-            "fix: twelve chars".into(),
+            "fix: short".into(),
+            "fix: a".into(),
         ];
         for title in &titles {
             pr.title = title.clone();
             pr.priority = Some(Some(Priority::Critical));
             let marked = listed_title(&pr);
             assert!(marked.starts_with(CRITICAL_MARKER), "{marked}");
-            assert!(
-                marked.chars().count() <= short_title(title).chars().count(),
-                "{marked} vs {}",
-                short_title(title)
-            );
+            if !title.contains(['<', '>', '&']) {
+                assert!(marked.chars().count() <= TITLE_CHARS + 1, "{marked}");
+            }
+            let forms = marked_titles(&pr);
+            assert_eq!(forms[0], marked);
+            let sizes: Vec<_> = forms.iter().map(|t| t.chars().count()).collect();
+            assert!(sizes.windows(2).all(|w| w[1] < w[0]), "{forms:?}");
+            assert!(sizes[sizes.len() - 1] <= short_title(title).chars().count());
             for other in [None, Some(None), Some(Some(Priority::High))] {
                 pr.priority = other;
                 assert_eq!(listed_title(&pr), short_title(title));
+                assert_eq!(marked_titles(&pr), vec![short_title(title)]);
             }
         }
         pr.priority = Some(Some(Priority::Critical));
         for (title, marked) in [
-            ("fix: twelve chars", "[critical] …"),
+            ("fix: short", "[critical] short"),
             (
                 "Docs: clarify mempool ordering",
-                "[critical] Docs: clarify…",
+                "[critical] Docs: clarify mempool ordering",
             ),
-            ("fix: ten chars", "[critical]"),
-            ("fix: short", "[critical]"),
         ] {
             pr.title = title.into();
             assert_eq!(listed_title(&pr), marked);
         }
+        pr.title = "fix: short".into();
+        assert_eq!(
+            marked_titles(&pr),
+            [
+                "[critical] short",
+                "[critical] sho…",
+                "[critical] sh…",
+                "[critical] s…",
+                "[critical] …",
+                "[critical]",
+                "short"
+            ]
+        );
     }
 
     #[test]
@@ -1199,7 +1288,7 @@ mod tests {
             text.contains(
                 "\n*Reviews you owe (1)* oldest first\n\
                  • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-                 [critical] Docs: clarify…\n  waiting 2d · your part: files with no dedicated owner \
+                 [critical] Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
                  (you or QuantumExplorer) · re-review or resolve your objection\n"
             ),
             "{text}"
@@ -1303,12 +1392,9 @@ mod tests {
     #[test]
     fn packed_rows_can_use_the_entire_remaining_character_budget() {
         for (first, second) in [(2500, 1500), (400, 500)] {
-            let a = "a".repeat(first);
-            let b = "b".repeat(second);
-            let (children, included) =
-                overflow_blocks([a.as_str(), b.as_str()], first + second, 10);
-            assert_eq!(included, 2);
-            assert_eq!(children.len(), 2);
+            let chunks = pack(&[first, second], first + second, 10);
+            assert_eq!(chunks.last().unwrap().end, 2);
+            assert_eq!(chunks.len(), 2);
         }
     }
 
@@ -1528,11 +1614,13 @@ mod tests {
             disclosure(after["blocks"].as_array().unwrap())["title"]["text"],
             "25 more queued PRs"
         );
+        assert!(old[0].chars().count() + 25 * CRITICAL_MARKER.len() > SECTION_CHARS);
         for (old, new) in old.iter().zip(&new) {
             assert_eq!(links(old), links(new));
             assert!(titled(new).iter().all(|(_, marked)| *marked), "{new}");
-            assert!(new.chars().count() <= old.chars().count(), "{new}");
+            assert!(new.chars().count() <= SECTION_CHARS, "{new}");
         }
+        // Outside the disclosure nothing is packed: every title is whole.
         for (old, new) in [
             (
                 before["text"].as_str().unwrap(),
@@ -1541,16 +1629,75 @@ mod tests {
             (plain_before.as_str(), plain_after.as_str()),
         ] {
             assert_eq!(links(old), links(new));
-            assert!(new.chars().count() <= old.chars().count());
+            assert!(new.contains("[critical] Rework mempool ordering of the queued tx set 1001x"));
         }
-        for (b, a) in before["blocks"]
-            .as_array()
+    }
+
+    /// Astra's mixed case: 24 hidden rows of 56-character titles fill a
+    /// section to just under Slack's limit, and the 25th, `fix: short`, is
+    /// critical. The section still holds all 25 links: the marker gives way
+    /// in the disclosure, while the same title keeps `[critical] short`
+    /// wherever there is room.
+    #[test]
+    fn a_marker_that_would_overflow_a_full_section_gives_way_only_there() {
+        let mut view = fixture_view();
+        view.prs = (1001..=1028)
+            .map(|n| {
+                let mut pr = pr_in(&view, n, "queued", 0, "ok");
+                pr.title = "x".repeat(56);
+                pr.stack = None;
+                pr
+            })
+            .collect();
+        view.prs[27].title = "fix: short".into();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {}, "owes": [],
+            "authored": (1001..=1028).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let section = |m: &Value| -> Vec<String> {
+            disclosure(m["blocks"].as_array().unwrap())["child_blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"]["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let before = section(&person_blocks(&view, &me, BOARD));
+        assert_eq!(before.len(), 1);
+        let size = before[0].chars().count();
+        assert!(
+            size <= SECTION_CHARS && size + CRITICAL_MARKER.len() > SECTION_CHARS,
+            "{size}"
+        );
+        view.prs[27].priority = Some(Some(Priority::Critical));
+        let message = person_blocks(&view, &me, BOARD);
+        within_slack_limits(&message);
+        let after = section(&message);
+        assert_eq!(after.len(), 1, "still one packed section");
+        assert!(after[0].chars().count() <= SECTION_CHARS);
+        assert_eq!(links(&after[0]), (1004..=1028).collect::<Vec<_>>());
+        // With a whole section of room, the same PR keeps its title.
+        view.prs.truncate(4);
+        for i in [0, 3] {
+            view.prs[i].title = "fix: short".into();
+            view.prs[i].priority = Some(Some(Priority::Critical));
+        }
+        let roomy = person_blocks(&view, &me, BOARD);
+        let hidden = blocks_text(roomy["blocks"].as_array().unwrap());
+        assert!(
+            hidden.contains("|platform#1004> [critical] short"),
+            "{hidden}"
+        );
+        let text = person(&view, &me, BOARD);
+        assert!(
+            text.contains("|platform#1001> [critical] short\n"),
+            "{text}"
+        );
+        assert!(roomy["text"]
+            .as_str()
             .unwrap()
-            .iter()
-            .zip(after["blocks"].as_array().unwrap())
-        {
-            assert!(block_chars(a) <= block_chars(b));
-        }
+            .contains("|platform#1001> [critical] short\n"));
     }
 
     /// A critical stack layer keeps its layer label and its stack, in the
@@ -2165,7 +2312,7 @@ mod tests {
             \n\
             *Oldest late*\n\
             • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-            [critical] Docs: clarify… · review 2d · QuantumExplorer, alice\n\
+            [critical] Docs: clarify mempool ordering · review 2d · QuantumExplorer, alice\n\
             • <https://github.com/dashpay/platform/pull/7000|platform#7000> \
             handle empty payload gracefully · bots 1d · the bots\n\
             \n\
