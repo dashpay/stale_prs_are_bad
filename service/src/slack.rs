@@ -232,6 +232,7 @@ struct Entry<'a> {
     line: String,
 }
 
+#[derive(Clone, Copy)]
 enum PersonalList {
     Reviews,
     Actions,
@@ -428,7 +429,7 @@ fn build_personal<'a>(
     }
 }
 
-impl PersonalDigest<'_> {
+impl<'a> PersonalDigest<'a> {
     fn text(&self, limit: usize) -> String {
         let mut out = self.head.clone();
         for list in &self.lists {
@@ -466,28 +467,58 @@ impl PersonalDigest<'_> {
         None
     }
 
+    #[cfg(test)]
     fn accessible_text(&self) -> String {
         self.full_text().unwrap_or_else(|| self.compact_text())
     }
 
     fn compact_text(&self) -> String {
-        for n in (1..=SECTION_ITEMS).rev() {
-            let compact = self.text(n);
-            if compact.chars().count() <= FALLBACK_CHARS {
-                return compact;
-            }
+        self.text(self.compact_limit())
+    }
+
+    /// The most rows per list, three at most, that keep the text within the
+    /// sender's limit.
+    fn compact_limit(&self) -> usize {
+        (1..=SECTION_ITEMS)
+            .rev()
+            .find(|&n| self.text(n).chars().count() <= FALLBACK_CHARS)
+            .unwrap_or(0)
+    }
+
+    /// This digest with every critical title unmarked.
+    fn unmarked(&self) -> PersonalDigest<'a> {
+        PersonalDigest {
+            grouped: self.grouped,
+            head: self.head.clone(),
+            foot: self.foot.clone(),
+            lists: self
+                .lists
+                .iter()
+                .map(|l| List {
+                    heading: l.heading.clone(),
+                    kind: l.kind,
+                    items: l
+                        .items
+                        .iter()
+                        .map(|e| Entry {
+                            pr: e.pr,
+                            line: unmarked_line(e.pr, &e.line),
+                        })
+                        .collect(),
+                })
+                .collect(),
         }
-        self.text(0)
     }
 
     #[cfg(test)]
     fn blocks(&self, fallback: &str) -> Vec<Value> {
-        self.message(fallback).0
+        self.message(fallback, fallback).0
     }
 
     /// The blocks and the fallback text to send with them: `fallback`, or
-    /// the same text unmarked when its markers would cost a disclosure room.
-    fn message(&self, fallback: &str) -> (Vec<Value>, String) {
+    /// `plain_fallback`, the same layout unmarked, when its markers would
+    /// cost a disclosure room.
+    fn message(&self, fallback: &str, plain_fallback: &str) -> (Vec<Value>, String) {
         let head = self.head.trim_end();
         let foot = self.foot.trim();
         if [head, foot]
@@ -525,7 +556,6 @@ impl PersonalDigest<'_> {
             );
             previews.push(preview);
         }
-        let plain_fallback = self.unmarked_text(fallback);
         let mut blocks = vec![text_block(head)];
         let hidden_count: usize = self
             .lists
@@ -580,12 +610,12 @@ impl PersonalDigest<'_> {
             // their unmarked room.
             let (shown, text) = [
                 (marked_shown, fallback),
-                (plain_shown, fallback),
-                (plain_shown, plain_fallback.as_str()),
+                (marked_shown, plain_fallback),
+                (plain_shown, plain_fallback),
             ]
             .into_iter()
             .find(|(shown, text)| shown + text.chars().count() <= left)
-            .unwrap_or((plain_shown, plain_fallback.as_str()));
+            .unwrap_or((plain_shown, plain_fallback));
             let spare = left - shown - text.chars().count();
             let (overflow, count, _) = self.overflows(chars, slots, grouped, native, spare);
             if best.is_none() || count > best_count {
@@ -613,21 +643,6 @@ impl PersonalDigest<'_> {
         }
         blocks.extend(footer);
         (blocks, text)
-    }
-
-    /// `text` with every listed critical title unmarked.
-    fn unmarked_text(&self, text: &str) -> String {
-        let mut text = text.to_string();
-        for entry in self.lists.iter().flat_map(|l| &l.items) {
-            if is_critical(entry.pr) {
-                let link = pr_link(entry.pr);
-                text = text.replace(
-                    &format!("{link} {}", listed_title(entry.pr)),
-                    &format!("{link} {}", short_title(&entry.pr.title)),
-                );
-            }
-        }
-        text
     }
 
     /// Every list's disclosure and dashboard count within `chars` and
@@ -1062,27 +1077,59 @@ pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value 
         .flat_map(|s| &s.items)
         .any(|r| r.pr.stack.is_some())
     {
-        let (blocks, text) = plain.message(&plain.accessible_text());
+        let (text, plain_text) = fallback_texts(&plain, None);
+        let (blocks, text) = plain.message(&text, &plain_text);
         return json!({"blocks": blocks, "text": text});
     }
     let grouped = build_personal(view, person, dashboard, true);
-    let text = grouped
-        .full_text()
-        .or_else(|| plain.full_text())
-        .unwrap_or_else(|| {
-            let preview = grouped.text(SECTION_ITEMS);
-            if preview.chars().count() <= FALLBACK_CHARS {
-                preview
-            } else {
-                plain.compact_text()
-            }
-        });
-    let (blocks, text) = grouped.message(&text);
+    let (text, plain_text) = fallback_texts(&plain, Some(&grouped));
+    let (blocks, text) = grouped.message(&text, &plain_text);
     if !blocks.is_empty() {
         return json!({"blocks": blocks, "text": text});
     }
-    let (blocks, text) = plain.message(&plain.accessible_text());
+    let (text, plain_text) = fallback_texts(&plain, None);
+    let (blocks, text) = plain.message(&text, &plain_text);
     json!({"blocks": blocks, "text": text})
+}
+
+/// The accessible text sent with the blocks, marked and unmarked. Its
+/// layout — grouped or flat, every row or how many per list — is chosen on
+/// the unmarked digests, so a marker never costs the text a row; the marked
+/// text is that same layout, and only where it still fits the sender's
+/// limit, else the unmarked one.
+fn fallback_texts(plain: &PersonalDigest, grouped: Option<&PersonalDigest>) -> (String, String) {
+    let unmarked_plain = plain.unmarked();
+    let unmarked_grouped = grouped.map(PersonalDigest::unmarked);
+    let (use_grouped, limit) = fallback_layout(&unmarked_plain, unmarked_grouped.as_ref());
+    let (marked, unmarked) = match (grouped, &unmarked_grouped) {
+        (Some(g), Some(u)) if use_grouped => (g.text(limit), u.text(limit)),
+        _ => (plain.text(limit), unmarked_plain.text(limit)),
+    };
+    if marked.chars().count() <= FALLBACK_CHARS {
+        (marked, unmarked)
+    } else {
+        (unmarked.clone(), unmarked)
+    }
+}
+
+/// Which digest the accessible text uses (grouped or not) and how many rows
+/// per list: every row where they fit, else the grouped three, else as
+/// many as fit of the flat lists.
+fn fallback_layout(plain: &PersonalDigest, grouped: Option<&PersonalDigest>) -> (bool, usize) {
+    if let Some(g) = grouped {
+        if g.full_text().is_some() {
+            return (true, usize::MAX);
+        }
+        if plain.full_text().is_some() {
+            return (false, usize::MAX);
+        }
+        if g.text(SECTION_ITEMS).chars().count() <= FALLBACK_CHARS {
+            return (true, SECTION_ITEMS);
+        }
+    } else if plain.full_text().is_some() {
+        return (false, usize::MAX);
+    }
+    (false, plain.compact_limit())
 }
 
 /// Who a late PR waits on: its author on the author's move, else the
@@ -1910,7 +1957,81 @@ mod tests {
             assert_eq!(all(&after), all(&before), "{what}: no link dropped");
             assert_eq!(counts(&after), counts(&before), "{what}");
             assert!(blocks_text(after["blocks"].as_array().unwrap()).contains("> [critical] x"));
+            if marked.len() == reviews.len() {
+                // The visible rows keep their markers before the fallback.
+                let blocks = after["blocks"].as_array().unwrap();
+                let preview = blocks_text(
+                    &blocks[..blocks
+                        .iter()
+                        .position(|b| b["is_collapsible"] == true)
+                        .unwrap()],
+                );
+                for n in &visible {
+                    assert!(
+                        preview.contains(&format!("|platform#{n}> [critical] x")),
+                        "#{n}: {preview}"
+                    );
+                }
+            }
         }
+    }
+
+    /// The accessible text's layout is chosen on unmarked rows: where
+    /// markers would push three rows a list past the sender's limit, the
+    /// text keeps three unmarked rather than drop to two marked; where the
+    /// marked text fits, it is sent marked.
+    #[test]
+    fn markers_never_cost_the_accessible_text_a_row() {
+        let mut view = fixture_view();
+        view.prs = (1..=20)
+            .map(|n| {
+                let mut pr = pr_in(&view, n, "review", 1, "ok");
+                pr.title = "fix: short".into();
+                pr.priority = Some(Some(Priority::Critical));
+                pr
+            })
+            .collect();
+        let view = view;
+        let digest = |detail: usize| PersonalDigest {
+            grouped: false,
+            head: "Good morning\n".into(),
+            lists: (0..4)
+                .map(|l| List {
+                    heading: format!("List {l} (5)"),
+                    items: view.prs[l * 5..l * 5 + 5]
+                        .iter()
+                        .map(|pr| Entry {
+                            pr,
+                            line: personal_row(pr, &["d".repeat(detail)]),
+                        })
+                        .collect(),
+                    kind: PersonalList::Reviews,
+                })
+                .collect(),
+            foot: "\n<https://example.org|Open your page →>\n".into(),
+        };
+        let base = digest(1).unmarked().text(SECTION_ITEMS).chars().count();
+        // Twelve rows shown: grow each so three unmarked rows a list just fit.
+        let detail = 1 + (FALLBACK_CHARS - base) / 12;
+        let tight = digest(detail);
+        assert!(tight.unmarked().text(SECTION_ITEMS).chars().count() <= FALLBACK_CHARS);
+        assert!(tight.text(SECTION_ITEMS).chars().count() > FALLBACK_CHARS);
+        assert_eq!(
+            links(&tight.accessible_text()).len(),
+            8,
+            "marked alone drops a row a list"
+        );
+        let (text, plain) = fallback_texts(&tight, None);
+        assert_eq!(links(&plain).len(), 12);
+        assert_eq!(text, plain, "unmarked, keeping every row");
+        assert!(!text.contains("[critical]"));
+
+        let roomy = digest(detail - 12);
+        let (text, plain) = fallback_texts(&roomy, None);
+        assert_eq!(links(&text).len(), 12);
+        assert_eq!(titled(&text).iter().filter(|(_, m)| *m).count(), 12);
+        assert!(text.chars().count() <= FALLBACK_CHARS);
+        assert_eq!(links(&plain), links(&text));
     }
 
     /// A critical stack layer keeps its layer label and its stack, in the
