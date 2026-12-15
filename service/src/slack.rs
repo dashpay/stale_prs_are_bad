@@ -472,6 +472,7 @@ impl<'a> PersonalDigest<'a> {
         self.full_text().unwrap_or_else(|| self.compact_text())
     }
 
+    #[cfg(test)]
     fn compact_text(&self) -> String {
         self.text(self.compact_limit())
     }
@@ -1060,13 +1061,25 @@ fn pack(sizes: &[usize], mut room: usize, children_limit: usize) -> Vec<Range<us
 
 /// Compact text and disclosures have independent limits. Within either one,
 /// omit decoration before dropping a PR link that fits the existing message.
+/// The layout — the grouped three rows a list, else as many flat rows as
+/// fit — is chosen with every title unmarked, so a critical marker never
+/// costs a row; the text is sent marked when that layout still fits.
 pub fn person(view: &View, person: &PersonOut, dashboard: &str) -> String {
     let grouped = build_personal(view, person, dashboard, true);
-    let preview = grouped.text(SECTION_ITEMS);
-    if preview.chars().count() <= FALLBACK_CHARS {
-        return preview;
+    let unmarked = grouped.unmarked();
+    let (marked, unmarked) = if unmarked.text(SECTION_ITEMS).chars().count() <= FALLBACK_CHARS {
+        (grouped.text(SECTION_ITEMS), unmarked.text(SECTION_ITEMS))
+    } else {
+        let plain = build_personal(view, person, dashboard, false);
+        let unmarked = plain.unmarked();
+        let rows = unmarked.compact_limit();
+        (plain.text(rows), unmarked.text(rows))
+    };
+    if marked.chars().count() <= FALLBACK_CHARS {
+        marked
+    } else {
+        unmarked
     }
-    build_personal(view, person, dashboard, false).compact_text()
 }
 
 pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value {
@@ -1974,6 +1987,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The plain Slack DM chooses its layout on unmarked rows too: marking
+    /// every PR critical never costs it a link, and it keeps the markers
+    /// whenever that layout still fits the sender's limit.
+    #[test]
+    fn markers_never_cost_the_plain_dm_a_row() {
+        let base = fixture_view();
+        let me = |k: usize| -> PersonOut {
+            serde_json::from_value(json!({
+                "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
+                "owes": (1..=5).map(|n| json!({"pr": format!("dashpay/platform#{n}"),
+                    "areas": [{"area": "core", "others": ["o".repeat(k)]}], "rereview": false}))
+                    .collect::<Vec<_>>(),
+                "authored": (6..=20).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+            }))
+            .unwrap()
+        };
+        let view = |critical: bool| {
+            let mut view = base.clone();
+            view.prs = (1..=20)
+                .map(|n| {
+                    let stage = ["review", "self-review", "review", "queued"][(n as usize - 1) / 5];
+                    let mut pr = pr_in(&base, n, stage, 1, "ok");
+                    pr.title = "fix: short".into();
+                    pr.priority = critical.then_some(Some(Priority::Critical));
+                    pr
+                })
+                .collect();
+            view
+        };
+        let (plain, marked) = (view(false), view(true));
+        let preview = |v: &View, k: usize| {
+            build_personal(v, &me(k), BOARD, true)
+                .text(SECTION_ITEMS)
+                .chars()
+                .count()
+        };
+        // The longest "your part" at which three unmarked rows a list fit.
+        let k = (0..4000)
+            .take_while(|&k| preview(&plain, k) <= FALLBACK_CHARS)
+            .last()
+            .unwrap();
+        assert!(preview(&marked, k) > FALLBACK_CHARS, "markers push it over");
+        let (before, after) = (
+            person(&plain, &me(k), BOARD),
+            person(&marked, &me(k), BOARD),
+        );
+        assert_eq!(links(&before).len(), 12);
+        assert_eq!(links(&after), links(&before), "no link lost to markers");
+        assert!(after.chars().count() <= FALLBACK_CHARS);
+        // With room to spare the same layout is sent marked.
+        let after = person(&marked, &me(k - 100), BOARD);
+        assert_eq!(links(&after), links(&person(&plain, &me(k - 100), BOARD)));
+        assert_eq!(titled(&after).iter().filter(|(_, m)| *m).count(), 12);
     }
 
     /// The accessible text's layout is chosen on unmarked rows: where
