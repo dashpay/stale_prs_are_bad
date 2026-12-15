@@ -605,6 +605,10 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
   color: var(--ink-2);
 }
 .badge-bad { color: var(--late-very-late); border-color: var(--late-very-late); background: var(--very-late-bg); }
+/* A PR's priority, under its number: urgent levels take the lateness colours. */
+.c-ref .prio { display: table; margin-top: 2px; }
+.prio-critical { color: var(--late-very-late); border-color: var(--late-very-late); background: var(--very-late-bg); font-weight: 600; }
+.prio-high { color: var(--late-text); border-color: var(--late-late); background: var(--late-bg); }
 .chip-over { color: var(--over); border-color: var(--over); font-weight: 600; }
 .over { color: var(--over); font-weight: 600; }
 

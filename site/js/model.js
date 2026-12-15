@@ -90,6 +90,30 @@ export function milestoneWords(m) {
   return `matching ${m.map(milestoneLabel).join(" or ")}`;
 }
 
+// A PR's priority, from its exact `priority: <level>` label, most urgent first.
+export const PRIORITIES = ["critical", "high", "medium", "low"];
+export const NO_PRIORITY = "none";
+export const UNKNOWN_PRIORITY = "unknown";
+
+/** "critical" … "low", "none" when its labels were read and carry none, "unknown" when they were not. */
+export function priorityKey(pr) {
+  if (!pr.priorityRead) return UNKNOWN_PRIORITY;
+  return pr.priority ?? NO_PRIORITY;
+}
+
+/** Most urgent first: the levels in order, then none, then unknown. */
+export function priorityRank(pr) {
+  const key = priorityKey(pr);
+  const i = PRIORITIES.indexOf(key);
+  return i >= 0 ? i : key === NO_PRIORITY ? PRIORITIES.length : PRIORITIES.length + 1;
+}
+
+export function priorityLabel(key) {
+  if (key === NO_PRIORITY) return "No priority";
+  if (key === UNKNOWN_PRIORITY) return "Priority unavailable";
+  return PRIORITIES.includes(key) ? key[0].toUpperCase() + key.slice(1) : String(key);
+}
+
 /** The PR's GitHub page, built only from a known repository and a positive integer. */
 export function prUrl(data, repo, number) {
   if (!data.repoSet.has(repo) || !REPO_RE.test(repo)) return null;
@@ -233,6 +257,9 @@ export function prepare(raw) {
     // The title, or null for none. The data leaves it out for a PR GitHub
     // was not read for, which then matches no milestone, "No milestone" included.
     const milestone = typeof p.milestone === "string" && p.milestone.trim() ? p.milestone : null;
+    // A level, or null for none. Left out — or a value this page does not
+    // know — the priority is unknown, which matches no priority filter.
+    const priority = PRIORITIES.includes(p.priority) ? p.priority : null;
     return {
       key: str(p.key),
       stack: isObj(p.stack) ? p.stack : null,
@@ -267,6 +294,8 @@ export function prepare(raw) {
       milestone,
       reviewEvidence: isObj(p.review_evidence) ? p.review_evidence : null,
       milestoneRead: milestone !== null || p.milestone === null,
+      priority,
+      priorityRead: priority !== null || p.priority === null,
       url: prUrl(data, repo, number),
     };
   });

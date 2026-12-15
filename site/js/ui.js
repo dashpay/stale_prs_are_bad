@@ -91,6 +91,13 @@ export function timeCell(pr) {
   return h("span", { class: "time" }, parts);
 }
 
+/** A PR's priority from its label, or nothing when it has none or it is unknown. */
+export function priorityBadge(pr) {
+  if (!pr.priority) return null;
+  return h("span", { class: `badge prio prio-${pr.priority}`, title: `Priority from the PR's “priority: ${pr.priority}” label` },
+    h("span", { class: "sr" }, "Priority: "), pr.priority);
+}
+
 export function badges(pr) {
   const out = [];
   if (pr.unresolved_comments > 0) {

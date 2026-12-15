@@ -170,7 +170,8 @@
    "merge_conflict": false,
    "changes_requested": false,
    "tracked": true,
-   "milestone": "v5.0.0"
+   "milestone": "v5.0.0",
+   "priority": "critical"
   },
   {
    "key": "example/alpha#102",
@@ -210,7 +211,8 @@
    "merge_conflict": false,
    "changes_requested": false,
    "tracked": true,
-   "milestone": "v5.1.0"
+   "milestone": "v5.1.0",
+   "priority": "high"
   },
   {
    "key": "example/alpha#103",
@@ -251,7 +253,8 @@
    "merge_conflict": false,
    "changes_requested": false,
    "tracked": true,
-   "milestone": "v5.0.0"
+   "milestone": "v5.0.0",
+   "priority": "medium"
   },
   {
    "key": "example/alpha#104",
@@ -285,7 +288,8 @@
    "merge_conflict": false,
    "changes_requested": false,
    "tracked": true,
-   "milestone": null
+   "milestone": null,
+   "priority": "low"
   },
   {
    "key": "example/alpha#105",
@@ -318,7 +322,8 @@
    "merge_conflict": false,
    "changes_requested": false,
    "tracked": true,
-   "milestone": null
+   "milestone": null,
+   "priority": null
   },
   {
    "key": "example/alpha#106",
@@ -382,7 +387,8 @@
    "merge_conflict": false,
    "changes_requested": false,
    "tracked": true,
-   "milestone": null
+   "milestone": null,
+   "priority": null
   },
   {
    "key": "example/alpha#108",
@@ -575,7 +581,8 @@
    "merge_conflict": false,
    "changes_requested": true,
    "tracked": true,
-   "milestone": "v5.1.0"
+   "milestone": "v5.1.0",
+   "priority": "critical"
   },
   {
    "key": "example/alpha#115",
@@ -774,7 +781,8 @@
    "merge_conflict": false,
    "changes_requested": false,
    "tracked": true,
-   "milestone": null
+   "milestone": null,
+   "priority": "urgent"
   },
   {
    "key": "evil/\"><script>alert(3)</script>#1",

@@ -1,11 +1,12 @@
 // The URL hash is the page's whole state, so every view and filter is a link
 // someone can share: "#/people/alice", "#/?repo=dashpay/platform&late=1".
 
-import { LOGIN_RE, NO_MILESTONE, UNKNOWN_MILESTONE, REPO_RE, appendMilestones } from "./model.js";
+import { LOGIN_RE, NO_MILESTONE, NO_PRIORITY, PRIORITIES, UNKNOWN_MILESTONE, UNKNOWN_PRIORITY, REPO_RE, appendMilestones } from "./model.js";
 
 const WHO = new Set(["people", "human", "all", "bot"]);
 const DIRS = new Set(["asc", "desc"]);
-const FILTER_KEYS = ["repo", "milestone", "area", "stage", "owner", "who", "late", "q"];
+const FILTER_KEYS = ["repo", "milestone", "area", "stage", "priority", "owner", "who", "late", "q"];
+const PRIORITY_KEYS = new Set([...PRIORITIES, NO_PRIORITY, UNKNOWN_PRIORITY]);
 
 export function parseHash(hash, data) {
   const raw = hash.replace(/^#/, "");
@@ -51,6 +52,7 @@ export function parseHash(hash, data) {
     milestone: unique(titles),
     area: route.view === "team" ? unique(areas) : null,
     stage: Object.hasOwn(data.stage, get("stage")) ? get("stage") : "",
+    priority: route.view === "team" && PRIORITY_KEYS.has(get("priority")) ? get("priority") : "",
     owner: data.owners.some((o) => o.key === get("owner")) ? get("owner") : "",
     who: WHO.has(get("who")) ? get("who") : "",
     late: get("late") === "1",
@@ -72,6 +74,8 @@ export function buildHash(path, filters, { keepSort = true } = {}) {
         const wildcardKey = v.length > 1 ? "areaAny" : "area";
         q.append(area.includes(":") ? "areaIn" : wildcardKey, area);
       }
+    } else if (k === "priority") {
+      if (path === "/" && v) q.set(k, v);
     } else if (v === true) q.set(k, "1");
     else if (v) q.set(k, v);
   }
