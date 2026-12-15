@@ -114,6 +114,10 @@ def needs_status_retry(recorded, published):
     if published is None:
         return bool(recorded)
     state, description = published
+    if state == 'foreign':
+        # A different publisher can overwrite the context even before this controller
+        # has a record comment. Only the writer can establish a fresh verdict.
+        return True
     token = description.partition(': ')[0]
     if state == 'pending' and (token == 'waiting-build' or description == 'Evaluating current review policy'
                                or description.endswith('; reconciliation required')):
@@ -141,7 +145,13 @@ def frequent_scan_batch(api, candidates):
             waiting.append(pr)
         else:
             others.append((pr, recorded))
-    statuses = api.policy_statuses([pr['head'] for pr, _ in others]) if others else {}
+    try:
+        statuses = api.policy_statuses([pr['head'] for pr, _ in others]) if others else {}
+    except GitHubError as error:
+        if not waiting:
+            raise
+        print(f'Policy status scan unavailable ({error}); processing recorded build waits', file=sys.stderr)
+        statuses = {}
     waiting.extend(pr for pr, recorded in others
                    if pr['head'] in statuses and needs_status_retry(recorded, statuses[pr['head']]))
     # Count actual scan slots. Counting the hourly sweep as a fourth scan

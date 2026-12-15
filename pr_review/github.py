@@ -1444,7 +1444,7 @@ class GitHub:
                     statuses[head] = (context['state'].lower(), context.get('description') or '')
                 elif creator:
                     # A foreign context cannot establish our verdict for the current record.
-                    statuses[head] = None
+                    statuses[head] = ('foreign', '')
         return statuses
 
     def set_checklist(self, number, block):

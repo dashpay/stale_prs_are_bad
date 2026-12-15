@@ -53,6 +53,23 @@ class FrequentScanTests(unittest.TestCase):
         self.statuses[self.prs[0]['head']] = ('success', 'ready-to-merge')
         self.assertNotIn(1695, self.discover()[0]['numbers'])
 
+    def test_failed_status_batch_preserves_a_known_build_wait(self):
+        self.add(1, 'waiting-build', ('pending', 'waiting-build'))
+        self.add(2, 'ready-for-human', ('pending', 'ready-for-human'))
+        self.api.policy_statuses.side_effect = GitHubError('GitHub unavailable')
+        self.assertEqual(self.discover()[0]['numbers'], [1])
+
+    def test_foreign_status_overwriting_a_recordless_build_wait_gets_a_fresh_writer(self):
+        self.add(1, None, ('pending', 'waiting-build'))
+        self.assertEqual(self.discover()[0]['numbers'], [1])
+        api = GitHub('dashpay/tenderdash')
+        self.api.policy_statuses.side_effect = api.policy_statuses
+        foreign = dict(state='SUCCESS', description='ready-to-merge', creator=dict(__typename='User', login='someone'))
+        commit = dict(oid=self.prs[0]['head'], status=dict(context=foreign))
+        with patch.object(api, 'request', return_value={'data': {'repository': {'h0': commit}}}):
+            self.assertEqual(self.discover()[0]['numbers'], [1])
+        self.api.post_status.assert_not_called()
+
     def test_scan_bounds_and_rotates_work_over_three_scheduled_ticks_per_hour(self):
         for n in range(1, 49):
             self.add(n, 'ready-to-merge', None)
@@ -80,7 +97,7 @@ class StatusReaderTests(unittest.TestCase):
         with patch.object(api, 'request', return_value=dict(data=dict(repository=nodes), errors=[
                 dict(path=['repository', 'h2', 'status', 'context'])])) as request:
             self.assertEqual(api.policy_statuses(heads + heads), {heads[0]: ('pending', context['description']),
-                                                                 heads[1]: None, heads[3]: None})
+                                                                 heads[1]: None, heads[3]: ('foreign', '')})
         request.assert_called_once()
 
     def test_global_api_error_does_not_report_absent_contexts(self):
