@@ -1136,23 +1136,29 @@ pub fn parse_pr_node(node: &Value, repo: &str) -> Result<ParsedPr> {
     })
 }
 
-/// The priority a PR's labels give. Only a complete read can say a PR has
-/// no priority label: when GitHub holds more labels than were read, the
-/// unread ones could hold a more urgent one — unless `priority: critical`,
-/// which nothing outranks, is already among those read. A node without a
-/// readable label list says nothing.
+/// The priority a PR's labels give. A visible `priority: critical` settles
+/// it, since nothing outranks it, whatever else the list holds. Otherwise
+/// only a complete read of readable names can say: when GitHub holds more
+/// labels than were read, or a label's name cannot be read, that label
+/// could be a more urgent one. A node without a label list says nothing.
 fn label_priority(node: &Value) -> Option<Option<Priority>> {
     let labels = node.get("labels")?;
-    let names = labels
+    let names: Vec<Option<&str>> = labels
         .get("nodes")?
         .as_array()?
         .iter()
         .map(|n| n.get("name").and_then(Value::as_str))
-        .collect::<Option<Vec<_>>>()?;
-    let found = Priority::from_labels(names);
+        .collect();
+    if names
+        .iter()
+        .flatten()
+        .any(|&name| name == Priority::Critical.label())
+    {
+        return Some(Some(Priority::Critical));
+    }
+    let names = names.into_iter().collect::<Option<Vec<_>>>()?;
     match labels.pointer("/pageInfo/hasNextPage")?.as_bool()? {
-        false => Some(found),
-        true if found == Some(Priority::Critical) => Some(found),
+        false => Some(Priority::from_labels(names)),
         true => None,
     }
 }
@@ -2519,6 +2525,26 @@ pub(crate) mod tests {
         assert_eq!(read(&node), None, "nodes null");
         node["labels"] = json!({ "pageInfo": { "hasNextPage": false }, "nodes": [{}] });
         assert_eq!(read(&node), None, "a label without a name");
+        // An unreadable sibling cannot hide a visible `priority: critical`,
+        // which nothing outranks; it still leaves any lesser level unknown.
+        for more in [true, false] {
+            node["labels"] = json!({ "pageInfo": { "hasNextPage": more },
+                "nodes": [null, { "name": 7 }, { "name": "priority: critical" }] });
+            assert_eq!(
+                read(&node),
+                Some(Some(Critical)),
+                "critical beside null, more={more}"
+            );
+            node["labels"] = json!({ "pageInfo": { "hasNextPage": more },
+                "nodes": [null, { "name": "priority: high" }] });
+            assert_eq!(read(&node), None, "high beside null, more={more}");
+        }
+        node["labels"] = json!({ "nodes": [{ "name": "priority: critical" }] });
+        assert_eq!(
+            read(&node),
+            Some(Some(Critical)),
+            "critical without pageInfo"
+        );
         assert!(asks(
             PR_LIST_QUERY,
             "labels(first: 20) { pageInfo { hasNextPage } nodes { name } }"

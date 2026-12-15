@@ -74,15 +74,24 @@ fn title_within(title: &str, max: usize) -> String {
 const CRITICAL_MARKER: &str = "[critical] ";
 
 /// A PR's listed title, marked when its priority is critical. The marker
-/// takes its room from the title, so a marked title keeps to the length
-/// every listed title keeps to, and the message budgets size it as before.
+/// takes its room from the title itself: a marked title is no longer than
+/// the same title unmarked, so rows pack into the same sections and every
+/// message budget holds exactly as without the marker. A title too short to
+/// share its room is replaced by the bare `[critical]`; only one under ten
+/// characters is then longer, by at most nine.
 fn listed_title(pr: &PrOut) -> String {
-    if pr.priority == Some(Some(Priority::Critical)) {
-        let room = TITLE_CHARS - CRITICAL_MARKER.chars().count();
-        format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room))
-    } else {
-        short_title(&pr.title)
+    let plain = short_title(&pr.title);
+    if pr.priority != Some(Some(Priority::Critical)) {
+        return plain;
     }
+    let budget = plain.chars().count();
+    let marker = CRITICAL_MARKER.chars().count();
+    // Cleaning can lengthen a title, so the cut is checked after it.
+    (0..=budget.saturating_sub(marker))
+        .rev()
+        .map(|room| format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room)))
+        .find(|marked| marked.chars().count() <= budget)
+        .unwrap_or_else(|| CRITICAL_MARKER.trim_end().to_string())
 }
 
 /// Whole hours under a day, whole days from a day on.
@@ -1115,26 +1124,51 @@ mod tests {
         );
     }
 
-    /// The marker takes its room from the title: a marked title is no
-    /// longer than the longest unmarked one, and only `critical` is marked.
+    /// The marker takes its room from the title itself: a marked title is
+    /// no longer than the same title unmarked, escapes included, and only
+    /// `critical` is marked. A title with no room to share is the bare
+    /// marker, which outgrows only a title under ten characters.
     #[test]
-    fn a_critical_title_keeps_to_the_listed_title_length() {
+    fn a_critical_title_is_no_longer_than_the_same_title_unmarked() {
         let view = fixture_view();
         let mut pr = pr_in(&view, 1, "review", 1, "ok");
-        for title in [LONG, "fix: short", &"x".repeat(200), &"word ".repeat(40)] {
-            pr.title = title.to_string();
+        let titles = [
+            LONG.to_string(),
+            "x".repeat(200),
+            "word ".repeat(40),
+            "Rework mempool ordering of the queued tx set 1001x".into(),
+            "a < b && c > d: escapes grow when cleaned, & & & & & & &".into(),
+            "Docs: clarify mempool ordering".into(),
+            "fix: twelve chars".into(),
+        ];
+        for title in &titles {
+            pr.title = title.clone();
             pr.priority = Some(Some(Priority::Critical));
             let marked = listed_title(&pr);
             assert!(marked.starts_with(CRITICAL_MARKER), "{marked}");
-            assert!(marked.chars().count() <= TITLE_CHARS + 1, "{marked}");
+            assert!(
+                marked.chars().count() <= short_title(title).chars().count(),
+                "{marked} vs {}",
+                short_title(title)
+            );
             for other in [None, Some(None), Some(Some(Priority::High))] {
                 pr.priority = other;
                 assert_eq!(listed_title(&pr), short_title(title));
             }
         }
-        pr.title = "fix: short".into();
         pr.priority = Some(Some(Priority::Critical));
-        assert_eq!(listed_title(&pr), "[critical] short");
+        for (title, marked) in [
+            ("fix: twelve chars", "[critical] …"),
+            (
+                "Docs: clarify mempool ordering",
+                "[critical] Docs: clarify…",
+            ),
+            ("fix: ten chars", "[critical]"),
+            ("fix: short", "[critical]"),
+        ] {
+            pr.title = title.into();
+            assert_eq!(listed_title(&pr), marked);
+        }
     }
 
     #[test]
@@ -1165,7 +1199,7 @@ mod tests {
             text.contains(
                 "\n*Reviews you owe (1)* oldest first\n\
                  • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-                 [critical] Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
+                 [critical] Docs: clarify…\n  waiting 2d · your part: files with no dedicated owner \
                  (you or QuantumExplorer) · re-review or resolve your objection\n"
             ),
             "{text}"
@@ -1449,6 +1483,74 @@ mod tests {
             titled(&blocks_text(hidden["child_blocks"].as_array().unwrap())).contains(&(2, true))
         );
         assert!(!plain_after.contains("[high]"));
+    }
+
+    /// Marking every PR critical packs the overflow exactly as before: with
+    /// 28 queued PRs, short titles and four-digit numbers, the 25 hidden
+    /// rows fill the same child sections with the same links, and no
+    /// section, message or fallback grows.
+    #[test]
+    fn critical_markers_keep_the_overflow_packed_as_before() {
+        let mut view = fixture_view();
+        view.prs = (1001..=1028)
+            .map(|n| {
+                let mut pr = pr_in(&view, n, "queued", 0, "ok");
+                pr.title = format!("Rework mempool ordering of the queued tx set {n}x");
+                assert_eq!(pr.title.chars().count(), 50);
+                pr.stack = None;
+                pr
+            })
+            .collect();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {}, "owes": [],
+            "authored": (1001..=1028).map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let before = person_blocks(&view, &me, BOARD);
+        let plain_before = person(&view, &me, BOARD);
+        for pr in &mut view.prs {
+            pr.priority = Some(Some(Priority::Critical));
+        }
+        let after = person_blocks(&view, &me, BOARD);
+        let plain_after = person(&view, &me, BOARD);
+        within_slack_limits(&after);
+        let children = |m: &Value| -> Vec<String> {
+            disclosure(m["blocks"].as_array().unwrap())["child_blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"]["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (old, new) = (children(&before), children(&after));
+        assert_eq!(old.len(), new.len(), "same child sections");
+        assert_eq!(
+            disclosure(after["blocks"].as_array().unwrap())["title"]["text"],
+            "25 more queued PRs"
+        );
+        for (old, new) in old.iter().zip(&new) {
+            assert_eq!(links(old), links(new));
+            assert!(titled(new).iter().all(|(_, marked)| *marked), "{new}");
+            assert!(new.chars().count() <= old.chars().count(), "{new}");
+        }
+        for (old, new) in [
+            (
+                before["text"].as_str().unwrap(),
+                after["text"].as_str().unwrap(),
+            ),
+            (plain_before.as_str(), plain_after.as_str()),
+        ] {
+            assert_eq!(links(old), links(new));
+            assert!(new.chars().count() <= old.chars().count());
+        }
+        for (b, a) in before["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(after["blocks"].as_array().unwrap())
+        {
+            assert!(block_chars(a) <= block_chars(b));
+        }
     }
 
     /// A critical stack layer keeps its layer label and its stack, in the
@@ -2063,7 +2165,7 @@ mod tests {
             \n\
             *Oldest late*\n\
             • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-            [critical] Docs: clarify mempool ordering · review 2d · QuantumExplorer, alice\n\
+            [critical] Docs: clarify… · review 2d · QuantumExplorer, alice\n\
             • <https://github.com/dashpay/platform/pull/7000|platform#7000> \
             handle empty payload gracefully · bots 1d · the bots\n\
             \n\
