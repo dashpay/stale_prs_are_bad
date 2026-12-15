@@ -537,36 +537,13 @@ impl PersonalDigest<'_> {
         // Try the full layout first. When space is tight, compare packed layouts
         // across all queues so earlier decoration does not crowd out later links.
         for (native, grouped) in [(true, self.grouped), (false, self.grouped), (false, false)] {
-            let (mut room, mut extra) = (chars, slots);
-            let mut overflow = Vec::new();
-            let mut count = 0;
-            for list in &self.lists {
-                let hidden = list.items.get(SECTION_ITEMS..).unwrap_or_default();
-                let mut tail = Vec::new();
-                if !hidden.is_empty() {
-                    let (mut children, mut included) =
-                        list.overflow(hidden, grouped, native, room, extra.min(10));
-                    if included < hidden.len() && !children.is_empty() && children.len() == extra {
-                        // A partial disclosure also needs a separate dashboard count.
-                        (children, included) =
-                            list.overflow(hidden, grouped, native, room, extra - 1);
-                    }
-                    room -= children.iter().map(block_chars).sum::<usize>();
-                    if included > 0 {
-                        extra -= children.len();
-                        tail.push(container(list.more(included), children));
-                    }
-                    if included < hidden.len() {
-                        extra -= usize::from(included > 0);
-                        tail.push(context_block(&format!(
-                            "{} more on your dashboard",
-                            hidden.len() - included
-                        )));
-                    }
-                    count += included;
-                }
-                overflow.push(tail);
-            }
+            // Lay every disclosure out as its unmarked rows would be laid
+            // out, then let critical markers spend only the room all of
+            // them, unmarked, leave spare: an earlier disclosure's markers
+            // never cost a later one a link.
+            let (_, _, unmarked) = self.overflows(chars, slots, grouped, native, 0);
+            let (overflow, count, _) =
+                self.overflows(chars, slots, grouped, native, chars - unmarked);
             if best.is_empty() || count > best_count {
                 best = overflow;
                 best_count = count;
@@ -584,6 +561,52 @@ impl PersonalDigest<'_> {
         }
         blocks.extend(footer);
         blocks
+    }
+
+    /// Every list's disclosure and dashboard count within `chars` and
+    /// `slots`, laid out by unmarked row sizes, with `spare` characters for
+    /// critical markers beyond that. Returns the blocks per list, the links
+    /// they hold, and the characters the unmarked layout takes.
+    fn overflows(
+        &self,
+        chars: usize,
+        slots: usize,
+        grouped: bool,
+        native: bool,
+        mut spare: usize,
+    ) -> (Vec<Vec<Value>>, usize, usize) {
+        let (mut room, mut extra) = (chars, slots);
+        let mut overflow = Vec::new();
+        let mut count = 0;
+        for list in &self.lists {
+            let hidden = list.items.get(SECTION_ITEMS..).unwrap_or_default();
+            let mut tail = Vec::new();
+            if !hidden.is_empty() {
+                let (mut children, mut included, mut cost) =
+                    list.overflow(hidden, grouped, native, room, extra.min(10), spare);
+                if included < hidden.len() && !children.is_empty() && children.len() == extra {
+                    // A partial disclosure also needs a separate dashboard count.
+                    (children, included, cost) =
+                        list.overflow(hidden, grouped, native, room, extra - 1, spare);
+                }
+                room -= cost;
+                spare = spare + cost - children.iter().map(block_chars).sum::<usize>();
+                if included > 0 {
+                    extra -= children.len();
+                    tail.push(container(list.more(included), children));
+                }
+                if included < hidden.len() {
+                    extra -= usize::from(included > 0);
+                    tail.push(context_block(&format!(
+                        "{} more on your dashboard",
+                        hidden.len() - included
+                    )));
+                }
+                count += included;
+            }
+            overflow.push(tail);
+        }
+        (overflow, count, chars - room)
     }
 }
 
@@ -652,9 +675,10 @@ impl List<'_> {
         native: bool,
         room: usize,
         children_limit: usize,
-    ) -> (Vec<Value>, usize) {
+        spare: usize,
+    ) -> (Vec<Value>, usize, usize) {
         if children_limit == 0 {
-            return (vec![], 0);
+            return (vec![], 0, 0);
         }
         let ordered = self.ordered(entries, grouped);
         // A disclosure cannot contain another container. Give each hidden layer
@@ -674,13 +698,35 @@ impl List<'_> {
                 .unwrap_or_default()
         };
         if native && entries.len() <= children_limit {
-            let children: Option<Vec<_>> = ordered.iter().map(|e| e.blocks(&prefix(e))).collect();
-            if let Some(children) = children {
-                let children: Vec<_> = children.into_iter().flatten().collect();
-                if children.len() <= children_limit
-                    && children.iter().map(block_chars).sum::<usize>() <= room
-                {
-                    return (children, entries.len());
+            let rows: Option<Vec<_>> = ordered
+                .iter()
+                .map(|e| {
+                    let plain = Entry {
+                        pr: e.pr,
+                        line: unmarked_line(e.pr, &e.line),
+                    };
+                    Some((e.blocks(&prefix(e))?, plain.blocks(&prefix(e))?))
+                })
+                .collect();
+            if let Some(rows) = rows {
+                let size = |b: &[Value]| b.iter().map(block_chars).sum::<usize>();
+                let cost: usize = rows.iter().map(|(_, plain)| size(plain)).sum();
+                let count: usize = rows.iter().map(|(_, plain)| plain.len()).sum();
+                if count <= children_limit && cost <= room {
+                    // Each row is laid out unmarked; its marker stays while
+                    // the spare room holds it.
+                    let mut spare = spare;
+                    let mut children = Vec::new();
+                    for (marked, plain) in rows {
+                        let (m, p) = (size(&marked), size(&plain));
+                        if m <= p + spare {
+                            spare = spare + p - m;
+                            children.extend(marked);
+                        } else {
+                            children.extend(plain);
+                        }
+                    }
+                    return (children, entries.len(), cost);
                 }
             }
         }
@@ -693,12 +739,12 @@ impl List<'_> {
             }
         };
         let decorated: Vec<_> = ordered.into_iter().map(|e| (e.pr, decorate(e))).collect();
-        let packed = pack_marked(&decorated, room, children_limit);
+        let packed = pack_marked(&decorated, room, children_limit, spare);
         if grouped && packed.1 < entries.len() {
             // Repack in the original order so a younger layer cannot displace
             // an older PR. The digest-wide compact pass compares link counts.
             let chronological: Vec<_> = entries.iter().map(|e| (e.pr, decorate(e))).collect();
-            return pack_marked(&chronological, room, children_limit);
+            return pack_marked(&chronological, room, children_limit, spare);
         }
         packed
     }
@@ -820,13 +866,16 @@ fn text_block(text: &str) -> Value {
 /// Pack disclosure rows into the sections their unmarked forms fill, so a
 /// critical marker never moves a row into another section or out of the
 /// disclosure. Markers stay whole while they fit; a section they push past
-/// Slack's limit, or sections past `room`, give back characters from their
-/// longest marked titles first, down to the unmarked title if need be.
+/// Slack's limit, or sections more than `spare` past their unmarked size,
+/// give back characters from their longest marked titles first, down to
+/// the unmarked title if need be. Returns the sections, the rows they hold
+/// and their unmarked size.
 fn pack_marked(
     rows: &[(&PrOut, String)],
     room: usize,
     children_limit: usize,
-) -> (Vec<Value>, usize) {
+    spare: usize,
+) -> (Vec<Value>, usize, usize) {
     // Per row: its forms, longest first, as (line, size, title size); and
     // the size of its unmarked form, which the last form never exceeds.
     let mut forms: Vec<Vec<(String, usize, usize)>> = Vec::new();
@@ -836,6 +885,7 @@ fn pack_marked(
         let titles = marked_titles(pr);
         let anchor = format!("{link} {}", titles[0]);
         let with = |title: &str| line.replacen(&anchor, &format!("{link} {title}"), 1);
+        debug_assert_eq!(with(&short_title(&pr.title)), unmarked_line(pr, line));
         unmarked.push(with(&short_title(&pr.title)).chars().count());
         forms.push(
             titles
@@ -850,6 +900,10 @@ fn pack_marked(
     }
     let chunks = pack(&unmarked, room, children_limit);
     let included = chunks.last().map_or(0, |c| c.end);
+    let cost = chunks
+        .iter()
+        .map(|c| c.clone().map(|i| unmarked[i]).sum::<usize>() + 2 * (c.len() - 1))
+        .sum::<usize>();
     let mut level = vec![0; included];
     loop {
         let lens: Vec<usize> = chunks
@@ -858,7 +912,7 @@ fn pack_marked(
             .collect();
         let scope = match chunks.iter().zip(&lens).find(|(_, &l)| l > SECTION_CHARS) {
             Some((c, _)) => c.clone(),
-            None if lens.iter().sum::<usize>() > room => 0..included,
+            None if lens.iter().sum::<usize>() > cost + spare => 0..included,
             None => break,
         };
         let Some(i) = scope
@@ -876,7 +930,17 @@ fn pack_marked(
             text_block(&rows.join("\n\n"))
         })
         .collect();
-    (children, included)
+    (children, included, cost)
+}
+
+/// A listed row with its title unmarked: what it takes without `[critical]`.
+fn unmarked_line(pr: &PrOut, line: &str) -> String {
+    let link = pr_link(pr);
+    line.replacen(
+        &format!("{link} {}", listed_title(pr)),
+        &format!("{link} {}", short_title(&pr.title)),
+        1,
+    )
 }
 
 /// Which rows, by size, go into each section: whole rows, so a cut can
@@ -1633,7 +1697,7 @@ mod tests {
         }
     }
 
-    /// Astra's mixed case: 24 hidden rows of 56-character titles fill a
+    /// A mixed section: 24 hidden rows of 56-character titles fill a
     /// section to just under Slack's limit, and the 25th, `fix: short`, is
     /// critical. The section still holds all 25 links: the marker gives way
     /// in the disclosure, while the same title keeps `[critical] short`
@@ -1698,6 +1762,80 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("|platform#1001> [critical] short\n"));
+    }
+
+    /// Two disclosures share the message's character budget. Markers on
+    /// the earlier one spend only what the later one, unmarked, leaves
+    /// spare, so marking the hidden reviews costs the later queue no link
+    /// and adds no dashboard count.
+    #[test]
+    fn markers_in_an_earlier_disclosure_leave_a_later_one_its_links() {
+        let mut view = fixture_view();
+        let pr = |view: &View, n: u64, stage: &str| {
+            let mut pr = pr_in(view, n, stage, 1, "ok");
+            pr.title = "x".repeat(50);
+            pr.stack = None;
+            pr
+        };
+        let reviews: Vec<u64> = (1000..1103).collect();
+        let queued: Vec<u64> = (2000..2216).collect();
+        view.prs = reviews
+            .iter()
+            .map(|&n| pr(&view, n, "review"))
+            .chain(queued.iter().map(|&n| pr(&view, n, "queued")))
+            .collect();
+        let me: PersonOut = serde_json::from_value(json!({
+            "login": "dave", "kind": "human", "roles": [], "wip": {}, "areas": {},
+            "owes": reviews.iter().map(|n| json!({"pr": format!("dashpay/platform#{n}"), "areas": [], "rereview": false})).collect::<Vec<_>>(),
+            "authored": queued.iter().map(|n| format!("dashpay/platform#{n}")).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let before = person_blocks(&view, &me, BOARD);
+        let blocks = before["blocks"].as_array().unwrap();
+        let visible: Vec<u64> = links(&blocks_text(
+            &blocks[..blocks
+                .iter()
+                .position(|b| b["is_collapsible"] == true)
+                .unwrap()],
+        ));
+        let hidden: Vec<u64> = reviews
+            .iter()
+            .copied()
+            .filter(|n| !visible.contains(n))
+            .collect();
+        assert_eq!(hidden.len(), 100);
+        for pr in &mut view.prs {
+            if hidden.contains(&pr.number) {
+                pr.priority = Some(Some(Priority::Critical));
+            }
+        }
+        let after = person_blocks(&view, &me, BOARD);
+        within_slack_limits(&after);
+        let shape = |m: &Value| -> Vec<(Value, Option<usize>)> {
+            m["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| {
+                    (
+                        b["type"].clone(),
+                        b["child_blocks"].as_array().map(Vec::len),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(shape(&after), shape(&before), "same blocks and sections");
+        let all = |m: &Value| links(&blocks_text(m["blocks"].as_array().unwrap()));
+        assert_eq!(all(&after), all(&before), "no link dropped");
+        let counts = |m: &Value| -> Vec<String> {
+            blocks_text(m["blocks"].as_array().unwrap())
+                .lines()
+                .filter(|l| l.ends_with("more on your dashboard"))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(counts(&after), counts(&before));
+        assert!(blocks_text(after["blocks"].as_array().unwrap()).contains("> [critical] x"));
     }
 
     /// A critical stack layer keeps its layer label and its stack, in the
