@@ -634,22 +634,22 @@ impl List<'_> {
                 }
             }
         }
-        let decorated: Vec<_> = ordered
-            .iter()
-            .map(|e| {
-                let label = prefix(e);
-                if label.is_empty() {
-                    e.line.clone()
-                } else {
-                    format!("{label}{}", e.line.strip_prefix("• ").unwrap_or(&e.line))
-                }
-            })
-            .collect();
+        let decorate = |e: &Entry<'_>| {
+            let label = prefix(e);
+            if label.is_empty() {
+                e.line.clone()
+            } else {
+                format!("{label}{}", e.line.strip_prefix("• ").unwrap_or(&e.line))
+            }
+        };
+        let decorated: Vec<_> = ordered.into_iter().map(decorate).collect();
         let packed = overflow_blocks(decorated.iter().map(String::as_str), room, children_limit);
         if grouped && packed.1 < entries.len() {
-            // Preserve the chronological cutoff when an intervening PR splits a stack.
+            // Repack in the original order so a younger layer cannot displace
+            // an older PR. The digest-wide compact pass compares link counts.
+            let chronological: Vec<_> = entries.iter().map(decorate).collect();
             return overflow_blocks(
-                entries.iter().map(|e| e.line.as_str()),
+                chronological.iter().map(String::as_str),
                 room,
                 children_limit,
             );
@@ -1525,6 +1525,47 @@ mod tests {
             .blocks(&digest.accessible_text())
             .iter()
             .all(|b| b["is_collapsible"] != true));
+    }
+
+    #[test]
+    fn a_partial_disclosure_keeps_stack_labels_when_the_same_links_fit() {
+        let mut view = fixture_view();
+        view.prs = (1..=14)
+            .map(|n| {
+                let mut pr = pr_in(&view, n, "review", n as i64, "ok");
+                pr.stack = Some(pr_hygiene::stacks::Stack {
+                    number: 6753,
+                    position: n as u32,
+                    size: 14,
+                    closed: 0,
+                });
+                pr
+            })
+            .collect();
+        let list = List {
+            kind: PersonalList::Reviews,
+            heading: "Reviews (14)".into(),
+            items: view
+                .prs
+                .iter()
+                .map(|pr| Entry {
+                    pr,
+                    line: personal_row(pr, &["x".repeat(1550)]),
+                })
+                .collect(),
+        };
+        let digest = PersonalDigest {
+            grouped: true,
+            head: "Morning".into(),
+            lists: vec![list],
+            foot: "Board".into(),
+        };
+        let blocks = digest.blocks(&digest.accessible_text());
+        let overflow = disclosure(&blocks);
+        assert_eq!(overflow["title"]["text"], "10 more reviews");
+        let text = blocks_text(overflow["child_blocks"].as_array().unwrap());
+        assert_eq!(links(&text), (4..=13).collect::<Vec<_>>());
+        assert_eq!(text.matches("stack #6753").count(), 10);
     }
 
     #[test]
