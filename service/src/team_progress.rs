@@ -1785,14 +1785,12 @@ fn render_payload(r: &Report) -> Value {
         let note = shorten(&r.coverage_notes.join(" "), SECTION_CHARS.saturating_sub(1));
         blocks.push(context_block(&[&note]));
     }
-    blocks.push(json!({"type": "divider"}));
 
     // Section 2: Team queue
     blocks.push(queue_table(r));
     if let Some(trend) = &r.trend_line {
         blocks.push(context_block(&[trend]));
     }
-    blocks.push(json!({"type": "divider"}));
 
     // Section 3: Where to help today
     let help_head = format!("*Where to help today*\n{}", r.help_queue_line);
@@ -1993,6 +1991,7 @@ mod tests {
         );
         let blocks = payload["blocks"].as_array().unwrap();
         assert_eq!(blocks.iter().filter(|b| b["type"] == "table").count(), 1);
+        assert_eq!(blocks.iter().filter(|b| b["type"] == "divider").count(), 0);
         let total_blocks: usize = blocks.iter().map(block_count).sum();
         assert!(
             total_blocks <= MAX_TOTAL_BLOCKS,
@@ -2341,21 +2340,24 @@ mod tests {
             blocks[3]["elements"][0]["text"],
             "Previous 7 days: 12 h across 3 merged PRs."
         );
-        assert_eq!(blocks[4]["type"], "divider");
-        assert_eq!(blocks[5]["type"], "table");
-        assert_eq!(blocks[5]["rows"][2][1]["text"], "5");
-        assert_eq!(blocks[5]["rows"][2][2]["text"], "+4");
         assert_eq!(
-            blocks[6]["elements"][0]["text"],
+            blocks.iter().filter(|b| b["type"] == "divider").count(),
+            0,
+            "team progress blocks must not include full-width dividers"
+        );
+        assert_eq!(blocks[4]["type"], "table");
+        assert_eq!(blocks[4]["rows"][2][1]["text"], "5");
+        assert_eq!(blocks[4]["rows"][2][2]["text"], "+4");
+        assert_eq!(
+            blocks[5]["elements"][0]["text"],
             "Review queue: highest in 7 mornings. Median: 3 PRs."
         );
-        assert_eq!(blocks[7]["type"], "divider");
-        assert!(blocks[8]["text"]["text"]
+        assert!(blocks[6]["text"]["text"]
             .as_str()
             .unwrap()
             .contains("Tenderdash review queue> grew from 1 to 3 PRs."));
         // Must pick #1705 (first open layer of stack #1693), skipping repeated #1673 and upper #1706.
-        let pr_cta = blocks[9]["text"]["text"].as_str().unwrap();
+        let pr_cta = blocks[7]["text"]["text"].as_str().unwrap();
         assert!(
             pr_cta.contains("tenderdash#1705>, the first open layer of stack #1693"),
             "{pr_cta}"
@@ -2364,13 +2366,13 @@ mod tests {
             pr_cta.contains("Either lklimek or shumkov can approve it."),
             "{pr_cta}"
         );
-        assert_eq!(blocks[10]["type"], "container");
-        assert_eq!(blocks[10]["title"]["text"], "1 PR became late");
-        assert!(blocks[10]["child_blocks"][0]["text"]["text"]
+        assert_eq!(blocks[8]["type"], "container");
+        assert_eq!(blocks[8]["title"]["text"], "1 PR became late");
+        assert!(blocks[8]["child_blocks"][0]["text"]["text"]
             .as_str()
             .unwrap()
             .contains("platform#6466> · human review for `js-wasm-sdk` and `rs-drive-abci`"));
-        assert!(blocks[11]["elements"][0]["text"]
+        assert!(blocks[9]["elements"][0]["text"]
             .as_str()
             .unwrap()
             .contains("#/?stage=review|Open review queue →>"));
@@ -2470,7 +2472,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("First morning snapshot"));
-        assert_eq!(p1["blocks"][3]["rows"][1][2]["text"], "—");
+        assert_eq!(p1["blocks"][2]["rows"][1][2]["text"], "—");
 
         // Healthy empty day: 0 opened, 0 merged, 0 closed.
         let y = mk_snap(

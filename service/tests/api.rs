@@ -658,6 +658,7 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     ];
     for login in ["alice", "short", "busy", "newcomer", "solo"] {
         paths.push(format!("/api/v1/people/{login}"));
+        paths.push(format!("/api/v1/people/{login}?format=slack"));
         paths.push(format!("/api/v1/people/{login}?format=slack-blocks"));
     }
     for path in paths {
@@ -751,10 +752,26 @@ async fn team_blocks_digest_returns_json_with_etag_and_keeps_scheduled_slack_tex
     let blocks = body["blocks"].as_array().unwrap();
     assert_eq!(blocks[0]["type"], "header");
     assert_eq!(
-        blocks.iter().filter(|b| b["type"] == "table").count(),
-        1,
-        "must contain one native table"
+        blocks.iter().filter(|b| b["type"] == "divider").count(),
+        0,
+        "team progress digest must contain zero divider blocks"
     );
+    let tables: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "table").collect();
+    assert_eq!(tables.len(), 1, "must contain one native table");
+    let rows = tables[0]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][0]["text"], "Team queue");
+    assert_eq!(rows[1][0]["text"], "Open on board");
+    assert_eq!(rows[2][0]["text"], "Awaiting review");
+    assert_eq!(rows[3][0]["text"], "Overdue PRs");
+    assert!(blocks.iter().any(|b| b["type"] == "section"
+        && b["text"]["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("*Where to help today*\n"))));
+    assert!(blocks
+        .last()
+        .and_then(|b| b["elements"][0]["text"].as_str())
+        .is_some_and(|t| t.contains("#/?stage=review|Open review queue →>")));
 
     // Strong ETag revalidation returns 304.
     let reval = Request::get("/api/v1/digest?format=slack-blocks")
@@ -764,7 +781,7 @@ async fn team_blocks_digest_returns_json_with_etag_and_keeps_scheduled_slack_tex
     let res = send(&app, reval).await;
     assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
 
-    // Scheduled channel text endpoint remains unchanged.
+    // Legacy plain Slack text endpoint remains unchanged.
     let slack_text = text_body(get(&app, "/api/v1/digest?format=slack").await).await;
     assert!(slack_text.starts_with("*PR Hygiene · "), "{slack_text}");
     assert!(slack_text.contains("Waiting on people:"), "{slack_text}");
@@ -808,9 +825,12 @@ async fn team_blocks_delivery_line_labels_unmerged_closures_as_closed() {
     let mut cur = snapshot(5);
     cur.generated_at = ts("2026-12-16T07:05:00Z");
     cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
-    // 1 PR opened in window and still open
+    // 1 PR opened in window, still open, and newly late since prior morning.
     cur.prs.truncate(1);
     cur.prs[0].created_at = Some(ts("2026-12-15T12:00:00Z"));
+    cur.prs[0].since = Some(ts("2026-12-15T12:00:00Z"));
+    cur.prs[0].since_basis = Some(pr_hygiene::dashboard::SinceBasis::Engine);
+    cur.prs[0].lateness = Some(pr_hygiene::dashboard::Lateness::Late);
     // 2 merged PRs (1 opened in window, 1 earlier) + 1 unmerged closure in window
     cur.closed = vec![
         ClosedPr {
@@ -862,7 +882,23 @@ async fn team_blocks_delivery_line_labels_unmerged_closures_as_closed() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let expected = "*2* opened · *2* merged · *1* closed";
-    assert_eq!(body["blocks"][1]["text"]["text"], expected);
+    let blocks = body["blocks"].as_array().unwrap();
+    assert_eq!(blocks[1]["text"]["text"], expected);
+    assert_eq!(
+        blocks.iter().filter(|b| b["type"] == "divider").count(),
+        0,
+        "team progress digest must not include divider blocks"
+    );
+    assert_eq!(blocks.iter().filter(|b| b["type"] == "table").count(), 1);
+    let containers: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "container").collect();
+    assert_eq!(
+        containers.len(),
+        1,
+        "expected newly-overdue disclosure container: {blocks:?}"
+    );
+    assert_eq!(containers[0]["title"]["text"], "1 PR became late");
+    assert_eq!(containers[0]["is_collapsible"], true);
+    assert_eq!(containers[0]["default_collapsed"], true);
     let fallback_lines: Vec<&str> = body["text"].as_str().unwrap().lines().collect();
     assert_eq!(fallback_lines[1], expected);
     assert!(!body.to_string().contains("closed without merge"));

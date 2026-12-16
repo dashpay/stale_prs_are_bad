@@ -1,6 +1,7 @@
 """The Slack poster: what is due when, who is skipped, and how it fails."""
 
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 import importlib.util
 import io
 import json
@@ -45,6 +46,8 @@ class Fake:
         if url.startswith(SERVICE):
             path = parsed.path
             if path == '/api/v1/digest':
+                if parsed.query == 'format=slack-blocks':
+                    return 200, json.dumps(valid_team_blocks_payload()).encode()
                 return 200, b'PR Hygiene team digest v1\nFix &lt;!channel&gt;\n'
             if path == '/api/v1/stages':
                 return 200, json.dumps(STAGES).encode()
@@ -175,7 +178,7 @@ class Run(unittest.TestCase):
         code, _ = self.main(fake, ['--send'], token='', users={'alice': 'U0ALICE'})
         self.assertEqual(code, 0)
         self.assertFalse([c for c in fake.calls if 'slack.com' in c[1]])
-        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest?format=slack'])
+        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest?format=slack-blocks'])
         self.assertIn('| alice | not due |', self.summary.read_text())
         # At 10:00 nothing is due and nothing is fetched.
         fake = Fake(people)
@@ -231,12 +234,236 @@ class Run(unittest.TestCase):
         code, _ = self.main(fake, ['--send'], users={'alice': 'U0ALICE'}, blocks=True)
         self.assertEqual(code, 0)
         team, dm = fake.posts()
-        self.assertNotIn('blocks', team)
+        self.assertIn('blocks', team)
+        self.assertTrue(all(b['type'] != 'divider' for b in team['blocks']))
         self.assertEqual(team['channel'], 'C0123')
+        self.assertEqual(team['parse'], 'none')
         self.assertEqual(dm['channel'], 'U0ALICE')
         self.assertEqual(dm['parse'], 'none')
         self.assertEqual(dm['blocks'][0]['text']['text'], 'digest')
         self.assertEqual(dm['text'], 'Accessible digest')
+
+    def test_scheduled_channel_sends_team_blocks_even_when_personal_dm_blocks_is_off(self):
+        fake = Fake({'alice': person(owes=['p#1'])}, tz={'U0ALICE': 3600})
+        code, _ = self.main(fake, ['--send'], users={'alice': 'U0ALICE'}, blocks=False)
+        self.assertEqual(code, 0)
+        team, dm = fake.posts()
+        self.assertEqual(team['channel'], 'C0123')
+        self.assertIn('blocks', team)
+        self.assertTrue(all(b['type'] != 'divider' for b in team['blocks']))
+        self.assertEqual(sum(b['type'] == 'table' for b in team['blocks']), 1)
+        self.assertEqual(dm['channel'], 'U0ALICE')
+        self.assertNotIn('blocks', dm)
+
+    def test_channel_mixed_versions_definitive_block_rejection_and_ambiguous_errors(self):
+        for error in ('old service', 'history 500', 'blocks timeout', 'blocks incomplete read',
+                      'blocks 503 legacy down', 'blocks timeout legacy down',
+                      'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long',
+                      'timeout', 'slack incomplete read', 'ratelimited',
+                      'malformed digest', 'missing table', 'service 404'):
+            with self.subTest(error=error):
+                class ChannelMixed(Fake):
+                    def __call__(self, method, url, headers, body=None):
+                        if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                            self.calls.append((method, url, headers, body))
+                            if error == 'old service':
+                                return 400, b'unknown format'
+                            if error == 'history 500':
+                                return 500, b'{"error": "corrupt prior snapshot"}'
+                            if error in ('blocks timeout', 'blocks timeout legacy down'):
+                                raise TimeoutError()
+                            if error == 'blocks incomplete read':
+                                raise IncompleteRead(b'{"text":')
+                            if error == 'blocks 503 legacy down':
+                                return 503, b''
+                            if error == 'service 404':
+                                return 404, b'not found'
+                            if error == 'malformed digest':
+                                return 200, b'{}'
+                            if error == 'missing table':
+                                return 200, b'{"text":"accessible","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"hi"}}]}'
+                            return 200, json.dumps(valid_team_blocks_payload()).encode()
+                        if url == SERVICE + '/api/v1/digest?format=slack':
+                            if error == 'blocks 503 legacy down':
+                                self.calls.append((method, url, headers, body))
+                                return 503, b''
+                            if error == 'blocks timeout legacy down':
+                                self.calls.append((method, url, headers, body))
+                                raise TimeoutError()
+                            return super().__call__(method, url, headers, body)
+                        if url.endswith('/chat.postMessage') and 'blocks' in json.loads(body):
+                            self.calls.append((method, url, headers, body))
+                            if error == 'timeout':
+                                raise TimeoutError()
+                            if error == 'slack incomplete read':
+                                raise IncompleteRead(b'{"ok":')
+                            return 200, json.dumps({'ok': False, 'error': error}).encode()
+                        return super().__call__(method, url, headers, body)
+                fake = ChannelMixed({})
+                self.summary.write_text('')
+                code, out = self.main(fake, ['--send'], users={}, blocks=False)
+                posts = fake.posts()
+                legacy_gets = [c for c in fake.calls if c[1] == SERVICE + '/api/v1/digest?format=slack']
+                legacy_fallback_ok = ('old service', 'history 500', 'blocks timeout', 'blocks incomplete read')
+                if error in (*legacy_fallback_ok, 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long'):
+                    self.assertEqual(code, 0)
+                    self.assertNotIn('blocks', posts[-1])
+                    self.assertEqual(len(posts), 1 if error in legacy_fallback_ok else 2)
+                    self.assertEqual(len(legacy_gets), int(error in legacy_fallback_ok))
+                    self.assertIn('::warning::channel:', out)
+                    self.assertIn('sent (text fallback:', out)
+                    if error == 'history 500':
+                        self.assertIn('HTTP 500', out)
+                    elif error == 'blocks timeout':
+                        self.assertIn('TimeoutError', out)
+                    elif error == 'blocks incomplete read':
+                        self.assertIn('IncompleteRead', out)
+                else:
+                    self.assertEqual(code, 1)
+                    self.assertEqual(len(posts), int(error in ('timeout', 'slack incomplete read', 'ratelimited')))
+                    self.assertEqual(len(legacy_gets), int(error in ('blocks 503 legacy down', 'blocks timeout legacy down')))
+                    summary = self.summary.read_text()
+                    if error == 'blocks 503 legacy down':
+                        self.assertIn('slack-blocks with HTTP 503', summary)
+                        self.assertIn('fallback failed', summary)
+                        self.assertIn('format=slack with HTTP 503', summary)
+                    elif error == 'blocks timeout legacy down':
+                        self.assertIn('the service could not be reached: TimeoutError', summary)
+                        self.assertIn('fallback failed (the service could not be reached: TimeoutError)', summary)
+                    elif error == 'slack incomplete read':
+                        self.assertIn('Slack chat.postMessage could not be reached: IncompleteRead', summary)
+
+    def test_channel_enforces_team_blocks_character_limits_before_sending(self):
+        def make_payload(
+            *,
+            text='fallback',
+            header='Delivery since yesterday',
+            section='*5* merged',
+            context_text='footer',
+            container_title=None,
+            child_sections=(),
+            extra_sections=(),
+            table_cell='Open on board',
+        ):
+            blocks = [
+                {'type': 'header', 'text': {'type': 'plain_text', 'text': header}},
+                {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': section}},
+                *[
+                    {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': s}}
+                    for s in extra_sections
+                ],
+                {
+                    'type': 'table',
+                    'column_settings': [{'is_wrapped': True}, {'align': 'right'}, {'align': 'right'}],
+                    'rows': [
+                        [{'type': 'raw_text', 'text': 'Team queue'}, {'type': 'raw_text', 'text': 'Now'}, {'type': 'raw_text', 'text': 'Change'}],
+                        [{'type': 'raw_text', 'text': table_cell}, {'type': 'raw_text', 'text': '10'}, {'type': 'raw_text', 'text': '+1'}],
+                        [{'type': 'raw_text', 'text': 'Awaiting review'}, {'type': 'raw_text', 'text': '3'}, {'type': 'raw_text', 'text': '+1'}],
+                        [{'type': 'raw_text', 'text': 'Overdue PRs'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
+                    ],
+                },
+            ]
+            if container_title is not None:
+                blocks.append({
+                    'type': 'container',
+                    'width': 'standard',
+                    'is_collapsible': True,
+                    'default_collapsed': True,
+                    'title': {'type': 'plain_text', 'text': container_title},
+                    'child_blocks': [
+                        {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': c}}
+                        for c in child_sections
+                    ],
+                })
+            blocks.append({
+                'type': 'context',
+                'elements': [{'type': 'mrkdwn', 'verbatim': True, 'text': context_text}],
+            })
+            return {'text': text, 'blocks': blocks}
+
+        def total_40k_payload(delta):
+            # Build a payload where fallback + header + sections + table + container (title + children) + context
+            # lands at exactly 40,000 + delta visible chars while every individual block stays within its own limit.
+            base = make_payload(
+                text='f' * 3000,
+                header='h' * 100,
+                section='s' * 3000,
+                extra_sections=['e' * 3000 for _ in range(9)],
+                table_cell='t' * 500,
+                container_title='c' * 100,
+                child_sections=['n' * 3000, 'n' * 2000],
+                context_text='x',
+            )
+            # Count exact visible chars (producer block_chars + fallback text) with 1-char placeholder context_text.
+            def visible(b):
+                n = 0
+                if isinstance(b.get('title'), dict):
+                    n += len(b['title']['text'])
+                if isinstance(b.get('text'), dict):
+                    n += len(b['text']['text'])
+                for row in b.get('rows', ()):
+                    for cell in row:
+                        n += len(cell['text'])
+                for el in b.get('elements', ()):
+                    n += len(el['text'])
+                for child in b.get('child_blocks', ()):
+                    n += visible(child)
+                return n
+            current = len(base['text']) + sum(visible(b) for b in base['blocks'])
+            needed = 40000 + delta - (current - 1)
+            self.assertGreater(needed, 0)
+            self.assertLessEqual(needed, 3000)
+            base['blocks'][-1]['elements'][0]['text'] = 'x' * needed
+            return base
+
+        valid_cases = (
+            ('section_3000', make_payload(section='a' * 3000)),
+            ('header_150', make_payload(header='h' * 150)),
+            ('container_150_child_3000', make_payload(container_title='c' * 150, child_sections=['k' * 3000])),
+            ('context_3000', make_payload(context_text='x' * 3000)),
+            ('total_40000', total_40k_payload(0)),
+        )
+        invalid_cases = (
+            ('section_3001', make_payload(section='a' * 3001)),
+            ('child_section_3001', make_payload(container_title='1 PR became late', child_sections=['k' * 3001])),
+            ('header_151', make_payload(header='h' * 151)),
+            ('container_title_151', make_payload(container_title='c' * 151, child_sections=['ok'])),
+            ('context_3001', make_payload(context_text='x' * 3001)),
+            ('total_40001', total_40k_payload(1)),
+        )
+
+        for name, body_obj in valid_cases:
+            with self.subTest(valid=name):
+                class ValidSvc(Fake):
+                    def __call__(self, method, url, headers, body=None, obj=body_obj):
+                        if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                            self.calls.append((method, url, headers, body))
+                            return 200, json.dumps(obj).encode()
+                        return super().__call__(method, url, headers, body)
+                fake = ValidSvc({})
+                code, _ = self.main(fake, ['--send'], users={}, blocks=False)
+                self.assertEqual(code, 0, name)
+                self.assertEqual(len(fake.posts()), 1, name)
+                self.assertIn('blocks', fake.posts()[0], name)
+                self.assertNotIn(SERVICE + '/api/v1/digest?format=slack', [c[1] for c in fake.calls], name)
+
+        for name, body_obj in invalid_cases:
+            with self.subTest(invalid=name):
+                class InvalidSvc(Fake):
+                    def __call__(self, method, url, headers, body=None, obj=body_obj):
+                        if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                            self.calls.append((method, url, headers, body))
+                            return 200, json.dumps(obj).encode()
+                        return super().__call__(method, url, headers, body)
+                fake = InvalidSvc({})
+                code, _ = self.main(fake, ['--send'], users={}, blocks=False)
+                self.assertEqual(code, 1, f'{name} must fail pre-send')
+                self.assertEqual(fake.posts(), [], f'{name} must produce zero Slack writes')
+                self.assertNotIn(
+                    SERVICE + '/api/v1/digest?format=slack',
+                    [c[1] for c in fake.calls],
+                    f'{name} must produce zero legacy fetches',
+                )
 
     def test_mixed_versions_and_definitive_block_rejections_allow_one_text_fallback(self):
         for error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long',
@@ -244,7 +471,7 @@ class Run(unittest.TestCase):
             with self.subTest(error=error):
                 class Mixed(Fake):
                     def __call__(self, method, url, headers, body=None):
-                        if url.endswith('?format=slack-blocks'):
+                        if '/people/' in url and url.endswith('?format=slack-blocks'):
                             if error == 'old service':
                                 return 400, b'unknown format'
                             if error == 'malformed digest':
@@ -252,17 +479,19 @@ class Run(unittest.TestCase):
                             if error == 'service unavailable':
                                 return 503, b''
                             return 200, b'{"text":"accessible","blocks":[{"type":"section"}]}'
-                        if url.endswith('/chat.postMessage') and 'blocks' in json.loads(body):
-                            self.calls.append((method, url, headers, body))
-                            if error == 'timeout':
-                                raise TimeoutError()
-                            return 200, json.dumps({'ok': False, 'error': error}).encode()
+                        if url.endswith('/chat.postMessage'):
+                            sent = json.loads(body)
+                            if 'blocks' in sent and sent['text'] == 'accessible':
+                                self.calls.append((method, url, headers, body))
+                                if error == 'timeout':
+                                    raise TimeoutError()
+                                return 200, json.dumps({'ok': False, 'error': error}).encode()
                         return super().__call__(method, url, headers, body)
                 fake = Mixed({'alice': person()})
                 code, out = self.main(fake, ['--send', '--only', 'alice'], users={'alice': 'U0ALICE'},
                                       channel=None, blocks=True)
                 team, *dm = fake.posts()
-                self.assertNotIn('blocks', team)
+                self.assertIn('blocks', team)
                 self.assertEqual(team['channel'], 'U0ALICE')
                 if error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long'):
                     self.assertEqual(code, 0)
@@ -281,8 +510,11 @@ class Run(unittest.TestCase):
             return 200, b'{"ok": true}'
         code, out = self.main(down, ['--send', '--force'], users={'alice': 'U0ALICE'})
         self.assertEqual(code, 1)
-        self.assertIn('| channel | FAILED: the service answered /api/v1/digest?format=slack with HTTP 503 |',
-                      self.summary.read_text())
+        self.assertIn(
+            '| channel | FAILED: the service answered /api/v1/digest?format=slack-blocks with HTTP 503; '
+            'fallback failed (the service answered /api/v1/digest?format=slack with HTTP 503) |',
+            self.summary.read_text(),
+        )
         self.assertIn('channel, alice', out)
 
     def test_each_message_is_sent_inert(self):
@@ -293,7 +525,7 @@ class Run(unittest.TestCase):
             self.assertIs(post['link_names'], False)
             self.assertIs(post['unfurl_links'], False)
             self.assertIs(post['unfurl_media'], False)
-        self.assertEqual(fake.posts()[0]['text'], 'PR Hygiene team digest v1\nFix &lt;!channel&gt;\n')
+        self.assertEqual(fake.posts()[0]['text'], valid_team_blocks_payload()['text'])
 
     def test_on_the_hour_only_what_is_due_goes(self):
         people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
@@ -376,7 +608,8 @@ class Run(unittest.TestCase):
         self.assertEqual(code, 0)
         posts = fake.posts()
         self.assertEqual([p['channel'] for p in posts], ['U0ALICE', 'U0ALICE'])
-        self.assertIn('team digest', posts[0]['text'])
+        self.assertIn('Delivery since yesterday', posts[0]['text'])
+        self.assertIn('blocks', posts[0])
         self.assertIn('digest v1 for alice', posts[1]['text'])
 
     def test_a_test_send_works_before_the_channel_is_configured(self):
@@ -407,11 +640,10 @@ class Run(unittest.TestCase):
 
 def valid_team_blocks_payload():
     return {
-        'text': '*Delivery since yesterday*\n*Team queue*\nOpen on board: 10 (+1)',
+        'text': '*Delivery since yesterday*\nFix &lt;!channel&gt;\n\n*Team queue*\nOpen on board: 10 (+1)\n\n*Where to help today*\nPlatform review queue grew from 2 to 3 PRs.\n<https://service.example/#/?stage=review|Open review queue →>',
         'blocks': [
             {'type': 'header', 'text': {'type': 'plain_text', 'text': 'Delivery since yesterday'}},
             {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': '*5* merged'}},
-            {'type': 'divider'},
             {
                 'type': 'table',
                 'column_settings': [{'is_wrapped': True}, {'align': 'right'}, {'align': 'right'}],
@@ -422,7 +654,7 @@ def valid_team_blocks_payload():
                     [{'type': 'raw_text', 'text': 'Overdue PRs'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
                 ],
             },
-            {'type': 'divider'},
+            {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': '*Where to help today*\nPlatform review queue grew from 2 to 3 PRs.'}},
             {'type': 'context', 'elements': [{'type': 'mrkdwn', 'verbatim': True, 'text': '<https://service.example/#/?stage=review|Open review queue →>'}]},
         ],
     }
@@ -545,6 +777,9 @@ class TeamBlocksPilot(unittest.TestCase):
         payload = valid_team_blocks_payload()
         cases = (
             'service_400',
+            'service_500',
+            'service_timeout',
+            'service_incomplete_read',
             'missing_table',
             'invalid_blocks',
             'timeout',
@@ -562,6 +797,12 @@ class TeamBlocksPilot(unittest.TestCase):
                     if url == SERVICE + '/api/v1/digest?format=slack-blocks':
                         if case == 'service_400':
                             return 400, b'unknown format'
+                        if case == 'service_500':
+                            return 500, b'{"error": "corrupt history"}'
+                        if case == 'service_timeout':
+                            raise TimeoutError()
+                        if case == 'service_incomplete_read':
+                            raise IncompleteRead(b'{"text":')
                         if case == 'missing_table':
                             bad = {'text': 'hi', 'blocks': [{'type': 'section', 'text': {'type': 'mrkdwn', 'text': 'hi'}}]}
                             return 200, json.dumps(bad).encode()
@@ -587,11 +828,13 @@ class TeamBlocksPilot(unittest.TestCase):
                 code, _, artifact = self.run_pilot(transport, ['--send'])
                 self.assertEqual(code, 1)
                 slack_posts = [c for c in calls if c[1].endswith('/chat.postMessage')]
-                expected_posts = 0 if case in ('service_400', 'missing_table') else 1
+                expected_posts = 0 if case in ('service_400', 'service_500', 'service_timeout', 'service_incomplete_read', 'missing_table') else 1
                 self.assertEqual(len(slack_posts), expected_posts, f'{case}: must never retry or resend')
+                self.assertNotIn(SERVICE + '/api/v1/digest?format=slack', [c[1] for c in calls])
                 data = json.loads(artifact.read_text())
                 self.assertFalse(data['sent'])
                 self.assertTrue(data['error'] and data['error'].startswith('FAILED:'))
+                self.assertNotIn('AssertionError', data['error'])
 
     def test_pilot_artifact_write_error_warns_without_hiding_successful_send(self):
         payload = valid_team_blocks_payload()

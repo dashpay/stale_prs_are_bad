@@ -6,10 +6,11 @@ by the UTC offset Slack reports for them now (09:00 UTC on a UTC weekday
 when their profile has none). Run it every hour: each run
 sends what is due in that hour. A run GitHub skips sends nothing later.
 
-The service supplies the Slack text and optional personal disclosure blocks,
-with Slack's control characters already escaped and its only
-links built by the service. It is sent with `parse: none`
-and no unfurls, so a PR title can neither mention anyone nor forge a link.
+The service supplies the Slack text and native Block Kit payloads (team Blocks
+for the channel, optional personal disclosure Blocks for DMs), with Slack's
+control characters already escaped and its only links built by the service. It
+is sent with `parse: none` and no unfurls, so a PR title can neither mention
+anyone nor forge a link.
 
 Without `--send`, a bot token or a channel ID this is a dry run: every
 message due is written to the run summary and nothing goes to Slack.
@@ -23,6 +24,7 @@ Standard library only.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -40,7 +42,13 @@ CHANNEL_HOUR_UTC = 8
 DM_LOCAL_HOUR = 9
 # Slack advises keeping a message's text under 4,000 characters.
 MAX_TEXT = 3900
+MAX_SECTION_CHARS = 3000
+MAX_TITLE_CHARS = 150
+MAX_MESSAGE_CHARS = 40000
+MAX_TOTAL_BLOCKS = 50
+MAX_CONTAINER_CHILDREN = 10
 TIMEOUT = 20
+TRANSPORT_ERRORS = (OSError, HTTPException)
 
 CHANNEL_ID = re.compile(r'[CG][A-Z0-9]{2,}')
 DM_CHANNEL_ID = re.compile(r'D[A-Z0-9]{2,}')
@@ -121,7 +129,7 @@ class Poster:
     def get(self, path):
         try:
             return self.http('GET', self.service + path, {'Accept': '*/*'})
-        except OSError as e:
+        except TRANSPORT_ERRORS as e:
             raise Failed(f'the service could not be reached: {type(e).__name__}') from None
 
     def text(self, path):
@@ -162,11 +170,7 @@ class Poster:
         warning = 'service rejected slack-blocks (HTTP 400)' if self.dm_blocks else None
         return self.text(path + '?format=slack'), [], warning
 
-    def team_blocks_message(self):
-        """Fetch only the team Blocks representation; never fall back to plain text."""
-        status, body = self.get(TEAM_BLOCKS_ENDPOINT)
-        if status != 200:
-            raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+    def _parse_team_blocks(self, body):
         try:
             data = json.loads(body)
         except ValueError:
@@ -174,8 +178,40 @@ class Poster:
         if not (isinstance(data, dict) and isinstance(data.get('text'), str)
                 and data['text'] and isinstance(data.get('blocks'), list)):
             raise Failed('the service answered with a malformed team Blocks digest')
-        validate_team_blocks(data['blocks'])
+        validate_team_blocks(data['blocks'], data['text'])
         return data['text'], data['blocks']
+
+    def team_message(self):
+        """Fetch the team Blocks digest; fall back once to legacy text on HTTP 400, 5xx, or fetch error."""
+        try:
+            status, body = self.get(TEAM_BLOCKS_ENDPOINT)
+        except Failed as fetch_err:
+            primary_err = str(fetch_err)
+            reason = f'slack-blocks fetch failed ({primary_err})'
+        else:
+            if status == 200:
+                text, blocks = self._parse_team_blocks(body)
+                return text, blocks, None
+            if status != 400 and not (500 <= status <= 599):
+                raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+            primary_err = f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}'
+            reason = (
+                'service rejected slack-blocks (HTTP 400)'
+                if status == 400
+                else f'service returned HTTP {status} for slack-blocks'
+            )
+        try:
+            text = self.text('/api/v1/digest?format=slack')
+        except Failed as fallback_err:
+            raise Failed(f'{primary_err}; fallback failed ({fallback_err})') from None
+        return text, [], reason
+
+    def team_blocks_message(self):
+        """Fetch only the team Blocks representation; never fall back to plain text."""
+        status, body = self.get(TEAM_BLOCKS_ENDPOINT)
+        if status != 200:
+            raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+        return self._parse_team_blocks(body)
 
     def slack(self, method, payload=None, query=None):
         url = f'{SLACK}/{method}'
@@ -188,7 +224,7 @@ class Poster:
             body = json.dumps(payload).encode()
         try:
             status, raw = self.http('POST' if body else 'GET', url, headers, body)
-        except OSError as e:
+        except TRANSPORT_ERRORS as e:
             raise Failed(f'Slack {method} could not be reached: {type(e).__name__}') from None
         try:
             answer = json.loads(raw)
@@ -289,41 +325,100 @@ def sanitize_warning(value, limit=200):
     return cleaned[:limit]
 
 
-def validate_team_blocks(blocks):
+def _validate_team_block(block, in_container=False):
+    if not isinstance(block, dict) or not isinstance(block.get('type'), str):
+        raise Failed('team Blocks payload contains a malformed block')
+    btype = block['type']
+    count = 1
+    chars = 0
+    tables = 0
+    if btype == 'header':
+        text_obj = block.get('text')
+        if not (isinstance(text_obj, dict) and isinstance(text_obj.get('text'), str)):
+            raise Failed('team Blocks header is missing text')
+        if len(text_obj['text']) > MAX_TITLE_CHARS:
+            raise Failed(f'team Blocks header exceeds {MAX_TITLE_CHARS} characters')
+        chars += len(text_obj['text'])
+    elif btype == 'section':
+        text_obj = block.get('text')
+        if not (isinstance(text_obj, dict) and isinstance(text_obj.get('text'), str)):
+            raise Failed('team Blocks section is missing text')
+        if len(text_obj['text']) > MAX_SECTION_CHARS:
+            raise Failed(f'team Blocks section exceeds {MAX_SECTION_CHARS} characters')
+        chars += len(text_obj['text'])
+    elif btype == 'context':
+        elements = block.get('elements')
+        if not isinstance(elements, list) or not elements:
+            raise Failed('team Blocks context has invalid elements')
+        for el in elements:
+            if not (isinstance(el, dict) and isinstance(el.get('text'), str)):
+                raise Failed('team Blocks context element is missing text')
+            if len(el['text']) > MAX_SECTION_CHARS:
+                raise Failed(f'team Blocks context element exceeds {MAX_SECTION_CHARS} characters')
+            chars += len(el['text'])
+    elif btype == 'table':
+        if in_container:
+            raise Failed('team Blocks container has an invalid child block')
+        tables = 1
+        rows = block.get('rows')
+        if not (isinstance(rows, list) and len(rows) == 4):
+            raise Failed('team Blocks table must have 4 rows')
+        for row in rows:
+            if not (isinstance(row, list) and len(row) == 3):
+                raise Failed('team Blocks table row must have 3 cells')
+            for cell in row:
+                if not (isinstance(cell, dict) and cell.get('type') == 'raw_text'
+                        and isinstance(cell.get('text'), str)):
+                    raise Failed('team Blocks table cell must be raw_text')
+                chars += len(cell['text'])
+    elif btype == 'container':
+        if in_container:
+            raise Failed('team Blocks container has an invalid child block')
+        title_obj = block.get('title')
+        if not (isinstance(title_obj, dict) and isinstance(title_obj.get('text'), str)):
+            raise Failed('team Blocks container is missing title')
+        if len(title_obj['text']) > MAX_TITLE_CHARS:
+            raise Failed(f'team Blocks container title exceeds {MAX_TITLE_CHARS} characters')
+        chars += len(title_obj['text'])
+        children = block.get('child_blocks')
+        if not isinstance(children, list) or len(children) > MAX_CONTAINER_CHILDREN:
+            raise Failed(f'team Blocks container exceeds {MAX_CONTAINER_CHILDREN} children')
+        for child in children:
+            c_count, c_chars, c_tables = _validate_team_block(child, in_container=True)
+            count += c_count
+            chars += c_chars
+            tables += c_tables
+    else:
+        for key in ('title', 'text'):
+            obj = block.get(key)
+            if isinstance(obj, dict) and isinstance(obj.get('text'), str):
+                chars += len(obj['text'])
+        elements = block.get('elements')
+        if isinstance(elements, list):
+            for el in elements:
+                if isinstance(el, dict) and isinstance(el.get('text'), str):
+                    chars += len(el['text'])
+    return count, chars, tables
+
+
+def validate_team_blocks(blocks, text=''):
     """Verify the team Blocks payload has one 4x3 native table and respects Slack limits."""
     if not isinstance(blocks, list) or not blocks:
         raise Failed('team Blocks payload has no blocks')
     tables = 0
     total = 0
+    total_chars = len(text) if isinstance(text, str) else 0
     for block in blocks:
-        if not isinstance(block, dict) or not isinstance(block.get('type'), str):
-            raise Failed('team Blocks payload contains a malformed block')
-        total += 1
-        btype = block['type']
-        if btype == 'table':
-            tables += 1
-            rows = block.get('rows')
-            if not (isinstance(rows, list) and len(rows) == 4):
-                raise Failed('team Blocks table must have 4 rows')
-            for row in rows:
-                if not (isinstance(row, list) and len(row) == 3):
-                    raise Failed('team Blocks table row must have 3 cells')
-                for cell in row:
-                    if not (isinstance(cell, dict) and cell.get('type') == 'raw_text'
-                            and isinstance(cell.get('text'), str)):
-                        raise Failed('team Blocks table cell must be raw_text')
-        elif btype == 'container':
-            children = block.get('child_blocks')
-            if not isinstance(children, list) or len(children) > 10:
-                raise Failed('team Blocks container exceeds 10 children')
-            for child in children:
-                if not isinstance(child, dict) or child.get('type') == 'container':
-                    raise Failed('team Blocks container has an invalid child block')
-            total += len(children)
+        b_count, b_chars, b_tables = _validate_team_block(block)
+        total += b_count
+        total_chars += b_chars
+        tables += b_tables
     if tables != 1:
         raise Failed(f'team Blocks payload must have exactly 1 table, found {tables}')
-    if total > 50:
-        raise Failed(f'team Blocks payload exceeds 50 blocks ({total})')
+    if total > MAX_TOTAL_BLOCKS:
+        raise Failed(f'team Blocks payload exceeds {MAX_TOTAL_BLOCKS} blocks ({total})')
+    if total_chars > MAX_MESSAGE_CHARS:
+        raise Failed(f'team Blocks payload exceeds {MAX_MESSAGE_CHARS} characters ({total_chars})')
 
 
 def extract_pilot_receipt(answer):
@@ -494,7 +589,7 @@ def run(now, channel, users, poster, force, summary, only=None):
         if personal:
             text, blocks, warning = poster.personal_message(path)
         else:
-            text, blocks, warning = poster.text(path), [], None
+            text, blocks, warning = poster.team_message()
         text = fit(text, link)
         warning = poster.post(destination, text, blocks) or warning
         if not poster.send:
@@ -507,7 +602,7 @@ def run(now, channel, users, poster, force, summary, only=None):
 
     if force or channel_due(now):
         try:
-            deliver('channel', channel, '/api/v1/digest?format=slack', poster.service + '/')
+            deliver('channel', channel, None, poster.service + '/')
         except Exception as e:
             rows.append(('channel', failure(e)))
     else:
