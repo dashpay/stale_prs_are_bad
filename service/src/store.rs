@@ -996,6 +996,39 @@ impl Reader {
             .transpose()
     }
 
+    /// Snapshot ids and generation times at or before `as_of` whose raw body
+    /// is still retained and dated at or after `since`, newest first.
+    pub fn snapshot_headers_since(
+        &self,
+        as_of: i64,
+        since: DateTime<Utc>,
+    ) -> anyhow::Result<Vec<(i64, DateTime<Utc>)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, generated_at FROM snapshots
+             WHERE id <= ?1 AND raw IS NOT NULL AND generated_at >= ?2
+             ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![as_of, ts(since)], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (id, generated_at) = row?;
+            out.push((id, parse_ts(&generated_at)?));
+        }
+        Ok(out)
+    }
+
+    /// The stored raw JSON of snapshot `id`, if present and not yet purged.
+    pub fn snapshot_raw(&self, id: i64) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT raw FROM snapshots WHERE id = ?1")?
+            .query_row([id], |row| row.get::<_, Option<String>>(0))
+            .optional()?
+            .flatten())
+    }
+
     /// Every verdict pushed and every repository's open list.
     pub fn pushes(&self) -> anyhow::Result<(Vec<StoredVerdict>, Vec<OpenList>)> {
         let mut stmt = self

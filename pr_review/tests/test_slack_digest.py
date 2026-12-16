@@ -405,5 +405,194 @@ class Run(unittest.TestCase):
         self.assertTrue(users)
 
 
+def valid_team_blocks_payload():
+    return {
+        'text': '*Delivery since yesterday*\n*Team queue*\nOpen on board: 10 (+1)',
+        'blocks': [
+            {'type': 'header', 'text': {'type': 'plain_text', 'text': 'Delivery since yesterday'}},
+            {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': '*5* merged'}},
+            {'type': 'divider'},
+            {
+                'type': 'table',
+                'column_settings': [{'is_wrapped': True}, {'align': 'right'}, {'align': 'right'}],
+                'rows': [
+                    [{'type': 'raw_text', 'text': 'Team queue'}, {'type': 'raw_text', 'text': 'Now'}, {'type': 'raw_text', 'text': 'Change'}],
+                    [{'type': 'raw_text', 'text': 'Open on board'}, {'type': 'raw_text', 'text': '10'}, {'type': 'raw_text', 'text': '+1'}],
+                    [{'type': 'raw_text', 'text': 'Awaiting review'}, {'type': 'raw_text', 'text': '3'}, {'type': 'raw_text', 'text': '+1'}],
+                    [{'type': 'raw_text', 'text': 'Overdue PRs'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
+                ],
+            },
+            {'type': 'divider'},
+            {'type': 'context', 'elements': [{'type': 'mrkdwn', 'verbatim': True, 'text': '<https://service.example/#/?stage=review|Open review queue →>'}]},
+        ],
+    }
+
+
+class TeamBlocksPilot(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.summary = Path(self.dir.name) / 'summary.md'
+
+    def config(self, channel='C0123', users=None):
+        path = Path(self.dir.name) / 'slack.json'
+        path.write_text(json.dumps({'version': 1, 'channel_id': channel, 'users': users or {}}))
+        return path
+
+    def run_pilot(self, fake, argv=(), token=TOKEN, channel='C0123', users=None, now=utc(5, 15)):
+        users = {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'} if users is None else users
+        artifact = Path(self.dir.name) / 'pilot.json'
+        env = {'GITHUB_STEP_SUMMARY': str(self.summary)}
+        if token:
+            env['PR_REVIEW_SLACK_BOT_TOKEN'] = token
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            code = digest.main(
+                ['--service', SERVICE, '--team-blocks-pilot', '--pilot-artifact', str(artifact), *argv],
+                env=env,
+                http=fake,
+                now=now,
+                config=self.config(channel, users),
+            )
+        self.assertNotIn(TOKEN, out.getvalue())
+        self.assertNotIn(TOKEN, self.summary.read_text() if self.summary.exists() else '')
+        if artifact.exists():
+            self.assertNotIn(TOKEN, artifact.read_text())
+        return code, out.getvalue(), artifact
+
+    def test_pilot_sends_only_one_team_blocks_dm_to_shumkov_and_writes_non_secret_artifact(self):
+        payload = valid_team_blocks_payload()
+
+        class PilotService(Fake):
+            def __call__(self, method, url, headers, body=None):
+                self.calls.append((method, url, headers, body))
+                if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                    return 200, json.dumps({**payload, 'channel': 'CWRONG', 'parse': 'full'}).encode()
+                if url.endswith('/chat.postMessage'):
+                    self.assert_slack(headers)
+                    sent = json.loads(body)
+                    return 200, json.dumps({
+                        'ok': True,
+                        'channel': 'D8S925DM',
+                        'ts': '1734337000.000100',
+                        'warning': 'clean\nwarning',
+                        'response_metadata': {'warnings': ['w1\x07', 42]},
+                        'message': {'blocks': sent['blocks']},
+                    }).encode()
+                raise AssertionError(f'unexpected call in pilot mode: {method} {url}')
+
+        fake = PilotService({'shumkov': person(owes=['p#1']), 'alice': person(owes=['p#2'])})
+        code, _, artifact = self.run_pilot(fake, ['--send'])
+        self.assertEqual(code, 0)
+        posts = fake.posts()
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]['channel'], 'U8S925N3E')
+        self.assertEqual(posts[0]['parse'], 'none')
+        self.assertEqual(posts[0]['blocks'], payload['blocks'])
+        data = json.loads(artifact.read_text())
+        self.assertTrue(data['sent'])
+        self.assertEqual(data['recipient_login'], 'shumkov')
+        self.assertEqual(data['payload'], posts[0])
+        self.assertEqual(data['receipt'], {
+            'ok': True,
+            'channel': 'D8S925DM',
+            'ts': '1734337000.000100',
+            'warning': 'clean warning',
+            'response_warnings': ['w1'],
+            'confirmed_blocks': True,
+        })
+        self.assertIsNone(data['error'])
+
+    def test_pilot_dry_run_writes_preview_artifact_without_touching_slack(self):
+        payload = valid_team_blocks_payload()
+
+        def svc(method, url, headers, body=None):
+            self.assertEqual(url, SERVICE + '/api/v1/digest?format=slack-blocks')
+            return 200, json.dumps(payload).encode()
+
+        code, _, artifact = self.run_pilot(svc, [], token='', channel=None)
+        self.assertEqual(code, 0)
+        data = json.loads(artifact.read_text())
+        self.assertFalse(data['sent'])
+        self.assertIsNone(data['receipt'])
+        self.assertIsNone(data['error'])
+        self.assertEqual(data['payload']['channel'], 'U8S925N3E')
+
+    def test_pilot_rejects_conflicting_flags_and_missing_token_on_send(self):
+        for bad_argv in (['--force'], ['--only', 'alice']):
+            with self.subTest(bad_argv=bad_argv):
+                fake = Fake({})
+                with self.assertRaises(SystemExit):
+                    self.run_pilot(fake, bad_argv)
+                self.assertEqual(fake.posts(), [])
+
+        # Missing shumkov mapping is refused before any HTTP call.
+        fake = Fake({})
+        with self.assertRaises(SystemExit):
+            self.run_pilot(fake, ['--send'], users={'alice': 'U0ALICE'})
+        self.assertEqual(fake.calls, [])
+
+        # --send without token must fail (exit 1), never silently dry-run.
+        fake = Fake({})
+        code, _, artifact = self.run_pilot(fake, ['--send'], token='')
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.calls, [])
+        data = json.loads(artifact.read_text())
+        self.assertFalse(data['sent'])
+        self.assertIn('PR_REVIEW_SLACK_BOT_TOKEN', data['error'])
+
+    def test_pilot_never_falls_back_or_sends_twice_on_errors_or_stripped_blocks(self):
+        payload = valid_team_blocks_payload()
+        cases = (
+            'service_400',
+            'missing_table',
+            'invalid_blocks',
+            'timeout',
+            'ratelimited',
+            'http_500',
+            'stripped_blocks',
+            'non_dm_channel',
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                calls = []
+
+                def transport(method, url, headers, body=None):
+                    calls.append((method, url, body))
+                    if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                        if case == 'service_400':
+                            return 400, b'unknown format'
+                        if case == 'missing_table':
+                            bad = {'text': 'hi', 'blocks': [{'type': 'section', 'text': {'type': 'mrkdwn', 'text': 'hi'}}]}
+                            return 200, json.dumps(bad).encode()
+                        return 200, json.dumps(payload).encode()
+                    if url.endswith('/chat.postMessage'):
+                        if case == 'invalid_blocks':
+                            return 200, b'{"ok": false, "error": "invalid_blocks"}'
+                        if case == 'timeout':
+                            raise TimeoutError()
+                        if case == 'ratelimited':
+                            return 200, b'{"ok": false, "error": "ratelimited"}'
+                        if case == 'http_500':
+                            return 500, b'internal error'
+                        if case == 'stripped_blocks':
+                            return 200, b'{"ok": true, "channel": "D8S925DM", "ts": "1.2", "message": {"blocks": []}}'
+                        if case == 'non_dm_channel':
+                            return 200, json.dumps({
+                                'ok': True, 'channel': 'C0123', 'ts': '1.2',
+                                'message': {'blocks': payload['blocks']},
+                            }).encode()
+                    raise AssertionError(f'unexpected fallback or call in {case}: {method} {url}')
+
+                code, _, artifact = self.run_pilot(transport, ['--send'])
+                self.assertEqual(code, 1)
+                slack_posts = [c for c in calls if c[1].endswith('/chat.postMessage')]
+                expected_posts = 0 if case in ('service_400', 'missing_table') else 1
+                self.assertEqual(len(slack_posts), expected_posts, f'{case}: must never retry or resend')
+                data = json.loads(artifact.read_text())
+                self.assertFalse(data['sent'])
+                self.assertTrue(data['error'] and data['error'].startswith('FAILED:'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -22,11 +22,11 @@ const SECTION_ITEMS: usize = 3;
 /// The most late PRs the channel summary lists; the rest are on the board.
 const CHANNEL_ITEMS: usize = 3;
 /// Slack limits each section text object to 3,000 characters.
-const SECTION_CHARS: usize = 3000;
+pub(crate) const SECTION_CHARS: usize = 3000;
 /// Match the scheduled sender's limit for accessible message text.
-const FALLBACK_CHARS: usize = 3900;
+pub(crate) const FALLBACK_CHARS: usize = 3900;
 const TITLE_CHARS: usize = 70;
-const NEXT_CHARS: usize = 90;
+pub(crate) const NEXT_CHARS: usize = 90;
 
 /// Whether `prefix` is a conventional commit type: `fix`, `feat(scope)`,
 /// `feat(scope)!`.
@@ -44,7 +44,7 @@ fn is_commit_type(prefix: &str) -> bool {
 
 /// `text` cut to about `max` characters at a word, with `…`; cut before
 /// cleaning, so an escape is never split.
-fn shorten(text: &str, max: usize) -> String {
+pub(crate) fn shorten(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return clean(text);
     }
@@ -59,7 +59,7 @@ fn shorten(text: &str, max: usize) -> String {
 
 /// A PR's title for a list: without its commit type, about seventy
 /// characters at most.
-fn short_title(title: &str) -> String {
+pub(crate) fn short_title(title: &str) -> String {
     title_within(title, TITLE_CHARS)
 }
 
@@ -131,14 +131,14 @@ fn stage_age(pr: &PrOut, now: DateTime<Utc>) -> Option<String> {
     recorded_start(pr).map(|since| compact_age(since, now))
 }
 
-fn recorded_start(pr: &PrOut) -> Option<DateTime<Utc>> {
+pub(crate) fn recorded_start(pr: &PrOut) -> Option<DateTime<Utc>> {
     pr.since
         .filter(|_| pr.since_basis == Some(SinceBasis::Engine))
 }
 
 const REVIEW_DETAILS: usize = 3;
 
-fn review_names(names: &[String], separator: &str) -> String {
+pub(crate) fn review_names(names: &[String], separator: &str) -> String {
     let mut text = names
         .iter()
         .take(REVIEW_DETAILS)
@@ -206,7 +206,7 @@ fn authored_review_row(pr: &PrOut, as_of: DateTime<Utc>) -> String {
 
 /// `<url|label>`, both built here; cleaned all the same, and a `|` that
 /// could split the label from the URL is taken out of each.
-fn link(url: &str, label: &str) -> String {
+pub(crate) fn link(url: &str, label: &str) -> String {
     format!(
         "<{}|{}>",
         clean(url).replace('|', "%7C"),
@@ -214,7 +214,7 @@ fn link(url: &str, label: &str) -> String {
     )
 }
 
-fn pr_link(pr: &PrOut) -> String {
+pub(crate) fn pr_link(pr: &PrOut) -> String {
     let name = pr
         .repo
         .rsplit_once('/')
@@ -222,7 +222,7 @@ fn pr_link(pr: &PrOut) -> String {
     link(&url(pr), &format!("{name}#{}", pr.number))
 }
 
-fn board(dashboard: &str) -> &str {
+pub(crate) fn board(dashboard: &str) -> &str {
     dashboard.trim_end_matches('/')
 }
 
@@ -917,11 +917,11 @@ impl Entry<'_> {
     }
 }
 
-fn block_count(block: &Value) -> usize {
+pub(crate) fn block_count(block: &Value) -> usize {
     1 + block["child_blocks"].as_array().map_or(0, Vec::len)
 }
 
-fn context_block(texts: &[&str]) -> Value {
+pub(crate) fn context_block(texts: &[&str]) -> Value {
     let elements: Vec<_> = texts
         .iter()
         .map(|text| json!({"type":"mrkdwn","text":text,"verbatim":true}))
@@ -930,11 +930,20 @@ fn context_block(texts: &[&str]) -> Value {
 }
 
 /// Count only displayed text, including container titles and context elements.
-fn block_chars(block: &Value) -> usize {
+pub(crate) fn block_chars(block: &Value) -> usize {
     let strings = [
         block["title"]["text"].as_str(),
         block["text"]["text"].as_str(),
     ];
+    let table_chars: usize = block["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.as_array())
+        .flatten()
+        .filter_map(|cell| cell["text"].as_str())
+        .map(|s| s.chars().count())
+        .sum();
     strings
         .into_iter()
         .flatten()
@@ -947,6 +956,7 @@ fn block_chars(block: &Value) -> usize {
         )
         .map(|s| s.chars().count())
         .sum::<usize>()
+        + table_chars
         + block["child_blocks"]
             .as_array()
             .into_iter()
@@ -955,12 +965,12 @@ fn block_chars(block: &Value) -> usize {
             .sum::<usize>()
 }
 
-fn container(title: String, children: Vec<Value>) -> Value {
+pub(crate) fn container(title: String, children: Vec<Value>) -> Value {
     json!({"type":"container", "width":"standard", "title":{"type":"plain_text","text":title},
            "is_collapsible":true, "default_collapsed":true, "child_blocks":children})
 }
 
-fn text_block(text: &str) -> Value {
+pub(crate) fn text_block(text: &str) -> Value {
     json!({"type": "section", "expand": true, "text": {"type": "mrkdwn", "text": text, "verbatim": true}})
 }
 

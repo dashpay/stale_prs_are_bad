@@ -24,6 +24,10 @@ on:
         description: Preview expandable sections for the one person selected by only
         type: boolean
         default: false
+      team_blocks_pilot:
+        description: Send only the new team Blocks digest as a single DM to shumkov (no personal DM, no channel post)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -53,6 +57,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Post what is due
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot) }}
         env:
           PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
           PR_REVIEW_SLACK_DM_BLOCKS: ${{ vars.PR_REVIEW_SLACK_DM_BLOCKS == 'true' || (inputs.only != '' && inputs.blocks) }}
@@ -65,3 +70,28 @@ jobs:
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           if [[ -n "$ONLY" ]]; then args+=(--only "$ONLY"); fi
           python3 .github/scripts/slack_digest.py "${args[@]}"
+      - name: Post team Blocks pilot DM to shumkov
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot }}
+        env:
+          PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
+          SEND: ${{ inputs.send }}
+          FORCE: ${{ inputs.force }}
+          ONLY: ${{ inputs.only }}
+          BLOCKS: ${{ inputs.blocks }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORCE" == true || "$BLOCKS" == true || ( -n "$ONLY" && "$ONLY" != shumkov ) ]]; then
+            echo "::error::team_blocks_pilot cannot be combined with force, blocks, or another only recipient"
+            exit 1
+          fi
+          args=(--team-blocks-pilot --pilot-artifact pilot-team-blocks.json)
+          if [[ "$SEND" == true ]]; then args+=(--send); fi
+          python3 .github/scripts/slack_digest.py "${args[@]}"
+      - name: Upload non-secret pilot payload artifact
+        if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot && hashFiles('pilot-team-blocks.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: team-blocks-pilot
+          path: pilot-team-blocks.json
+          retention-days: 7
+          if-no-files-found: error

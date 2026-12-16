@@ -21,6 +21,7 @@ pub mod snapshot;
 pub mod speed;
 mod stack_rows;
 pub mod store;
+pub mod team_progress;
 pub mod view;
 
 #[cfg(test)]

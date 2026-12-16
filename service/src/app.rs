@@ -39,6 +39,10 @@ pub struct AppState {
     /// The view last served, with the push count it was built at: reused
     /// while neither the stored snapshot nor anything pushed has changed.
     cached: RwLock<Option<(u64, Arc<View>)>>,
+    /// The team Blocks payload last served, keyed by `(view.version, pushes)`
+    /// where `pushes` is the exact push generation captured when that `View`
+    /// was built.
+    team_blocks: RwLock<Option<(i64, u64, Arc<serde_json::Value>)>>,
     /// Pushes stored since the process started.
     pushes: AtomicU64,
     /// `None` while sign-in is not configured.
@@ -53,6 +57,7 @@ impl AppState {
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
             cached: RwLock::new(None),
+            team_blocks: RwLock::new(None),
             pushes: AtomicU64::new(0),
             signin: None,
         }
@@ -104,6 +109,12 @@ impl AppState {
     /// The latest view, with what was pushed since shown over it, or 503
     /// before the first snapshot.
     pub async fn view(self: &Arc<Self>) -> Result<Arc<View>, ApiError> {
+        self.view_with_pushes().await.map(|(view, _)| view)
+    }
+
+    /// The latest view paired with the exact push generation captured before
+    /// reading pushes to build it, so downstream caches stay atomic with `view`.
+    pub async fn view_with_pushes(self: &Arc<Self>) -> Result<(Arc<View>, u64), ApiError> {
         let state = self.clone();
         let view = self
             .read(move |reader| {
@@ -115,11 +126,11 @@ impl AppState {
                     return Ok(None);
                 };
                 let cached = state.cached.read().unwrap_or_else(PoisonError::into_inner);
-                if let Some((_, view)) = cached
+                if let Some((n, view)) = cached
                     .as_ref()
                     .filter(|(n, v)| v.version == version && *n == pushes)
                 {
-                    return Ok(Some(view.clone()));
+                    return Ok(Some((view.clone(), *n)));
                 }
                 drop(cached);
                 let Some(view) = reader.view()? else {
@@ -129,7 +140,7 @@ impl AppState {
                 let view = Arc::new(overlay(&view, &verdicts, &open, Utc::now()));
                 *state.cached.write().unwrap_or_else(PoisonError::into_inner) =
                     Some((pushes, view.clone()));
-                Ok(Some(view))
+                Ok(Some((view, pushes)))
             })
             .await?;
         view.ok_or_else(|| {
@@ -138,6 +149,42 @@ impl AppState {
                 "no snapshot has been ingested yet",
             )
         })
+    }
+
+    /// The team Blocks progress digest for the latest overlaid view, cached
+    /// under `(view.version, pushes)` from the same captured push generation.
+    pub async fn team_blocks(self: &Arc<Self>) -> Result<Arc<serde_json::Value>, ApiError> {
+        let (view, pushes) = self.view_with_pushes().await?;
+        {
+            let cached = self
+                .team_blocks
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some((_, _, payload)) = cached
+                .as_ref()
+                .filter(|(ver, n, _)| *ver == view.version && *n == pushes)
+            {
+                return Ok(payload.clone());
+            }
+        }
+        let audience = self.ingest.audience.clone();
+        let view_for_read = view.clone();
+        let payload = self
+            .read(move |reader| {
+                let history = crate::team_progress::load_history(reader, &view_for_read)?;
+                Ok(Arc::new(crate::team_progress::team_blocks(
+                    &view_for_read,
+                    &history,
+                    &audience,
+                )))
+            })
+            .await?;
+        *self
+            .team_blocks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((view.version, pushes, payload.clone()));
+        Ok(payload)
     }
 }
 
