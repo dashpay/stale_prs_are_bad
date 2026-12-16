@@ -151,6 +151,11 @@ fn review_names(names: &[String], separator: &str) -> String {
     text
 }
 
+fn byline(pr: &PrOut) -> Option<String> {
+    let login = pr.author.as_deref()?.trim();
+    (!login.is_empty()).then(|| format!("by {}", shorten(login, 64)))
+}
+
 fn personal_row(pr: &PrOut, details: &[String]) -> String {
     let mut row = format!("• {} {}", pr_link(pr), listed_title(pr));
     if !details.is_empty() {
@@ -168,7 +173,8 @@ fn authored_review_row(pr: &PrOut, as_of: DateTime<Utc>) -> String {
         Some(start) => format!("in review for at least {}", compact_age(start, as_of)),
         None => "wait unknown".into(),
     };
-    let mut parts = vec![wait];
+    let mut parts: Vec<_> = byline(pr).into_iter().collect();
+    parts.push(wait);
     for ask in pr.asks.iter().take(REVIEW_DETAILS) {
         let area = area_name(&ask.area);
         parts.push(if ask.approvers.is_empty() {
@@ -286,7 +292,7 @@ fn build_personal<'a>(
     let owed: Vec<_> = owed
         .into_iter()
         .map(|(o, pr)| {
-            let mut details = Vec::new();
+            let mut details: Vec<_> = byline(pr).into_iter().collect();
             if let Some(age) = stage_age(pr, now) {
                 details.push(format!("waiting {age}"));
             }
@@ -531,7 +537,7 @@ impl<'a> PersonalDigest<'a> {
         let (notes, link) = foot.rsplit_once('\n').unwrap_or(("", foot));
         let mut footer = vec![json!({"type": "divider"})];
         if !notes.trim().is_empty() {
-            footer.push(context_block(notes.trim()));
+            footer.push(context_block(&[notes.trim()]));
         }
         footer.push(text_block(link));
 
@@ -680,10 +686,10 @@ impl<'a> PersonalDigest<'a> {
                 }
                 if included < hidden.len() {
                     extra -= usize::from(included > 0);
-                    tail.push(context_block(&format!(
+                    tail.push(context_block(&[&format!(
                         "{} more on your dashboard",
                         hidden.len() - included
-                    )));
+                    )]));
                 }
                 count += included;
             }
@@ -721,7 +727,7 @@ impl List<'_> {
         let (heading, note) = self.heading.split_once('\n').unwrap_or((&self.heading, ""));
         let mut blocks = vec![text_block(heading)];
         if !note.is_empty() {
-            blocks.push(context_block(note));
+            blocks.push(context_block(&[note]));
         }
         let ordered = self.ordered(entries, grouped);
         for group in ordered.chunk_by(|a, b| {
@@ -892,12 +898,20 @@ impl Entry<'_> {
         let line = self.line.strip_prefix("• ").unwrap_or(&self.line);
         let (title, details) = line.split_once("\n  ").unwrap_or((line, ""));
         let title = format!("{prefix}{title}");
-        if title.chars().count() > SECTION_CHARS || details.chars().count() > SECTION_CHARS {
+        if title.chars().count() > SECTION_CHARS {
             return None;
         }
         let mut row = vec![text_block(&title)];
-        if !details.is_empty() {
-            row.push(context_block(details));
+        if details.chars().count() > SECTION_CHARS {
+            // Slack limits each text element separately. Keep the byline in
+            // the same context block when the original details fill one element.
+            let (first, rest) = details.split_once(" · ")?;
+            if first.chars().count() > SECTION_CHARS || rest.chars().count() > SECTION_CHARS {
+                return None;
+            }
+            row.push(context_block(&[first, rest]));
+        } else if !details.is_empty() {
+            row.push(context_block(&[details]));
         }
         Some(row)
     }
@@ -907,8 +921,12 @@ fn block_count(block: &Value) -> usize {
     1 + block["child_blocks"].as_array().map_or(0, Vec::len)
 }
 
-fn context_block(text: &str) -> Value {
-    json!({"type":"context","elements":[{"type":"mrkdwn","text":text,"verbatim":true}]})
+fn context_block(texts: &[&str]) -> Value {
+    let elements: Vec<_> = texts
+        .iter()
+        .map(|text| json!({"type":"mrkdwn","text":text,"verbatim":true}))
+        .collect();
+    json!({"type":"context","elements":elements})
 }
 
 /// Count only displayed text, including container titles and context elements.
@@ -1479,7 +1497,7 @@ mod tests {
             text.contains(
                 "\n*Reviews you owe (1)* oldest first\n\
                  • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-                 [critical] Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
+                 [critical] Docs: clarify mempool ordering\n  by carol · waiting 2d · your part: files with no dedicated owner \
                  (you or QuantumExplorer) · re-review or resolve your objection\n"
             ),
             "{text}"
@@ -1493,6 +1511,7 @@ mod tests {
             ),
             "{text}"
         );
+        assert!(!text.contains("by alice"), "{text}");
         assert!(!text.contains("#1240") && !text.contains("#5000"), "{text}");
         assert!(
             text.ends_with("\n<https://pr-hygiene.example.org/#/people/alice|Open your page →>\n"),
@@ -1539,7 +1558,7 @@ mod tests {
         assert!(owed[0].contains("|platform#15>"), "{text}");
         assert!(owed[2].contains("|platform#13>"), "{text}");
         assert!(mine[0].contains("|platform#30>"), "{text}");
-        assert!(owed[0].contains("\n  waiting 4d"), "{text}");
+        assert!(owed[0].contains("\n  by dave · waiting 4d"), "{text}");
         only_our_links(&text);
     }
 
@@ -2152,6 +2171,43 @@ mod tests {
     }
 
     #[test]
+    fn a_long_review_keeps_its_author_areas_and_disclosure() {
+        use pr_hygiene::dashboard::AreaPart;
+
+        let mut view = fixture_view();
+        let mut me = view.person("alice").unwrap().clone();
+        me.authored.clear();
+        view.prs = (1..=4)
+            .map(|n| pr_in(&view, n, "review", 20, "ok"))
+            .collect();
+        let author = "a".repeat(39);
+        view.prs[0].author = Some(author.clone());
+        me.owes = view
+            .prs
+            .iter()
+            .map(|pr| Owed {
+                pr: pr.key.clone(),
+                areas: vec![],
+                rereview: false,
+            })
+            .collect();
+        me.owes[0].areas = (1..=28)
+            .map(|n| AreaPart {
+                area: format!("area-{n:02}-{}", "x".repeat(92)),
+                others: vec![],
+            })
+            .collect();
+        let parts = your_part(&me.owes[0]);
+        let message = person_blocks(&view, &me, BOARD);
+        within_slack_limits(&message);
+        let blocks = message["blocks"].as_array().unwrap();
+        let text = blocks_text(blocks);
+        assert!(text.contains(&format!("by {author}")) && text.contains(&parts));
+        assert_eq!(links(&text), [1, 2, 3, 4]);
+        assert_eq!(disclosure(blocks)["title"]["text"], "1 more review");
+    }
+
+    #[test]
     fn a_stack_crossing_the_cutoff_shows_its_oldest_layers_before_the_disclosure() {
         let mut view = fixture_view();
         view.prs = (1..=5)
@@ -2165,6 +2221,11 @@ mod tests {
                 closed: 0,
             });
         }
+        view.prs[0].author = Some("First-Author".into());
+        view.prs[1].author = Some("second[bot]".into());
+        view.prs[2].author = None;
+        view.prs[3].author = Some(" ".into());
+        view.prs[4].author = Some("<!here>".into());
         let mut me = view.people[0].clone();
         me.authored.clear();
         me.owes = view
@@ -2193,6 +2254,17 @@ mod tests {
             links(&blocks_text(stack["child_blocks"].as_array().unwrap())),
             [1, 2]
         );
+        assert!(stack["child_blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("by First-Author"));
+        assert!(stack["child_blocks"][3]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("by second[bot]"));
+        let overflow = blocks_text(disclosure(blocks)["child_blocks"].as_array().unwrap());
+        assert!(overflow.contains("by &lt;!here&gt;"));
+        assert_eq!(blocks_text(blocks).matches("by ").count(), 3);
         assert_eq!(stack["child_blocks"][1]["type"], "context");
         assert!(
             visible.contains("stack #6753") && visible.contains("Layer 3"),
