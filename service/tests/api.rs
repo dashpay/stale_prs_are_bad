@@ -123,7 +123,6 @@ async fn an_unknown_or_malformed_parameter_is_a_400() {
         "/api/v1/stages?x=1",
         "/api/v1/digest?format=json",
         "/api/v1/digest?format=html",
-        "/api/v1/digest?format=slack-blocks",
         "/api/v1/prs/dashpay/platform/3000?expand=all",
         "/api/v1/prs/dashpay/platform/latest",
     ] {
@@ -654,6 +653,7 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     let mut answers = serde_json::Map::new();
     let mut paths = vec![
         "/api/v1/digest?format=slack".to_string(),
+        "/api/v1/digest?format=slack-blocks".to_string(),
         "/api/v1/stages".into(),
     ];
     for login in ["alice", "short", "busy", "newcomer", "solo"] {
@@ -731,4 +731,139 @@ async fn two_layers_by_one_author_use_two_slots_and_another_authors_layer_uses_t
             .iter()
             .all(|p| p["author"] == author));
     }
+}
+
+#[tokio::test]
+async fn team_blocks_digest_returns_json_with_etag_and_keeps_scheduled_slack_text_unchanged() {
+    let app = app();
+    ingest(&app, &snapshot(5)).await;
+
+    let res = get(&app, "/api/v1/digest?format=slack-blocks").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert!(res.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+    let etag = res.headers()[header::ETAG].to_str().unwrap().to_string();
+    let body: Value = serde_json::from_str(&text_body(res).await).unwrap();
+    assert!(body["text"].as_str().unwrap().contains("*Team queue*"));
+    let blocks = body["blocks"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], "header");
+    assert_eq!(
+        blocks.iter().filter(|b| b["type"] == "table").count(),
+        1,
+        "must contain one native table"
+    );
+
+    // Strong ETag revalidation returns 304.
+    let reval = Request::get("/api/v1/digest?format=slack-blocks")
+        .header(header::IF_NONE_MATCH, &etag)
+        .body(Body::empty())
+        .unwrap();
+    let res = send(&app, reval).await;
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+
+    // Scheduled channel text endpoint remains unchanged.
+    let slack_text = text_body(get(&app, "/api/v1/digest?format=slack").await).await;
+    assert!(slack_text.starts_with("*PR Hygiene · "), "{slack_text}");
+    assert!(slack_text.contains("Waiting on people:"), "{slack_text}");
+
+    // Ingesting a newer snapshot invalidates the cached team Blocks payload and ETag.
+    let mut next = snapshot(4);
+    next.prs.retain(|p| p.number != 3000);
+    ingest(&app, &next).await;
+    let reval2 = Request::get("/api/v1/digest?format=slack-blocks")
+        .header(header::IF_NONE_MATCH, &etag)
+        .body(Body::empty())
+        .unwrap();
+    let res2 = send(&app, reval2).await;
+    assert_eq!(res2.status(), StatusCode::OK);
+    assert_ne!(res2.headers()[header::ETAG].to_str().unwrap(), etag);
+}
+
+#[tokio::test]
+async fn team_blocks_delivery_line_labels_unmerged_closures_as_closed() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    let mut prev = snapshot(5);
+    prev.generated_at = ts("2026-12-15T07:05:00Z");
+    prev.closed_since = Some(prev.generated_at - TimeDelta::days(30));
+    prev.prs.clear();
+    prev.closed.clear();
+    store
+        .import(
+            &prev,
+            &serde_json::to_string(&prev).unwrap(),
+            prev.generated_at,
+        )
+        .unwrap();
+
+    let mut cur = snapshot(5);
+    cur.generated_at = ts("2026-12-16T07:05:00Z");
+    cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
+    // 1 PR opened in window and still open
+    cur.prs.truncate(1);
+    cur.prs[0].created_at = Some(ts("2026-12-15T12:00:00Z"));
+    // 2 merged PRs (1 opened in window, 1 earlier) + 1 unmerged closure in window
+    cur.closed = vec![
+        ClosedPr {
+            key: format!("{PLATFORM}#8001"),
+            repo: PLATFORM.into(),
+            number: 8001,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-15T09:00:00Z"),
+            ready_at: Some(ts("2026-12-15T09:00:00Z")),
+            merged_at: Some(ts("2026-12-15T15:00:00Z")),
+            closed_at: ts("2026-12-15T15:00:00Z"),
+            reviews: vec![],
+        },
+        ClosedPr {
+            key: format!("{PLATFORM}#8002"),
+            repo: PLATFORM.into(),
+            number: 8002,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T09:00:00Z"),
+            ready_at: Some(ts("2026-12-14T09:00:00Z")),
+            merged_at: Some(ts("2026-12-15T16:00:00Z")),
+            closed_at: ts("2026-12-15T16:00:00Z"),
+            reviews: vec![],
+        },
+        ClosedPr {
+            key: format!("{PLATFORM}#8003"),
+            repo: PLATFORM.into(),
+            number: 8003,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T09:00:00Z"),
+            ready_at: Some(ts("2026-12-10T09:00:00Z")),
+            merged_at: None,
+            closed_at: ts("2026-12-15T17:00:00Z"),
+            reviews: vec![],
+        },
+    ];
+    store
+        .import(
+            &cur,
+            &serde_json::to_string(&cur).unwrap(),
+            cur.generated_at,
+        )
+        .unwrap();
+
+    let (status, body) = get_json(&app, "/api/v1/digest?format=slack-blocks").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let expected = "*2* opened · *2* merged · *1* closed";
+    assert_eq!(body["blocks"][1]["text"]["text"], expected);
+    let fallback_lines: Vec<&str> = body["text"].as_str().unwrap().lines().collect();
+    assert_eq!(fallback_lines[1], expected);
+    assert!(!body.to_string().contains("closed without merge"));
 }

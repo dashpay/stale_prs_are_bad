@@ -105,3 +105,48 @@ assert '|Open your page →>' in block_text(blocks[-1])
 hidden = "\n".join(block_text(b) for b in overflow["child_blocks"])
 assert "stack #8000" in hidden and "4 layers" in hidden
 assert "stack #6913" in hidden and "Layer 5" in hidden
+
+# Exercise the team-blocks pilot against the real Rust router's /api/v1/digest?format=slack-blocks.
+pilot_posts = []
+
+
+def pilot_transport(method, url, headers, body=None):
+    if url.startswith(service + '/'):
+        return 200, answers[url[len(service):]].encode()
+    assert method == 'POST' and url == 'https://slack.com/api/chat.postMessage', url
+    sent = json.loads(body)
+    pilot_posts.append(sent)
+    return 200, json.dumps({
+        'ok': True,
+        'channel': 'DSHUMKOV1',
+        'ts': '1734337000.000100',
+        'message': {'blocks': sent['blocks']},
+    }).encode()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    config = Path(tmp) / 'slack.json'
+    artifact_path = Path(tmp) / 'pilot-team-blocks.json'
+    config.write_text(json.dumps({
+        'channel_id': 'CTEAM',
+        'users': {'shumkov': 'U8S925N3E', 'alice': 'UALICE'},
+    }))
+    status = poster['main'](
+        ['--team-blocks-pilot', '--send', '--pilot-artifact', str(artifact_path), '--service', service],
+        http=pilot_transport,
+        config=config,
+        env={'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic-secret-token'},
+        now=datetime(2026, 12, 7, 15, tzinfo=timezone.utc),
+    )
+    assert status == 0
+    assert len(pilot_posts) == 1
+    assert pilot_posts[0]['channel'] == 'U8S925N3E'
+    assert sum(b['type'] == 'table' for b in pilot_posts[0]['blocks']) == 1
+    raw_artifact = artifact_path.read_text()
+    assert 'synthetic-secret-token' not in raw_artifact
+    art = json.loads(raw_artifact)
+    assert art['sent'] is True
+    assert art['recipient_login'] == 'shumkov'
+    assert art['payload'] == pilot_posts[0]
+    assert art['receipt']['channel'] == 'DSHUMKOV1'
+    assert art['receipt']['confirmed_blocks'] is True

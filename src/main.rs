@@ -196,6 +196,7 @@ async fn main() -> Result<()> {
             now,
             commit: args.commit_sha.as_deref(),
         });
+        board.closed_since = closed_since;
         if args.review_evidence {
             pr_hygiene::review_evidence::enrich(&mut board, &facts, &fetcher, args.evidence_until)
                 .await;

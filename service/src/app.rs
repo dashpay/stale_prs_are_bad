@@ -39,8 +39,17 @@ pub struct AppState {
     /// The view last served, with the push count it was built at: reused
     /// while neither the stored snapshot nor anything pushed has changed.
     cached: RwLock<Option<(u64, Arc<View>)>>,
+    /// The team Blocks payload last served, keyed by `(view.version, pushes)`
+    /// where `pushes` is the exact push generation captured when that `View`
+    /// was built.
+    team_blocks: RwLock<Option<(i64, u64, Arc<serde_json::Value>)>>,
+    /// Serializes cold-cache builds of `team_blocks` so concurrent misses
+    /// coalesce into a single history load and render per generation.
+    team_blocks_build: tokio::sync::Mutex<()>,
     /// Pushes stored since the process started.
     pushes: AtomicU64,
+    #[cfg(test)]
+    team_blocks_builds: AtomicU64,
     /// `None` while sign-in is not configured.
     signin: Option<SignIn>,
 }
@@ -53,7 +62,11 @@ impl AppState {
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
             cached: RwLock::new(None),
+            team_blocks: RwLock::new(None),
+            team_blocks_build: tokio::sync::Mutex::new(()),
             pushes: AtomicU64::new(0),
+            #[cfg(test)]
+            team_blocks_builds: AtomicU64::new(0),
             signin: None,
         }
     }
@@ -104,6 +117,12 @@ impl AppState {
     /// The latest view, with what was pushed since shown over it, or 503
     /// before the first snapshot.
     pub async fn view(self: &Arc<Self>) -> Result<Arc<View>, ApiError> {
+        self.view_with_pushes().await.map(|(view, _)| view)
+    }
+
+    /// The latest view paired with the exact push generation captured before
+    /// reading pushes to build it, so downstream caches stay atomic with `view`.
+    pub async fn view_with_pushes(self: &Arc<Self>) -> Result<(Arc<View>, u64), ApiError> {
         let state = self.clone();
         let view = self
             .read(move |reader| {
@@ -115,11 +134,11 @@ impl AppState {
                     return Ok(None);
                 };
                 let cached = state.cached.read().unwrap_or_else(PoisonError::into_inner);
-                if let Some((_, view)) = cached
+                if let Some((n, view)) = cached
                     .as_ref()
                     .filter(|(n, v)| v.version == version && *n == pushes)
                 {
-                    return Ok(Some(view.clone()));
+                    return Ok(Some((view.clone(), *n)));
                 }
                 drop(cached);
                 let Some(view) = reader.view()? else {
@@ -129,7 +148,7 @@ impl AppState {
                 let view = Arc::new(overlay(&view, &verdicts, &open, Utc::now()));
                 *state.cached.write().unwrap_or_else(PoisonError::into_inner) =
                     Some((pushes, view.clone()));
-                Ok(Some(view))
+                Ok(Some((view, pushes)))
             })
             .await?;
         view.ok_or_else(|| {
@@ -138,6 +157,58 @@ impl AppState {
                 "no snapshot has been ingested yet",
             )
         })
+    }
+
+    /// The team Blocks progress digest for the latest overlaid view, cached
+    /// under `(view.version, pushes)` from the same captured push generation.
+    pub async fn team_blocks(self: &Arc<Self>) -> Result<Arc<serde_json::Value>, ApiError> {
+        let (view, pushes) = self.view_with_pushes().await?;
+        if let Some(payload) = self.cached_team_blocks(view.version, pushes) {
+            return Ok(payload);
+        }
+        let _guard = self.team_blocks_build.lock().await;
+        let (view, pushes) = self.view_with_pushes().await?;
+        if let Some(payload) = self.cached_team_blocks(view.version, pushes) {
+            return Ok(payload);
+        }
+        let audience = self.ingest.audience.clone();
+        #[cfg(test)]
+        self.team_blocks_builds.fetch_add(1, Ordering::SeqCst);
+        let view_for_read = view.clone();
+        // Hold the SQLite reader lock only to fetch raw strings; parse JSON
+        // and render blocks outside the lock so other API reads do not queue.
+        let raw_history = self
+            .read(move |reader| crate::team_progress::fetch_raw_history(reader, &view_for_read))
+            .await?;
+        let view_for_render = view.clone();
+        let payload = tokio::task::spawn_blocking(move || {
+            let history = crate::team_progress::parse_raw_history(raw_history)?;
+            Ok::<_, anyhow::Error>(Arc::new(crate::team_progress::team_blocks(
+                &view_for_render,
+                &history,
+                &audience,
+            )))
+        })
+        .await
+        .map_err(|e| ApiError::internal(anyhow::anyhow!("team blocks task: {e}")))?
+        .map_err(ApiError::internal)?;
+        *self
+            .team_blocks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((view.version, pushes, payload.clone()));
+        Ok(payload)
+    }
+
+    fn cached_team_blocks(&self, version: i64, pushes: u64) -> Option<Arc<serde_json::Value>> {
+        let cached = self
+            .team_blocks
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        cached
+            .as_ref()
+            .filter(|(ver, n, _)| *ver == version && *n == pushes)
+            .map(|(_, _, payload)| payload.clone())
     }
 }
 
@@ -485,4 +556,77 @@ async fn log_request(req: Request, next: Next) -> Response {
         "request"
     );
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oidc::{BoxFuture, KeySource};
+    use chrono::TimeDelta;
+    use tokio::sync::Barrier;
+
+    struct NoopKeys;
+
+    impl KeySource for NoopKeys {
+        fn fetch(&self) -> BoxFuture<'_, anyhow::Result<Vec<u8>>> {
+            Box::pin(async { Ok(b"{\"keys\":[]}".to_vec()) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_team_blocks_cache_misses_coalesce_to_single_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let mut writer = Store::open(&db).unwrap();
+        let base = crate::testdata::fixture();
+        for day in 0..7 {
+            let mut snap = base.clone();
+            snap.generated_at = base.generated_at + TimeDelta::days(day);
+            let raw = serde_json::to_string(&snap).unwrap();
+            writer.import(&snap, &raw, snap.generated_at).unwrap();
+        }
+        let reader = Reader::open(&db).unwrap();
+        let ingest = IngestConfig {
+            audience: "https://pr-hygiene.services.dash.org".into(),
+            repository_id: 1,
+            repository_owner_id: 1,
+            git_ref: "refs/heads/master".into(),
+            workflow_ref: "dashpay/stale_prs_are_bad/.github/workflows/pr-hygiene.yml@refs/heads/master".into(),
+            job_workflow_ref: "dashpay/stale_prs_are_bad/.github/workflows/pr-hygiene-post.yml@refs/heads/master".into(),
+            verdict_repos: vec![],
+            verdict_job_workflow_ref: "dashpay/stale_prs_are_bad/.github/workflows/pr-review-reusable.yml@refs/heads/master".into(),
+            body_limit: 1024 * 1024,
+            job_timeout_secs: 1800,
+        };
+        let state = Arc::new(AppState::new(
+            ingest,
+            Arc::new(KeyCache::new(Box::new(NoopKeys))),
+            writer,
+            reader,
+        ));
+
+        let n = 8;
+        let barrier = Arc::new(Barrier::new(n));
+        let mut handles = Vec::with_capacity(n);
+        for _ in 0..n {
+            let st = state.clone();
+            let b = barrier.clone();
+            handles.push(tokio::spawn(async move {
+                b.wait().await;
+                st.team_blocks().await.unwrap()
+            }));
+        }
+        let mut payloads = Vec::with_capacity(n);
+        for h in handles {
+            payloads.push(h.await.unwrap());
+        }
+        for p in &payloads[1..] {
+            assert_eq!(p.as_ref(), payloads[0].as_ref());
+        }
+        assert_eq!(
+            state.team_blocks_builds.load(Ordering::SeqCst),
+            1,
+            "concurrent misses for the same generation must coalesce"
+        );
+    }
 }

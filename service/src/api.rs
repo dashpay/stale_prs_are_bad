@@ -290,7 +290,7 @@ enum Format {
     Text,
     /// Compact, linked and in Slack's markup, for the Slack poster.
     Slack,
-    /// The personal DM as accessible text plus native disclosure blocks.
+    /// Accessible text plus native Block Kit blocks (personal DM or team digest).
     #[serde(rename = "slack-blocks")]
     SlackBlocks,
 }
@@ -367,21 +367,25 @@ pub async fn person(
 }
 
 /// `GET /api/v1/digest`: the team's digest as text; `?format=slack` is the
-/// Slack channel's summary. Both link to the board at the service's own
-/// URL, the token audience.
+/// Slack channel's summary; `?format=slack-blocks` is the native Block Kit
+/// team progress digest. All link to the board at the service's own URL, the
+/// token audience.
 pub async fn team_digest(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     q: Result<Query<FormatQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let format = query(q)?.format.unwrap_or(Format::Text);
+    if format == Format::SlackBlocks {
+        let payload = state.team_blocks().await?;
+        return Ok(json_response(&headers, &payload));
+    }
     let view = state.view().await?;
     let body = match format {
         Format::Text => digest::team(&view, &state.ingest.audience),
         Format::Slack => slack::team(&view, &state.ingest.audience),
-        Format::Json | Format::SlackBlocks => {
-            return Err(ApiError::bad_request("format: text or slack"))
-        }
+        Format::Json => return Err(ApiError::bad_request("format: text, slack or slack-blocks")),
+        Format::SlackBlocks => unreachable!(),
     };
     Ok(cacheable(
         &headers,

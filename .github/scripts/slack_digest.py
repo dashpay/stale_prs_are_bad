@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,8 +43,12 @@ MAX_TEXT = 3900
 TIMEOUT = 20
 
 CHANNEL_ID = re.compile(r'[CG][A-Z0-9]{2,}')
+DM_CHANNEL_ID = re.compile(r'D[A-Z0-9]{2,}')
+SLACK_ERROR_CODE = re.compile(r'[a-z0-9_.-]{1,64}')
 USER_ID = re.compile(r'[UW][A-Z0-9]{2,}')
 LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})')
+PILOT_RECIPIENT = 'shumkov'
+TEAM_BLOCKS_ENDPOINT = '/api/v1/digest?format=slack-blocks'
 
 
 class Failed(Exception):
@@ -157,6 +162,21 @@ class Poster:
         warning = 'service rejected slack-blocks (HTTP 400)' if self.dm_blocks else None
         return self.text(path + '?format=slack'), [], warning
 
+    def team_blocks_message(self):
+        """Fetch only the team Blocks representation; never fall back to plain text."""
+        status, body = self.get(TEAM_BLOCKS_ENDPOINT)
+        if status != 200:
+            raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+        try:
+            data = json.loads(body)
+        except ValueError:
+            raise Failed('the service answered with malformed JSON') from None
+        if not (isinstance(data, dict) and isinstance(data.get('text'), str)
+                and data['text'] and isinstance(data.get('blocks'), list)):
+            raise Failed('the service answered with a malformed team Blocks digest')
+        validate_team_blocks(data['blocks'])
+        return data['text'], data['blocks']
+
     def slack(self, method, payload=None, query=None):
         url = f'{SLACK}/{method}'
         headers = {'Authorization': 'Bearer ' + self.token}
@@ -177,7 +197,12 @@ class Poster:
         if not isinstance(answer, dict):
             answer = {}
         if status != 200 or answer.get('ok') is not True:
-            error = answer.get('error') if isinstance(answer.get('error'), str) else f'HTTP {status}'
+            raw_error = answer.get('error')
+            error = (
+                raw_error
+                if isinstance(raw_error, str) and SLACK_ERROR_CODE.fullmatch(raw_error)
+                else f'HTTP {status}'
+            )
             if (status == 200 and answer.get('ok') is False and method == 'chat.postMessage'
                     and error in ('invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long')):
                 raise BlocksRejected(error)
@@ -255,6 +280,209 @@ def failure(e):
     return f'FAILED: {e}' if isinstance(e, Failed) else f'FAILED: {type(e).__name__}'
 
 
+def sanitize_warning(value, limit=200):
+    if not isinstance(value, str):
+        return None
+    cleaned = ''.join(' ' if ord(c) < 32 or ord(c) == 127 else c for c in value).strip()
+    if not cleaned:
+        return None
+    return cleaned[:limit]
+
+
+def validate_team_blocks(blocks):
+    """Verify the team Blocks payload has one 4x3 native table and respects Slack limits."""
+    if not isinstance(blocks, list) or not blocks:
+        raise Failed('team Blocks payload has no blocks')
+    tables = 0
+    total = 0
+    for block in blocks:
+        if not isinstance(block, dict) or not isinstance(block.get('type'), str):
+            raise Failed('team Blocks payload contains a malformed block')
+        total += 1
+        btype = block['type']
+        if btype == 'table':
+            tables += 1
+            rows = block.get('rows')
+            if not (isinstance(rows, list) and len(rows) == 4):
+                raise Failed('team Blocks table must have 4 rows')
+            for row in rows:
+                if not (isinstance(row, list) and len(row) == 3):
+                    raise Failed('team Blocks table row must have 3 cells')
+                for cell in row:
+                    if not (isinstance(cell, dict) and cell.get('type') == 'raw_text'
+                            and isinstance(cell.get('text'), str)):
+                        raise Failed('team Blocks table cell must be raw_text')
+        elif btype == 'container':
+            children = block.get('child_blocks')
+            if not isinstance(children, list) or len(children) > 10:
+                raise Failed('team Blocks container exceeds 10 children')
+            for child in children:
+                if not isinstance(child, dict) or child.get('type') == 'container':
+                    raise Failed('team Blocks container has an invalid child block')
+            total += len(children)
+    if tables != 1:
+        raise Failed(f'team Blocks payload must have exactly 1 table, found {tables}')
+    if total > 50:
+        raise Failed(f'team Blocks payload exceeds 50 blocks ({total})')
+
+
+def extract_pilot_receipt(answer):
+    """Extract only allowlisted, non-secret delivery confirmation fields from Slack."""
+    ok = answer.get('ok') is True
+    channel = answer.get('channel') if isinstance(answer.get('channel'), str) and answer['channel'] else None
+    ts = answer.get('ts') if isinstance(answer.get('ts'), str) and answer['ts'] else None
+    warning = sanitize_warning(answer.get('warning'))
+    metadata = answer.get('response_metadata')
+    raw_warnings = metadata.get('warnings') if isinstance(metadata, dict) else None
+    response_warnings = []
+    if isinstance(raw_warnings, list):
+        for item in raw_warnings[:20]:
+            cleaned = sanitize_warning(item)
+            if cleaned:
+                response_warnings.append(cleaned)
+    msg = answer.get('message')
+    msg_blocks = msg.get('blocks') if isinstance(msg, dict) else None
+    confirmed_blocks = (
+        isinstance(msg_blocks, list)
+        and bool(msg_blocks)
+        and any(isinstance(b, dict) and b.get('type') == 'table' for b in msg_blocks)
+    )
+    return {
+        'ok': ok,
+        'channel': channel,
+        'ts': ts,
+        'warning': warning,
+        'response_warnings': response_warnings,
+        'confirmed_blocks': confirmed_blocks,
+    }
+
+
+def write_pilot_artifact(path, artifact):
+    if not path:
+        return
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=dest.parent,
+            prefix=f'.{dest.name}.',
+            suffix='.tmp',
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(json.dumps(artifact, indent=2) + '\n')
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def format_receipt_summary(receipt):
+    channel = sanitize_warning(receipt.get('channel'), limit=64) if receipt.get('channel') else None
+    ts = sanitize_warning(receipt.get('ts'), limit=64) if receipt.get('ts') else None
+    return f"channel={channel}, ts={ts}, confirmed_blocks={receipt.get('confirmed_blocks')}"
+
+
+def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artifact_path=None):
+    """Send or preview ONLY the team Blocks digest as a single DM to configured shumkov."""
+    recipient_uid = users.get(PILOT_RECIPIENT)
+    if not (isinstance(recipient_uid, str) and USER_ID.fullmatch(recipient_uid)):
+        raise Failed(f'{PILOT_RECIPIENT} has no valid Slack user ID in slack.json')
+
+    artifact = {
+        'mode': 'team-blocks-pilot',
+        'sent': False,
+        'service': poster.service,
+        'endpoint': TEAM_BLOCKS_ENDPOINT,
+        'recipient_login': PILOT_RECIPIENT,
+        'payload': None,
+        'receipt': None,
+        'error': None,
+    }
+    previews = []
+    outcome = None
+    base_error = None
+    pre_send_write_failed = False
+    try:
+        text, blocks = poster.team_blocks_message()
+        text = fit(text, poster.service + '/#/?stage=review')
+        payload = {**message(recipient_uid, text), 'blocks': blocks}
+        artifact['payload'] = payload
+        if poster.send:
+            # Persist the exact safe payload atomically BEFORE calling Slack so
+            # a post-send write error can never lose the sent payload and a
+            # pre-send write error aborts without posting.
+            try:
+                write_pilot_artifact(artifact_path, artifact)
+            except OSError as e:
+                pre_send_write_failed = True
+                raise Failed(f'could not persist pilot payload before send ({type(e).__name__})') from None
+            # Single send attempt only: never retry or fall back to plain text.
+            answer = poster.slack('chat.postMessage', payload)
+            receipt = extract_pilot_receipt(answer)
+            artifact['receipt'] = receipt
+            if not (receipt['ok'] and receipt['ts']):
+                raise Failed('Slack receipt missing delivery timestamp')
+            if not (receipt['channel'] and DM_CHANNEL_ID.fullmatch(receipt['channel'])
+                    and receipt['channel'] != configured_channel):
+                raise Failed('Slack receipt did not confirm a DM channel')
+            if not receipt['confirmed_blocks']:
+                raise Failed('Slack accepted the message without native team blocks')
+            artifact['sent'] = True
+            outcome = f"sent (team-blocks pilot; ts={receipt['ts']})"
+        else:
+            previews.append((f'{PILOT_RECIPIENT} (team-blocks pilot)', text))
+            outcome = 'previewed (team-blocks pilot)'
+    except Exception as e:
+        base_error = sanitize_warning(failure(e), limit=300) or 'FAILED: unexpected_error'
+        r = artifact.get('receipt')
+        if isinstance(r, dict) and r.get('ok') is True:
+            outcome = f'{base_error} ({format_receipt_summary(r)}); do not resend'
+        else:
+            outcome = base_error
+        artifact['error'] = outcome
+
+    if not pre_send_write_failed:
+        try:
+            write_pilot_artifact(artifact_path, artifact)
+        except OSError as e:
+            print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            r = artifact.get('receipt')
+            if artifact['sent'] and isinstance(r, dict):
+                outcome = (
+                    f'FAILED: artifact write failed after send '
+                    f'({format_receipt_summary(r)}); do not resend'
+                )
+            elif isinstance(r, dict) and r.get('ok') is True:
+                prefix = base_error or outcome
+                outcome = (
+                    f'{prefix}; artifact write failed '
+                    f'({format_receipt_summary(r)}); do not resend'
+                )
+            elif isinstance(r, dict):
+                outcome = f'{outcome}; artifact write failed ({format_receipt_summary(r)})'
+            elif not outcome.startswith('FAILED'):
+                outcome = f'FAILED: artifact write failed ({type(e).__name__})'
+
+    rows = [(f'{PILOT_RECIPIENT} (team-blocks pilot)', outcome)]
+    report = [f'## Slack team-blocks pilot, {now:%a %Y-%m-%d %H:%M} UTC'
+              f'{" (dry run: nothing sent)" if not poster.send else ""}', '',
+              '| To | Outcome |', '|---|---|']
+    report += [f'| {target} | {out} |' for target, out in rows]
+    for target, text in previews:
+        f = fence(text)
+        report += ['', f'### {target}', '', f, text.rstrip('\n'), f]
+    summary('\n'.join(report) + '\n')
+    return rows
+
+
 def run(now, channel, users, poster, force, summary, only=None):
     """Send or preview what is due at `now`; returns (target, outcome) rows."""
     rows = []
@@ -320,16 +548,22 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
     parser.add_argument('--force', action='store_true', help='send everything now, whatever the clock')
     parser.add_argument('--only', metavar='LOGIN',
                         help='test send: this person gets their digest and the team digest as DMs, nobody else anything')
+    parser.add_argument('--team-blocks-pilot', action='store_true',
+                        help='pilot mode: send only the team Blocks digest as a single DM to configured shumkov')
+    parser.add_argument('--pilot-artifact', metavar='PATH',
+                        help='write non-secret pilot payload and Slack receipt JSON to PATH')
     parser.add_argument('--service', default=SERVICE)
     args = parser.parse_args(argv)
     channel, users = load_config(config)
-    if args.only is not None and not users.get(args.only):
+    if args.team_blocks_pilot:
+        if args.force:
+            parser.error('--team-blocks-pilot cannot be combined with --force')
+        if args.only is not None and args.only != PILOT_RECIPIENT:
+            parser.error(f'--team-blocks-pilot only targets {PILOT_RECIPIENT!r}')
+        if not users.get(PILOT_RECIPIENT):
+            parser.error(f'--team-blocks-pilot requires {PILOT_RECIPIENT!r} to have a Slack ID in slack.json')
+    elif args.only is not None and not users.get(args.only):
         parser.error(f'--only {args.only!r} has no Slack ID in slack.json')
-    token = env.get('PR_REVIEW_SLACK_BOT_TOKEN', '')
-    send = bool(args.send and token and (channel or args.only))
-    if args.send and not send:
-        print('Dry run: ' + ('the bot token is not set' if not token else 'slack.json has no channel_id'))
-    poster = Poster(http, args.service, token, send, env.get('PR_REVIEW_SLACK_DM_BLOCKS') == 'true')
 
     def summary(text):
         print(text)
@@ -337,6 +571,40 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
         if path:
             with open(path, 'a') as f:
                 f.write(text)
+
+    token = env.get('PR_REVIEW_SLACK_BOT_TOKEN', '')
+    if args.team_blocks_pilot:
+        if args.send and not token:
+            err = 'FAILED: --team-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'
+            try:
+                write_pilot_artifact(args.pilot_artifact, {
+                    'mode': 'team-blocks-pilot',
+                    'sent': False,
+                    'service': args.service.rstrip('/'),
+                    'endpoint': TEAM_BLOCKS_ENDPOINT,
+                    'recipient_login': PILOT_RECIPIENT,
+                    'payload': None,
+                    'receipt': None,
+                    'error': err,
+                })
+            except OSError as e:
+                print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            print(f'::error::{err}')
+            return 1
+        poster = Poster(http, args.service, token, bool(args.send), dm_blocks=False)
+        rows = run_team_blocks_pilot(
+            now or datetime.now(timezone.utc), channel, users, poster, summary, args.pilot_artifact
+        )
+        failed = [target for target, outcome in rows if outcome.startswith('FAILED')]
+        if failed:
+            print(f'::error::Slack team-blocks pilot failed for: {", ".join(failed)}')
+            return 1
+        return 0
+
+    send = bool(args.send and token and (channel or args.only))
+    if args.send and not send:
+        print('Dry run: ' + ('the bot token is not set' if not token else 'slack.json has no channel_id'))
+    poster = Poster(http, args.service, token, send, env.get('PR_REVIEW_SLACK_DM_BLOCKS') == 'true')
 
     rows = run(now or datetime.now(timezone.utc), channel, users, poster, args.force, summary, args.only)
     failed = [target for target, outcome in rows if outcome.startswith('FAILED')]

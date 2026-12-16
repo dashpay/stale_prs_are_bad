@@ -41,6 +41,10 @@ pub struct Dashboard {
     /// this one is the later read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed: Vec<ClosedPr>,
+    /// Start of the `--closed-days` read window when closed PRs were fetched;
+    /// absent on older snapshots or runs without closed-PR reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_since: Option<DateTime<Utc>>,
 }
 
 /// A review that decides something — an approval, a request for changes, or
@@ -77,6 +81,7 @@ pub enum Verdict {
 pub struct PrFacts {
     pub node_id: Option<String>,
     pub head: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
     pub author_id: Option<u64>,
     pub reviews: Vec<DecisiveReview>,
     /// The milestone's title, `Some(None)` for none; `None` when GitHub's
@@ -516,6 +521,7 @@ pub fn build(inp: &Inputs<'_>) -> Dashboard {
         prs,
         people,
         closed,
+        closed_since: None,
     }
 }
 
@@ -633,7 +639,7 @@ fn engine_only_pr(repo: &str, number: u64, state: &PolicyState, inp: &Inputs<'_>
         author,
         draft,
         base: None,
-        created_at: None,
+        created_at: facts.created_at,
         updated_at: None,
         idle: false,
         stage,
@@ -652,7 +658,7 @@ fn engine_only_pr(repo: &str, number: u64, state: &PolicyState, inp: &Inputs<'_>
         objectors: state.objectors.clone(),
         areas: state.areas.clone(),
         unresolved_comments: 0,
-        ci_failing: false,
+        ci_failing: state.build() == Some("failed"),
         merge_conflict: false,
         changes_requested: false,
         tracked: false,
@@ -2071,5 +2077,90 @@ mod tests {
         .unwrap();
         assert_eq!(state.title, "");
         assert!(state.approvals[0].approvers.is_empty());
+    }
+
+    #[test]
+    fn engine_only_prs_carry_fetched_creation_timestamps() {
+        let created = "2026-12-15T17:02:05Z".parse::<DateTime<Utc>>().unwrap();
+        let state = PolicyState {
+            state: "ready-for-human".into(),
+            author: "dependabot[bot]".into(),
+            title: "Bump dep".into(),
+            ..PolicyState::default()
+        };
+        let engine = HashMap::from([(
+            REPO.to_string(),
+            HashMap::from([(1730, state.clone()), (1731, state)]),
+        )]);
+        let facts = HashMap::from([(
+            REPO.to_string(),
+            HashMap::from([(
+                1730,
+                PrFacts {
+                    created_at: Some(created),
+                    ..PrFacts::default()
+                },
+            )]),
+        )]);
+        let cfg = Config::default();
+        let d = build(&Inputs {
+            scored: &[],
+            engine: &engine,
+            evidence: &HashMap::new(),
+            facts: &facts,
+            closed: &HashMap::new(),
+            policies: &policies(),
+            repos: &[RepoStatus {
+                repo: REPO.into(),
+                engine_state_available: true,
+                fetch_error: None,
+            }],
+            cfg: &cfg,
+            now: now(),
+            commit: None,
+        });
+        let fetched = d.prs.iter().find(|p| p.number == 1730).unwrap();
+        let absent = d.prs.iter().find(|p| p.number == 1731).unwrap();
+        assert!(!fetched.tracked);
+        assert_eq!(fetched.created_at, Some(created));
+        assert!(!absent.tracked);
+        assert_eq!(absent.created_at, None);
+    }
+
+    #[test]
+    fn engine_only_pr_preserves_failed_build_signal() {
+        let with_build = |build_state: &str| PolicyState {
+            state: "ready-for-human".into(),
+            author: "dependabot[bot]".into(),
+            title: "Bump dep".into(),
+            checklist: vec![crate::model::ChecklistItem {
+                item: "build".into(),
+                state: Some(serde_json::Value::String(build_state.into())),
+            }],
+            ..PolicyState::default()
+        };
+        let engine = HashMap::from([(
+            REPO.to_string(),
+            HashMap::from([(1740, with_build("failed")), (1741, with_build("green"))]),
+        )]);
+        let cfg = Config::default();
+        let d = build(&Inputs {
+            scored: &[],
+            engine: &engine,
+            evidence: &HashMap::new(),
+            facts: &HashMap::new(),
+            closed: &HashMap::new(),
+            policies: &policies(),
+            repos: &[RepoStatus {
+                repo: REPO.into(),
+                engine_state_available: true,
+                fetch_error: None,
+            }],
+            cfg: &cfg,
+            now: now(),
+            commit: None,
+        });
+        assert!(d.prs.iter().find(|p| p.number == 1740).unwrap().ci_failing);
+        assert!(!d.prs.iter().find(|p| p.number == 1741).unwrap().ci_failing);
     }
 }
