@@ -66,6 +66,11 @@ fn times(d: &Dashboard, now: DateTime<Utc>) -> Result<(), Invalid> {
     if d.generated_at < EARLIEST || d.generated_at > now + skew {
         return invalid("generated_at is out of range");
     }
+    if d.closed_since
+        .is_some_and(|at| at < EARLIEST || at > d.generated_at)
+    {
+        return invalid("closed_since is out of range");
+    }
     let latest = d.generated_at + RUN_ALLOWANCE;
     for p in &d.prs {
         for (field, at) in [
@@ -550,5 +555,18 @@ mod tests {
             token_id: "id".into(),
         };
         assert!(bind(&d, &token, Duration::from_secs(u64::MAX)).is_ok());
+    }
+
+    #[test]
+    fn closed_since_must_lie_between_earliest_and_generated_at() {
+        let mut d = crate::testdata::fixture();
+        d.closed_since = Some(d.generated_at - TimeDelta::days(30));
+        assert!(validate(&d, d.generated_at).is_ok());
+        d.closed_since = Some(d.generated_at);
+        assert!(validate(&d, d.generated_at).is_ok());
+        d.closed_since = Some(d.generated_at + TimeDelta::seconds(1));
+        assert!(validate(&d, d.generated_at).is_err());
+        d.closed_since = Some(EARLIEST - TimeDelta::seconds(1));
+        assert!(validate(&d, d.generated_at).is_err());
     }
 }

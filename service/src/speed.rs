@@ -1212,6 +1212,7 @@ mod tests {
             prs,
             people: vec![],
             closed,
+            closed_since: None,
         }
     }
 

@@ -1093,6 +1093,7 @@ pub fn parse_pr_node(node: &Value, repo: &str) -> Result<ParsedPr> {
     let facts = PrFacts {
         node_id: node["id"].as_str().map(str::to_owned),
         head: node["headRefOid"].as_str().map(str::to_owned),
+        created_at: Some(created_at),
         author_id: node.get("author").and_then(actor_id),
         reviews: decisive_reviews(node, repo, number),
         // `null` is no milestone; a node without the field did not say.
