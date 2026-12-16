@@ -595,21 +595,63 @@ class TeamBlocksPilot(unittest.TestCase):
 
     def test_pilot_artifact_write_error_warns_without_hiding_successful_send(self):
         payload = valid_team_blocks_payload()
+        posts = []
 
         def transport(method, url, headers, body=None):
             if url == SERVICE + '/api/v1/digest?format=slack-blocks':
                 return 200, json.dumps(payload).encode()
             sent = json.loads(body)
+            posts.append(sent)
             return 200, json.dumps({
                 'ok': True, 'channel': 'D8S925DM', 'ts': '1734337000.000100',
                 'message': {'blocks': sent['blocks']},
             }).encode()
 
+        # Pre-send artifact write failure aborts BEFORE calling Slack.
         with mock.patch.object(digest, 'write_pilot_artifact', side_effect=OSError('disk full')):
             code, out, _ = self.run_pilot(transport, ['--send'])
-        self.assertEqual(code, 0)
-        self.assertIn('::warning::could not write pilot artifact: OSError', out)
-        self.assertIn('sent (team-blocks pilot; ts=1734337000.000100)', self.summary.read_text())
+        self.assertEqual(code, 1)
+        self.assertEqual(posts, [])
+
+        # Post-send artifact write failure never retries Slack, keeps pre-send payload on disk,
+        # logs sanitized receipt in summary, and exits non-zero to surface evidence loss.
+        real_write = digest.write_pilot_artifact
+        calls = [0]
+
+        def fail_second_write(path, art):
+            calls[0] += 1
+            if calls[0] == 1:
+                return real_write(path, art)
+            raise OSError('disk full')
+
+        with mock.patch.object(digest, 'write_pilot_artifact', side_effect=fail_second_write):
+            code, out, artifact = self.run_pilot(transport, ['--send'])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(posts), 1, 'must never repeat a sent message')
+        self.assertTrue(artifact.exists(), 'pre-send exact payload must remain intact')
+        saved = json.loads(artifact.read_text())
+        self.assertEqual(saved['payload'], posts[0])
+        summary = self.summary.read_text()
+        self.assertIn('1734337000.000100', summary)
+        self.assertIn('D8S925DM', summary)
+        self.assertIn('artifact write failed', summary.lower())
+
+    def test_pilot_sanitizes_multiline_slack_error_in_artifact(self):
+        payload = valid_team_blocks_payload()
+
+        def transport(method, url, headers, body=None):
+            if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                return 200, json.dumps(payload).encode()
+            return 200, json.dumps({
+                'ok': False,
+                'error': 'weird upstream\nmultiline diagnostic with secret-ish body',
+            }).encode()
+
+        code, _, artifact = self.run_pilot(transport, ['--send'])
+        self.assertEqual(code, 1)
+        data = json.loads(artifact.read_text())
+        self.assertNotIn('\n', data['error'])
+        self.assertNotIn('multiline diagnostic', data['error'])
 
 
 if __name__ == '__main__':

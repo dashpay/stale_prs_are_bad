@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -43,6 +44,7 @@ TIMEOUT = 20
 
 CHANNEL_ID = re.compile(r'[CG][A-Z0-9]{2,}')
 DM_CHANNEL_ID = re.compile(r'D[A-Z0-9]{2,}')
+SLACK_ERROR_CODE = re.compile(r'[a-z0-9_.-]{1,64}')
 USER_ID = re.compile(r'[UW][A-Z0-9]{2,}')
 LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})')
 PILOT_RECIPIENT = 'shumkov'
@@ -195,7 +197,12 @@ class Poster:
         if not isinstance(answer, dict):
             answer = {}
         if status != 200 or answer.get('ok') is not True:
-            error = answer.get('error') if isinstance(answer.get('error'), str) else f'HTTP {status}'
+            raw_error = answer.get('error')
+            error = (
+                raw_error
+                if isinstance(raw_error, str) and SLACK_ERROR_CODE.fullmatch(raw_error)
+                else f'HTTP {status}'
+            )
             if (status == 200 and answer.get('ok') is False and method == 'chat.postMessage'
                     and error in ('invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long')):
                 raise BlocksRejected(error)
@@ -355,7 +362,26 @@ def write_pilot_artifact(path, artifact):
         return
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(artifact, indent=2) + '\n')
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=dest.parent,
+            prefix=f'.{dest.name}.',
+            suffix='.tmp',
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(json.dumps(artifact, indent=2) + '\n')
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artifact_path=None):
@@ -376,12 +402,21 @@ def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artif
     }
     previews = []
     outcome = None
+    pre_send_write_failed = False
     try:
         text, blocks = poster.team_blocks_message()
         text = fit(text, poster.service + '/#/?stage=review')
         payload = {**message(recipient_uid, text), 'blocks': blocks}
         artifact['payload'] = payload
         if poster.send:
+            # Persist the exact safe payload atomically BEFORE calling Slack so
+            # a post-send write error can never lose the sent payload and a
+            # pre-send write error aborts without posting.
+            try:
+                write_pilot_artifact(artifact_path, artifact)
+            except OSError as e:
+                pre_send_write_failed = True
+                raise Failed(f'could not persist pilot payload before send ({type(e).__name__})') from None
             # Single send attempt only: never retry or fall back to plain text.
             answer = poster.slack('chat.postMessage', payload)
             receipt = extract_pilot_receipt(answer)
@@ -399,13 +434,28 @@ def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artif
             previews.append((f'{PILOT_RECIPIENT} (team-blocks pilot)', text))
             outcome = 'previewed (team-blocks pilot)'
     except Exception as e:
-        outcome = failure(e)
+        outcome = sanitize_warning(failure(e), limit=300) or 'FAILED: unexpected_error'
         artifact['error'] = outcome
-    finally:
+
+    if not pre_send_write_failed:
         try:
             write_pilot_artifact(artifact_path, artifact)
         except OSError as e:
-            print(f'::warning::could not write pilot artifact: {type(e).__name__}')
+            print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            r = artifact.get('receipt')
+            if artifact['sent'] and isinstance(r, dict):
+                outcome = (
+                    f"FAILED: artifact write failed after send "
+                    f"(channel={r['channel']}, ts={r['ts']}, confirmed_blocks={r['confirmed_blocks']}); "
+                    f"do not resend"
+                )
+            elif isinstance(r, dict):
+                outcome = (
+                    f"{outcome}; artifact write failed "
+                    f"(channel={r['channel']}, ts={r['ts']}, confirmed_blocks={r['confirmed_blocks']})"
+                )
+            elif not outcome.startswith('FAILED'):
+                outcome = f'FAILED: artifact write failed ({type(e).__name__})'
 
     rows = [(f'{PILOT_RECIPIENT} (team-blocks pilot)', outcome)]
     report = [f'## Slack team-blocks pilot, {now:%a %Y-%m-%d %H:%M} UTC'
@@ -512,16 +562,19 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
     if args.team_blocks_pilot:
         if args.send and not token:
             err = 'FAILED: --team-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'
-            write_pilot_artifact(args.pilot_artifact, {
-                'mode': 'team-blocks-pilot',
-                'sent': False,
-                'service': args.service.rstrip('/'),
-                'endpoint': TEAM_BLOCKS_ENDPOINT,
-                'recipient_login': PILOT_RECIPIENT,
-                'payload': None,
-                'receipt': None,
-                'error': err,
-            })
+            try:
+                write_pilot_artifact(args.pilot_artifact, {
+                    'mode': 'team-blocks-pilot',
+                    'sent': False,
+                    'service': args.service.rstrip('/'),
+                    'endpoint': TEAM_BLOCKS_ENDPOINT,
+                    'recipient_login': PILOT_RECIPIENT,
+                    'payload': None,
+                    'receipt': None,
+                    'error': err,
+                })
+            except OSError as e:
+                print(f'::error::could not write pilot artifact: {type(e).__name__}')
             print(f'::error::{err}')
             return 1
         poster = Poster(http, args.service, token, bool(args.send), dm_blocks=False)

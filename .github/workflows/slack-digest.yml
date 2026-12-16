@@ -88,7 +88,7 @@ jobs:
           if [[ "$SEND" == true ]]; then args+=(--send); fi
           python3 .github/scripts/slack_digest.py "${args[@]}"
       - name: Upload non-secret pilot payload artifact
-        if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot && hashFiles('pilot-team-blocks.json') != '' }}
+        if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: team-blocks-pilot
