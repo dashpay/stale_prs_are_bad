@@ -402,7 +402,10 @@ def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artif
         outcome = failure(e)
         artifact['error'] = outcome
     finally:
-        write_pilot_artifact(artifact_path, artifact)
+        try:
+            write_pilot_artifact(artifact_path, artifact)
+        except OSError as e:
+            print(f'::warning::could not write pilot artifact: {type(e).__name__}')
 
     rows = [(f'{PILOT_RECIPIENT} (team-blocks pilot)', outcome)]
     report = [f'## Slack team-blocks pilot, {now:%a %Y-%m-%d %H:%M} UTC'

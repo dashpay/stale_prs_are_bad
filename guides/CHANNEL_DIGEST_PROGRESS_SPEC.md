@@ -28,15 +28,20 @@ Evidence from the codebase and the 15–16 Dec 2026 verification snapshots:
 
 Let `view` be the live overlaid view at snapshot `view.version` (`T_cur = view.generated_at`), and let `cur_raw` be the stored raw `Dashboard` row for `snapshots.id = view.version` (if not purged past `RAW_RETENTION`).
 
-### Morning snapshot selection
+### Morning snapshot selection and window tiling
 
-Query metadata only (`SELECT id, generated_at FROM snapshots WHERE id <= ?1 AND raw IS NOT NULL AND generated_at >= ?2 ORDER BY id DESC` with `?2 = T_cur - 8 days`). For any prior UTC calendar date `D < T_cur.date_naive()`, a morning candidate has `generated_at` in `[D 06:00:00Z, D 09:00:00Z)`. Select the candidate closest in absolute time to the **fixed target `D 08:00:00Z`** (breaking ties by higher `id`). Keeping the per-day target independent of `T_cur.time()` ensures each UTC day resolves to one stable canonical morning cutoff across consecutive runs (avoiding skipped hours when one run reads `07:06` and the next reads `08:13`). Deserialize only `cur_raw` and the selected morning snapshots (at most 7 rows) using lightweight structs that skip unused fields (`review_evidence`, `people`, `reviews`).
+Query metadata only (`SELECT id, generated_at FROM snapshots WHERE id <= ?1 AND raw IS NOT NULL AND generated_at >= ?2 ORDER BY id DESC` with `?2 = T_cur - 8 days`). For any UTC calendar date `D`:
+
+1. **Primary canonical morning:** the latest snapshot on `D` with `generated_at` in `[D 06:00:00Z, D 08:00:00Z)` (already ingested before the `08:00 UTC` digest runs, and unaffected when the `08:00` analyzer finishes at `08:11`).
+2. **Fallback slot (only when `[D 06:00, D 08:00)` has no snapshot on `D`, e.g., missed `07:00` run or `08:0x`-only replay):** the snapshot on `D` in `[D 08:00:00Z, D 09:00:00Z)` closest to `D 08:00:00Z` (ties broken by higher `id`).
+
+When today's canonical morning snapshot exists (`id <= view.version`), Delivery uses that canonical snapshot as its upper cutoff `T_cur_delivery` so consecutive mornings tile as exact half-open intervals `(canon(D_prev), canon(D_cur)]` without dropping or double-counting PRs in `(07:xx, 08:1x]` regardless of cron jitter. When today has no canonical morning snapshot yet (e.g., early-morning run before `06:00 UTC` or off-hours first snapshot), Delivery ends at `cur_raw` (`view.version`). Deserialize only the selected snapshots (at most 7 rows) using lightweight structs outside SQLite's `Reader` mutex.
 
 ### Delivery cutoff and weekend handling
 
 - On **Monday** (UTC), the expected previous morning cutoff is **Friday** (`D_cur - 3 days`); header: `Delivery since Friday`.
 - On **Tuesday–Sunday** (UTC), the expected previous morning cutoff is **yesterday** (`D_cur - 1 day`); header: `Delivery since yesterday`.
-- If the expected morning snapshot is missing, fall back to the latest available morning snapshot in `D_cur - 1 ..= D_cur - 7`. Label the header explicitly with its actual UTC date, e.g. `Delivery since Thu 11 Dec`, and add a coverage note naming the missing expected morning.
+- If the expected morning snapshot is missing, search **earlier** mornings first (`expected_days + 1 ..= 7`, e.g., Thursday before Sunday on Monday so weekend work is not dropped), and only then `1 .. expected_days` if no earlier morning exists. Always label the header explicitly with the actual cutoff's UTC date (e.g., `Delivery since Thu 10 Dec` or `Delivery since Sun 13 Dec`, never `yesterday` or `Friday`) and add a coverage note naming both dates (`Morning snapshot for {expected} was unavailable; using {actual} cutoff.`).
 - If no prior morning snapshot exists in `D_cur - 1 ..= D_cur - 7` (**first run**), use header `Delivery`, state clearly that daily delivery counts and changes start after the next morning snapshot, show `—` in the table's `Change` column, omit the 7-morning trend and newly overdue disclosure, and still show the current queue table, busiest actionable queue/PR (when healthy), and footer.
 
 ### Aggregates, coverage, and boundary rules
@@ -103,7 +108,7 @@ Track four actionable in-flow owner queues per healthy repository (filtered by `
   - Headline: `*Where to help today*\n<{queue_url}|{RepoLabel} {queue_name}> grew from {prev_count} to {now_count} {PR|PRs}.`
   - **Quiet day (no comparable queue grew):**
     - If full-board queue baseline is comparable: if total `Awaiting review` fell, show `Review queue fell from {prev} to {now} {PR|PRs}.`; else if `now > 0`, show `Review queue held steady at {now} {PR|PRs}.`; else show `No PRs await human review and no queues grew.`
-    - If full-board queue baseline is NOT comparable (e.g., another repo was stale or added/removed), use healthy current counts only: pick the busiest healthy repository queue (`<{queue_url}|{RepoLabel} {queue_name}> has {now_count} {PR|PRs}.`), or `No PRs await human review in healthy repositories.` when empty.
+    - If full-board queue baseline is NOT comparable (e.g., another repo was stale or added/removed), use healthy current counts only: pick the busiest healthy repository queue (`<{queue_url}|{RepoLabel} {queue_name}> has {now_count} {PR|PRs}.`), or `No PRs await action in healthy repositories.` when empty.
     - Recommend a selectable fresh (non-repeated-unchanged) PR when available; if all remaining PRs are repeated unchanged (or none are selectable), omit the PR call to action.
 - **When NO healthy repository has a comparable baseline (first run or incomparable baseline):** use healthy current counts only — pick the healthy repository with the largest `Owner::Reviewers` queue (fallback `Author > Maintainers > Ci`, tie-break repo name): `<{queue_url}|{RepoLabel} {queue_name}> has {now_count} {PR|PRs}.` If all repositories are stale, state that no healthy repository queue is available and retain the footer.
 
@@ -113,7 +118,7 @@ Within the selected `(repo, queue)`:
 
 1. **Already-closed filter:** exclude any PR present in `cur_raw.closed`.
 2. **Review-readiness filter (BEFORE priority and stack ranking):** for `Owner::Reviewers`, keep ONLY PRs with `!pr.ci_failing && !pr.merge_conflict` AND at least one actionable person (`!pr.objectors.is_empty()` OR `pr.asks.iter().any(|a| !a.approvers.is_empty())`). Never recommend a broken, conflicted, or unassigned PR for human review.
-3. **Stack lower-layer check (BEFORE repeat filtering):** across all open PRs in `view.prs` for each `(repo, stack.number)`, compute `min_open_position` and `observed_open_count`. A stack has **complete open membership** iff `observed_open_count == (s.size - s.closed) as usize` (`src/stacks.rs:64` guarantees `<=`, not `==`). Within the queue's unfiltered open PRs (before repeat filtering), if a candidate has `stack: Some(s)` and a strictly lower open layer of that same stack is already in the same queue (even if that lower layer is repeated unchanged!), skip the upper layer so an upper layer is never recommended ahead of an open lower layer.
+3. **Stack lower-layer check (BEFORE repeat filtering):** across all open PRs in `view.prs` for each `(repo, stack.number)`, compute `min_open_position` and `observed_open_count`. A stack has **complete open membership** iff `observed_open_count == (s.size - s.closed) as usize` (`src/stacks.rs:64` guarantees `<=`, not `==`). Within the queue's ready candidate pool (before repeat filtering), if a candidate has `stack: Some(s)` and a strictly lower open reviewable layer of that same stack is already in the pool (even if that lower layer is repeated unchanged!), skip the upper layer so an upper layer is never recommended ahead of a reviewable lower layer (and an upper layer is never called "the first open layer" when any lower layer remains open in `view.prs`).
 4. **Repeat filter:** when the repository has a comparable baseline, exclude repeated unchanged PRs. If none remain, omit the PR call to action.
 5. **Rank remaining candidates:**
    - `Priority::Critical` first

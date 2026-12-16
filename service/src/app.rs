@@ -169,16 +169,23 @@ impl AppState {
         }
         let audience = self.ingest.audience.clone();
         let view_for_read = view.clone();
-        let payload = self
-            .read(move |reader| {
-                let history = crate::team_progress::load_history(reader, &view_for_read)?;
-                Ok(Arc::new(crate::team_progress::team_blocks(
-                    &view_for_read,
-                    &history,
-                    &audience,
-                )))
-            })
+        // Hold the SQLite reader lock only to fetch raw strings; parse JSON
+        // and render blocks outside the lock so other API reads do not queue.
+        let raw_history = self
+            .read(move |reader| crate::team_progress::fetch_raw_history(reader, &view_for_read))
             .await?;
+        let view_for_render = view.clone();
+        let payload = tokio::task::spawn_blocking(move || {
+            let history = crate::team_progress::parse_raw_history(raw_history)?;
+            Ok::<_, anyhow::Error>(Arc::new(crate::team_progress::team_blocks(
+                &view_for_render,
+                &history,
+                &audience,
+            )))
+        })
+        .await
+        .map_err(|e| ApiError::internal(anyhow::anyhow!("team blocks task: {e}")))?
+        .map_err(ApiError::internal)?;
         *self
             .team_blocks
             .write()

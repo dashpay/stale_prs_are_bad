@@ -593,6 +593,24 @@ class TeamBlocksPilot(unittest.TestCase):
                 self.assertFalse(data['sent'])
                 self.assertTrue(data['error'] and data['error'].startswith('FAILED:'))
 
+    def test_pilot_artifact_write_error_warns_without_hiding_successful_send(self):
+        payload = valid_team_blocks_payload()
+
+        def transport(method, url, headers, body=None):
+            if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                return 200, json.dumps(payload).encode()
+            sent = json.loads(body)
+            return 200, json.dumps({
+                'ok': True, 'channel': 'D8S925DM', 'ts': '1734337000.000100',
+                'message': {'blocks': sent['blocks']},
+            }).encode()
+
+        with mock.patch.object(digest, 'write_pilot_artifact', side_effect=OSError('disk full')):
+            code, out, _ = self.run_pilot(transport, ['--send'])
+        self.assertEqual(code, 0)
+        self.assertIn('::warning::could not write pilot artifact: OSError', out)
+        self.assertIn('sent (team-blocks pilot; ts=1734337000.000100)', self.summary.read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

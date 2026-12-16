@@ -290,7 +290,7 @@ enum Format {
     Text,
     /// Compact, linked and in Slack's markup, for the Slack poster.
     Slack,
-    /// The personal DM as accessible text plus native disclosure blocks.
+    /// Accessible text plus native Block Kit blocks (personal DM or team digest).
     #[serde(rename = "slack-blocks")]
     SlackBlocks,
 }

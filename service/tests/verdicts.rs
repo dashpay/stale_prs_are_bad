@@ -900,3 +900,79 @@ async fn filtered_lists_keep_slots_and_links_until_a_new_roster_or_closure() {
         .get("stack")
         .is_none());
 }
+
+#[tokio::test]
+async fn team_blocks_cache_invalidates_on_verdict_and_open_list_pushes() {
+    let app = app();
+    ingest(&app, &snapshot(10)).await;
+
+    let res1 = get(&app, "/api/v1/digest?format=slack-blocks").await;
+    assert_eq!(res1.status(), StatusCode::OK);
+    let etag1 = res1.headers()[header::ETAG].to_str().unwrap().to_string();
+    let body1: Value = serde_json::from_str(&text_body(res1).await).unwrap();
+    let table1 = body1["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "table")
+        .unwrap();
+    let review_before: usize = table1["rows"][2][1]["text"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Push a verdict moving #3000 out of review into mergeable -> cached team Blocks must refresh.
+    push_platform(
+        &app,
+        &push(
+            PLATFORM,
+            minutes_ago(8),
+            &PLATFORM_OPEN,
+            &[(3000, mergeable())],
+        ),
+    )
+    .await;
+    let res2 = get(&app, "/api/v1/digest?format=slack-blocks").await;
+    assert_eq!(res2.status(), StatusCode::OK);
+    let etag2 = res2.headers()[header::ETAG].to_str().unwrap().to_string();
+    assert_ne!(etag2, etag1);
+    let body2: Value = serde_json::from_str(&text_body(res2).await).unwrap();
+    let table2 = body2["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "table")
+        .unwrap();
+    let review_after: usize = table2["rows"][2][1]["text"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(review_after, review_before - 1);
+    let open_before: usize = table2["rows"][1][1]["text"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Push an open_list hiding #3001 -> cached team Blocks must refresh again.
+    let fewer: Vec<u64> = PLATFORM_OPEN.into_iter().filter(|&n| n != 3001).collect();
+    push_platform(&app, &push(PLATFORM, minutes_ago(6), &fewer, &[])).await;
+    let res3 = get(&app, "/api/v1/digest?format=slack-blocks").await;
+    assert_eq!(res3.status(), StatusCode::OK);
+    assert_ne!(res3.headers()[header::ETAG].to_str().unwrap(), etag2);
+    let body3: Value = serde_json::from_str(&text_body(res3).await).unwrap();
+    let table3 = body3["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "table")
+        .unwrap();
+    let open_after: usize = table3["rows"][1][1]["text"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(open_after, open_before - 1);
+}

@@ -99,10 +99,27 @@ pub(crate) struct RawMorningPr {
     pub stage: Stage,
 }
 
-/// Historical snapshots loaded for `view`.
+/// Raw JSON strings fetched from SQLite under the reader lock, to be parsed
+/// outside the lock.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RawHistory {
+    pub cur_raw: Option<String>,
+    /// Separate delivery upper-cutoff raw snapshot when today's canonical
+    /// morning (`[06:00, 08:00)`) precedes `view.version`.
+    pub delivery_raw: Option<String>,
+    pub prev_cutoff: Option<String>,
+    pub expected_morning_missing: Option<NaiveDate>,
+    pub prior_six_mornings: [Option<String>; 6],
+}
+
+/// Historical snapshots parsed for `view`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct History {
     pub cur_raw: Option<RawCurrent>,
+    /// Upper cutoff snapshot for delivery aggregates so consecutive days tile
+    /// as `(canon(D_prev), canon(D_cur)]`; falls back to `cur_raw` when today
+    /// has no canonical morning snapshot yet.
+    pub delivery_raw: Option<RawCurrent>,
     pub prev_cutoff: Option<RawPrior>,
     pub expected_morning_missing: Option<NaiveDate>,
     /// The 6 consecutive prior calendar mornings (oldest to newest), each
@@ -115,19 +132,32 @@ fn in_morning_window(at: DateTime<Utc>) -> bool {
 }
 
 /// Select the canonical morning snapshot for UTC date `day` from `headers`
-/// (which carry `id <= cur_version` and non-null `raw`): strictly before
-/// `cur_version`, within `[06:00, 09:00)` UTC, closest to `08:00:00Z`, ties
-/// broken by higher `id`.
+/// with `id <= max_id_inclusive`:
+/// 1. Primary slot: latest snapshot in `[06:00, 08:00)` UTC (already ingested
+///    before the `08:00 UTC` digest fires and stable when `08:1x` lands).
+/// 2. Fallback slot (only when `[06:00, 08:00)` is empty, e.g. missed `07:00`
+///    run or `08:0x`-only replay): snapshot in `[08:00, 09:00)` UTC closest to
+///    `08:00:00Z`, ties broken by higher `id`.
 pub(crate) fn pick_morning_for_date(
     headers: &[(i64, DateTime<Utc>)],
-    cur_version: i64,
+    max_id_inclusive: i64,
     day: NaiveDate,
 ) -> Option<(i64, DateTime<Utc>)> {
+    let primary = headers
+        .iter()
+        .copied()
+        .filter(|&(id, at)| {
+            id <= max_id_inclusive && at.date_naive() == day && (6..8).contains(&at.hour())
+        })
+        .max_by_key(|&(id, at)| (at, id));
+    if primary.is_some() {
+        return primary;
+    }
     let target = day.and_hms_opt(8, 0, 0)?.and_utc();
     headers
         .iter()
         .copied()
-        .filter(|&(id, at)| id < cur_version && at.date_naive() == day && in_morning_window(at))
+        .filter(|&(id, at)| id <= max_id_inclusive && at.date_naive() == day && at.hour() == 8)
         .min_by_key(|&(id, at)| {
             let dist = (at - target)
                 .num_nanoseconds()
@@ -140,38 +170,11 @@ fn sub_days(day: NaiveDate, n: u64) -> Option<NaiveDate> {
     day.checked_sub_days(Days::new(n))
 }
 
-/// Load only the snapshots needed for `view` (at most 7 rows).
-pub(crate) fn load_history(reader: &Reader, view: &View) -> anyhow::Result<History> {
+/// Fetch only the raw JSON strings needed for `view` (at most 8 SQLite rows)
+/// while holding the read-only connection lock.
+pub(crate) fn fetch_raw_history(reader: &Reader, view: &View) -> anyhow::Result<RawHistory> {
     let since = view.generated_at - TimeDelta::days(8);
     let headers = reader.snapshot_headers_since(view.version, since)?;
-    let cur_raw = match reader.snapshot_raw(view.version)? {
-        Some(raw) => {
-            Some(serde_json::from_str::<RawCurrent>(&raw).context("current raw snapshot")?)
-        }
-        None => None,
-    };
-
-    let cur_date = view.generated_at.date_naive();
-    let expected_days = if cur_date.weekday() == Weekday::Mon {
-        3
-    } else {
-        1
-    };
-    let expected_date = sub_days(cur_date, expected_days);
-    let mut prev_id = expected_date.and_then(|d| pick_morning_for_date(&headers, view.version, d));
-    let mut expected_morning_missing = None;
-    if prev_id.is_none() {
-        for offset in 1..=7 {
-            if let Some(day) = sub_days(cur_date, offset) {
-                if let Some(found) = pick_morning_for_date(&headers, view.version, day) {
-                    prev_id = Some(found);
-                    expected_morning_missing = expected_date;
-                    break;
-                }
-            }
-        }
-    }
-
     let mut raw_cache: HashMap<i64, String> = HashMap::new();
     let mut load_raw = |id: i64| -> anyhow::Result<Option<String>> {
         if let Some(cached) = raw_cache.get(&id) {
@@ -184,35 +187,95 @@ pub(crate) fn load_history(reader: &Reader, view: &View) -> anyhow::Result<Histo
         Ok(fetched)
     };
 
-    let prev_cutoff = match prev_id {
-        Some((id, _)) => match load_raw(id)? {
-            Some(raw) => {
-                Some(serde_json::from_str::<RawPrior>(&raw).context("prior raw snapshot")?)
-            }
-            None => None,
-        },
-        None => None,
+    let cur_raw = load_raw(view.version)?;
+    let cur_date = view.generated_at.date_naive();
+    let delivery_raw = match pick_morning_for_date(&headers, view.version, cur_date) {
+        Some((id, _)) if id != view.version => load_raw(id)?,
+        _ => None,
     };
 
-    let mut prior_six_mornings: [Option<RawMorning>; 6] = Default::default();
-    for (slot, offset) in (1u64..=6).rev().enumerate() {
-        if let Some(day) = sub_days(cur_date, offset) {
-            if let Some((id, _)) = pick_morning_for_date(&headers, view.version, day) {
-                if let Some(raw) = load_raw(id)? {
-                    prior_six_mornings[slot] = Some(
-                        serde_json::from_str::<RawMorning>(&raw).context("morning raw snapshot")?,
-                    );
+    let prev_max_id = view.version - 1;
+    let expected_days = if cur_date.weekday() == Weekday::Mon {
+        3
+    } else {
+        1
+    };
+    let expected_date = sub_days(cur_date, expected_days);
+    let mut prev_id = expected_date.and_then(|d| pick_morning_for_date(&headers, prev_max_id, d));
+    let mut expected_morning_missing = None;
+    if prev_id.is_none() {
+        // Prefer earlier mornings (`expected_days + 1 ..= 7`) before later ones
+        // (`1 .. expected_days`) so weekend/gap work is not dropped.
+        for offset in ((expected_days + 1)..=7).chain(1..expected_days) {
+            if let Some(day) = sub_days(cur_date, offset) {
+                if let Some(found) = pick_morning_for_date(&headers, prev_max_id, day) {
+                    prev_id = Some(found);
+                    expected_morning_missing = expected_date;
+                    break;
                 }
             }
         }
     }
 
-    Ok(History {
+    let prev_cutoff = match prev_id {
+        Some((id, _)) => load_raw(id)?,
+        None => None,
+    };
+
+    let mut prior_six_mornings: [Option<String>; 6] = Default::default();
+    for (slot, offset) in (1u64..=6).rev().enumerate() {
+        if let Some(day) = sub_days(cur_date, offset) {
+            if let Some((id, _)) = pick_morning_for_date(&headers, prev_max_id, day) {
+                prior_six_mornings[slot] = load_raw(id)?;
+            }
+        }
+    }
+
+    Ok(RawHistory {
         cur_raw,
+        delivery_raw,
         prev_cutoff,
         expected_morning_missing,
         prior_six_mornings,
     })
+}
+
+/// Parse the fetched snapshot strings outside the SQLite reader lock.
+pub(crate) fn parse_raw_history(raw: RawHistory) -> anyhow::Result<History> {
+    let cur_raw = raw
+        .cur_raw
+        .as_deref()
+        .map(|s| serde_json::from_str::<RawCurrent>(s).context("current raw snapshot"))
+        .transpose()?;
+    let delivery_raw = raw
+        .delivery_raw
+        .as_deref()
+        .map(|s| serde_json::from_str::<RawCurrent>(s).context("canonical morning raw snapshot"))
+        .transpose()?;
+    let prev_cutoff = raw
+        .prev_cutoff
+        .as_deref()
+        .map(|s| serde_json::from_str::<RawPrior>(s).context("prior raw snapshot"))
+        .transpose()?;
+    let mut prior_six_mornings: [Option<RawMorning>; 6] = Default::default();
+    for (slot, entry) in raw.prior_six_mornings.iter().enumerate() {
+        if let Some(s) = entry.as_deref() {
+            prior_six_mornings[slot] =
+                Some(serde_json::from_str::<RawMorning>(s).context("morning raw snapshot")?);
+        }
+    }
+    Ok(History {
+        cur_raw,
+        delivery_raw,
+        prev_cutoff,
+        expected_morning_missing: raw.expected_morning_missing,
+        prior_six_mornings,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn load_history(reader: &Reader, view: &View) -> anyhow::Result<History> {
+    parse_raw_history(fetch_raw_history(reader, view)?)
 }
 
 /// Build the `{ "text": ..., "blocks": [...] }` payload for
@@ -410,12 +473,23 @@ fn format_utc_stamp(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
-fn window_labels(cur_at: DateTime<Utc>, prev: Option<&RawPrior>) -> (String, Option<String>) {
+fn window_labels(
+    cur_at: DateTime<Utc>,
+    prev: Option<&RawPrior>,
+    fallback: bool,
+) -> (String, Option<String>) {
     let Some(prev) = prev else {
         return ("Delivery".into(), None);
     };
     let cur_date = cur_at.date_naive();
     let prev_date = prev.generated_at.date_naive();
+    if fallback {
+        let date_str = prev_date.format("%a %-d %b").to_string();
+        return (
+            format!("Delivery since {date_str}"),
+            Some(format!("since {date_str}")),
+        );
+    }
     if sub_days(cur_date, 1) == Some(prev_date) {
         (
             "Delivery since yesterday".into(),
@@ -759,7 +833,12 @@ fn format_actionable_pr(
 fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
     let prev = history.prev_cutoff.as_ref();
     let cur_raw = history.cur_raw.as_ref();
-    let (header, since_label) = window_labels(view.generated_at, prev);
+    let delivery_raw = history.delivery_raw.as_ref().or(cur_raw);
+    let (header, since_label) = window_labels(
+        view.generated_at,
+        prev,
+        history.expected_morning_missing.is_some(),
+    );
     let mut coverage_notes: Vec<String> = Vec::new();
 
     // Date any stale repositories in `view`.
@@ -776,14 +855,15 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
         coverage_notes.push(format!("Stale data: {}.", stale_parts.join("; ")));
     }
 
-    if let Some(missing_day) = history.expected_morning_missing {
+    if let (Some(missing_day), Some(prev_snap)) = (history.expected_morning_missing, prev) {
         coverage_notes.push(format!(
-            "Morning snapshot for {} was unavailable; using earlier cutoff.",
-            missing_day.format("%a %-d %b")
+            "Morning snapshot for {} was unavailable; using {} cutoff.",
+            missing_day.format("%a %-d %b"),
+            prev_snap.generated_at.date_naive().format("%a %-d %b")
         ));
     }
 
-    // Closed-PR keys from current snapshot to exclude already-closed PRs from Section 3.
+    // Closed-PR keys from the latest snapshot to exclude already-closed PRs from Section 3 picks.
     let closed_keys: HashSet<&str> = cur_raw
         .map(|raw| raw.closed.iter().map(|c| c.key.as_str()).collect())
         .unwrap_or_default();
@@ -791,7 +871,7 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
     // --- Section 1: Delivery & Turnaround ---
     let mut turnaround_line = None;
     let mut prev7_line = None;
-    let delivery_line = match (prev, cur_raw) {
+    let delivery_line = match (prev, delivery_raw) {
         (None, _) => {
             "First morning snapshot — daily delivery counts and changes start after the next morning snapshot."
                 .into()
@@ -1135,9 +1215,7 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
         view.prs
             .iter()
             .filter(|pr| {
-                pr.repo == repo
-                    && !closed_keys.contains(pr.key.as_str())
-                    && queue.matches_stage(&view.stages, pr.stage, pr.author_kind)
+                pr.repo == repo && queue.matches_stage(&view.stages, pr.stage, pr.author_kind)
             })
             .count()
     };
@@ -1834,16 +1912,129 @@ mod tests {
     }
 
     #[test]
-    fn stable_cutoff_picks_closest_to_08_utc_independent_of_current_time() {
+    fn stable_cutoff_prefers_pre_08_canonical_slot_and_falls_back_to_08_hour() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
-        let headers = vec![
+        let with_pre08 = vec![
             (3, ts("2026-12-15T08:11:00Z")),
             (2, ts("2026-12-15T07:06:00Z")),
-            (1, ts("2026-12-15T05:59:00Z")),
+            (1, ts("2026-12-15T06:05:00Z")),
         ];
-        // Both an 07:06 run and an 08:13 run on Dec 16 pick the same canonical 08:11 snapshot.
-        let picked = pick_morning_for_date(&headers, 10, day).unwrap();
-        assert_eq!(picked.0, 3);
+        // Primary canonical slot picks latest in [06:00, 08:00) -> 07:06 (id 2),
+        // unaffected when 08:11 arrives later.
+        assert_eq!(pick_morning_for_date(&with_pre08, 10, day).unwrap().0, 2);
+
+        // When [06:00, 08:00) is absent (e.g., 08:0x-only replay), falls back to [08:00, 09:00).
+        let only_08 = vec![
+            (5, ts("2026-12-15T08:50:00Z")),
+            (4, ts("2026-12-15T08:11:00Z")),
+        ];
+        assert_eq!(pick_morning_for_date(&only_08, 10, day).unwrap().0, 4);
+    }
+
+    #[test]
+    fn delivery_windows_tile_when_08_snapshot_lands_after_07_canonical_morning() {
+        let tue_07 = mk_snap(
+            "2026-12-15T07:06:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        let tue_08 = mk_snap(
+            "2026-12-15T08:11:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        // Merged at 07:30 on Tue (between Tue 07:06 and Tue 08:11): must appear in Wed's tiled window!
+        // Merged at 07:45 on Wed (after Wed 07:06, before Wed 08:13): must NOT appear in Wed's tiled window
+        // (it belongs to Thu's window starting at Wed 07:06)!
+        let m_tue_gap = mk_closed(
+            PLATFORM,
+            100,
+            "2026-12-15T07:20:00Z",
+            Some("2026-12-15T07:20:00Z"),
+            Some("2026-12-15T07:30:00Z"),
+            "2026-12-15T07:30:00Z",
+        );
+        let m_wed_after_07 = mk_closed(
+            PLATFORM,
+            101,
+            "2026-12-16T07:30:00Z",
+            Some("2026-12-16T07:30:00Z"),
+            Some("2026-12-16T07:45:00Z"),
+            "2026-12-16T07:45:00Z",
+        );
+        let wed_07 = mk_snap(
+            "2026-12-16T07:06:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![m_tue_gap.clone()],
+        );
+        let wed_08 = mk_snap(
+            "2026-12-16T08:13:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![m_tue_gap, m_wed_after_07],
+        );
+        let (_dir, _store, reader, view) = ingest_all(&[tue_07, tue_08, wed_07, wed_08]);
+        let payload = team_blocks(&view, &load_history(&reader, &view).unwrap(), AUDIENCE);
+        assert_slack_limits(&payload);
+        // Only #100 falls in (Tue 07:06, Wed 07:06]; #101 is deferred to Thursday's window.
+        assert_eq!(
+            payload["blocks"][1]["text"]["text"],
+            "*1* opened · *1* merged"
+        );
+    }
+
+    #[test]
+    fn monday_missing_friday_falls_back_to_earlier_thursday_before_sunday_and_labels_explicit_date()
+    {
+        // Case 1: Thursday and Sunday exist, Friday is missing -> picks earlier Thursday!
+        let thu = mk_snap(
+            "2026-12-10T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        let sun = mk_snap(
+            "2026-12-13T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        let mon = mk_snap(
+            "2026-12-14T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![mk_closed(
+                PLATFORM,
+                200,
+                "2026-12-11T15:00:00Z",
+                Some("2026-12-11T15:00:00Z"),
+                Some("2026-12-11T18:00:00Z"),
+                "2026-12-11T18:00:00Z",
+            )],
+        );
+        let (_d1, _s1, r1, v1) = ingest_all(&[thu, sun.clone(), mon.clone()]);
+        let p1 = team_blocks(&v1, &load_history(&r1, &v1).unwrap(), AUDIENCE);
+        assert_slack_limits(&p1);
+        assert_eq!(p1["blocks"][0]["text"]["text"], "Delivery since Thu 10 Dec");
+        assert_eq!(p1["blocks"][1]["text"]["text"], "*1* opened · *1* merged");
+        assert!(p1["text"]
+            .as_str()
+            .unwrap()
+            .contains("Morning snapshot for Fri 11 Dec was unavailable; using Thu 10 Dec cutoff."));
+
+        // Case 2: Only Sunday exists (no earlier mornings) -> uses Sunday with explicit date, NEVER "yesterday".
+        let (_d2, _s2, r2, v2) = ingest_all(&[sun, mon]);
+        let p2 = team_blocks(&v2, &load_history(&r2, &v2).unwrap(), AUDIENCE);
+        assert_slack_limits(&p2);
+        assert_eq!(p2["blocks"][0]["text"]["text"], "Delivery since Sun 13 Dec");
+        assert!(!p2["text"].as_str().unwrap().contains("since yesterday"));
+        assert!(p2["text"]
+            .as_str()
+            .unwrap()
+            .contains("Morning snapshot for Fri 11 Dec was unavailable; using Sun 13 Dec cutoff."));
     }
 
     #[test]
@@ -2500,6 +2691,188 @@ mod tests {
                 "1 newly seen PR lacked creation timestamps and is excluded from opened."
             ),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn quiet_day_lines_cover_fell_steady_and_none() {
+        // Fell: 2 -> 1 (unchanged PR adds no CTA).
+        let p1 = mk_pr(PLATFORM, 1, Stage::Review);
+        let p2 = mk_pr(PLATFORM, 2, Stage::Review);
+        let y_fell = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![p1.clone(), p2],
+            vec![],
+        );
+        let t_fell = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![p1.clone()],
+            vec![],
+        );
+        let (_d1, _s1, r1, v1) = ingest_all(&[y_fell, t_fell]);
+        let out1 = team_blocks(&v1, &load_history(&r1, &v1).unwrap(), AUDIENCE);
+        assert_slack_limits(&out1);
+        let t1 = out1["text"].as_str().unwrap();
+        assert!(t1.contains("Review queue fell from 2 to 1 PR."), "{t1}");
+        assert!(
+            !t1.contains("Review <"),
+            "repeated unchanged PR must not add a CTA: {t1}"
+        );
+
+        // Held steady: 1 -> 1 (unchanged).
+        let y_steady = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![p1.clone()],
+            vec![],
+        );
+        let t_steady = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![p1],
+            vec![],
+        );
+        let (_d2, _s2, r2, v2) = ingest_all(&[y_steady, t_steady]);
+        let out2 = team_blocks(&v2, &load_history(&r2, &v2).unwrap(), AUDIENCE);
+        assert_slack_limits(&out2);
+        assert!(out2["text"]
+            .as_str()
+            .unwrap()
+            .contains("Review queue held steady at 1 PR."));
+
+        // None: 0 -> 0.
+        let y_none = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        let t_none = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        let (_d3, _s3, r3, v3) = ingest_all(&[y_none, t_none]);
+        let out3 = team_blocks(&v3, &load_history(&r3, &v3).unwrap(), AUDIENCE);
+        assert_slack_limits(&out3);
+        assert!(out3["text"]
+            .as_str()
+            .unwrap()
+            .contains("No PRs await human review and no queues grew."));
+    }
+
+    #[test]
+    fn blocked_and_ci_focus_queues_partial_counts_sub_threshold_merges_and_closed_error_note() {
+        let y = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM), good_repo(TENDERDASH)],
+            vec![],
+            vec![],
+        );
+
+        // Blocked queue grew on platform, only 2 timed merges (<3 suppresses turnaround),
+        // 1 closed without merge, and closed_error on tenderdash!
+        let mut blocked_pr = mk_pr(PLATFORM, 30, Stage::Blocked);
+        blocked_pr.next_action = Some("Invalid area config".into());
+        let mut td_repo = good_repo(TENDERDASH);
+        td_repo.closed_error = Some("HTTP 502".into());
+        let closed = vec![
+            mk_closed(
+                PLATFORM,
+                40,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-15T08:00:00Z"),
+                Some("2026-12-15T10:00:00Z"),
+                "2026-12-15T10:00:00Z",
+            ),
+            mk_closed(
+                PLATFORM,
+                41,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-15T08:00:00Z"),
+                Some("2026-12-15T12:00:00Z"),
+                "2026-12-15T12:00:00Z",
+            ),
+            mk_closed(
+                PLATFORM,
+                42,
+                "2026-12-10T00:00:00Z",
+                None,
+                None,
+                "2026-12-15T13:00:00Z",
+            ),
+        ];
+        let t_blocked = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM), td_repo],
+            vec![blocked_pr],
+            closed,
+        );
+        let (_d1, _s1, r1, v1) = ingest_all(&[y.clone(), t_blocked]);
+        let out1 = team_blocks(&v1, &load_history(&r1, &v1).unwrap(), AUDIENCE);
+        assert_slack_limits(&out1);
+        let txt1 = out1["text"].as_str().unwrap();
+        assert!(
+            txt1.contains("*2* merged · *1* closed without merge"),
+            "{txt1}"
+        );
+        assert!(!txt1.contains("opened"), "{txt1}");
+        assert!(!txt1.contains("Median from ready for review"), "{txt1}");
+        assert!(
+            txt1.contains("Closed PRs unavailable for dashpay/tenderdash."),
+            "{txt1}"
+        );
+        assert!(
+            txt1.contains("Platform blocked queue> grew from 0 to 1 PR."),
+            "{txt1}"
+        );
+        assert!(
+            txt1.contains("platform#30> is blocked for maintainers: Invalid area config."),
+            "{txt1}"
+        );
+
+        // CI queue grew on platform (no review/author/blocked growth), and 2 timed merges (<3) with complete reads still suppresses turnaround.
+        let ci_pr = mk_pr(PLATFORM, 31, Stage::Ci);
+        let closed_two = vec![
+            mk_closed(
+                PLATFORM,
+                50,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-15T08:00:00Z"),
+                Some("2026-12-15T10:00:00Z"),
+                "2026-12-15T10:00:00Z",
+            ),
+            mk_closed(
+                PLATFORM,
+                51,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-15T08:00:00Z"),
+                Some("2026-12-15T12:00:00Z"),
+                "2026-12-15T12:00:00Z",
+            ),
+        ];
+        let t_ci = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM), good_repo(TENDERDASH)],
+            vec![ci_pr],
+            closed_two,
+        );
+        let (_d2, _s2, r2, v2) = ingest_all(&[y, t_ci]);
+        let out2 = team_blocks(&v2, &load_history(&r2, &v2).unwrap(), AUDIENCE);
+        assert_slack_limits(&out2);
+        let txt2 = out2["text"].as_str().unwrap();
+        assert_eq!(out2["blocks"][1]["text"]["text"], "*2* merged");
+        assert!(!txt2.contains("Median from ready for review"), "{txt2}");
+        assert!(
+            txt2.contains("Platform CI queue> grew from 0 to 1 PR."),
+            "{txt2}"
+        );
+        assert!(
+            txt2.contains("platform#31> is waiting on CI (alice)."),
+            "{txt2}"
         );
     }
 }

@@ -31,7 +31,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: slack-digest
+  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot) && 'slack-digest-pilot' || 'slack-digest' }}
   cancel-in-progress: false
 jobs:
   post:
