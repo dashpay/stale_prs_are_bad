@@ -670,9 +670,11 @@ class TeamBlocksPilot(unittest.TestCase):
                 slack_posts = [c for c in calls if c[1].endswith('/chat.postMessage')]
                 expected_posts = 0 if case in ('service_400', 'service_500', 'missing_table') else 1
                 self.assertEqual(len(slack_posts), expected_posts, f'{case}: must never retry or resend')
+                self.assertNotIn(SERVICE + '/api/v1/digest?format=slack', [c[1] for c in calls])
                 data = json.loads(artifact.read_text())
                 self.assertFalse(data['sent'])
                 self.assertTrue(data['error'] and data['error'].startswith('FAILED:'))
+                self.assertNotIn('AssertionError', data['error'])
 
     def test_pilot_artifact_write_error_warns_without_hiding_successful_send(self):
         payload = valid_team_blocks_payload()
