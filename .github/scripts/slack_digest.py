@@ -6,10 +6,11 @@ by the UTC offset Slack reports for them now (09:00 UTC on a UTC weekday
 when their profile has none). Run it every hour: each run
 sends what is due in that hour. A run GitHub skips sends nothing later.
 
-The service supplies the Slack text and optional personal disclosure blocks,
-with Slack's control characters already escaped and its only
-links built by the service. It is sent with `parse: none`
-and no unfurls, so a PR title can neither mention anyone nor forge a link.
+The service supplies the Slack text and native Block Kit payloads (team Blocks
+for the channel, optional personal disclosure Blocks for DMs), with Slack's
+control characters already escaped and its only links built by the service. It
+is sent with `parse: none` and no unfurls, so a PR title can neither mention
+anyone nor forge a link.
 
 Without `--send`, a bot token or a channel ID this is a dry run: every
 message due is written to the run summary and nothing goes to Slack.
@@ -162,11 +163,7 @@ class Poster:
         warning = 'service rejected slack-blocks (HTTP 400)' if self.dm_blocks else None
         return self.text(path + '?format=slack'), [], warning
 
-    def team_blocks_message(self):
-        """Fetch only the team Blocks representation; never fall back to plain text."""
-        status, body = self.get(TEAM_BLOCKS_ENDPOINT)
-        if status != 200:
-            raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+    def _parse_team_blocks(self, body):
         try:
             data = json.loads(body)
         except ValueError:
@@ -176,6 +173,23 @@ class Poster:
             raise Failed('the service answered with a malformed team Blocks digest')
         validate_team_blocks(data['blocks'])
         return data['text'], data['blocks']
+
+    def team_message(self):
+        """Fetch the team Blocks digest; fall back to legacy text only on HTTP 400."""
+        status, body = self.get(TEAM_BLOCKS_ENDPOINT)
+        if status == 200:
+            text, blocks = self._parse_team_blocks(body)
+            return text, blocks, None
+        if status != 400:
+            raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+        return self.text('/api/v1/digest?format=slack'), [], 'service rejected slack-blocks (HTTP 400)'
+
+    def team_blocks_message(self):
+        """Fetch only the team Blocks representation; never fall back to plain text."""
+        status, body = self.get(TEAM_BLOCKS_ENDPOINT)
+        if status != 200:
+            raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+        return self._parse_team_blocks(body)
 
     def slack(self, method, payload=None, query=None):
         url = f'{SLACK}/{method}'
@@ -494,7 +508,7 @@ def run(now, channel, users, poster, force, summary, only=None):
         if personal:
             text, blocks, warning = poster.personal_message(path)
         else:
-            text, blocks, warning = poster.text(path), [], None
+            text, blocks, warning = poster.team_message()
         text = fit(text, link)
         warning = poster.post(destination, text, blocks) or warning
         if not poster.send:
@@ -507,7 +521,7 @@ def run(now, channel, users, poster, force, summary, only=None):
 
     if force or channel_due(now):
         try:
-            deliver('channel', channel, '/api/v1/digest?format=slack', poster.service + '/')
+            deliver('channel', channel, None, poster.service + '/')
         except Exception as e:
             rows.append(('channel', failure(e)))
     else:

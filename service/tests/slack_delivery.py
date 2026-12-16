@@ -45,7 +45,24 @@ assert '|platform#9100>' in newcomer['text'] and 'QuantumExplorer can approve' i
 assert 'by newcomer' in newcomer['text']
 assert any('by newcomer' in e['text'] for b in newcomer['blocks'] for e in b.get('elements', []))
 assert any(b['type'] == 'context' for b in newcomer.get('blocks', [])), 'Short DMs need native metadata blocks'
-assert team['channel'] == 'CTEAM' and 'blocks' not in team
+assert team['channel'] == 'CTEAM'
+assert 'blocks' in team, 'scheduled channel must send native team Blocks'
+assert all(b['type'] != 'divider' for b in team['blocks']), 'team Blocks must have zero dividers'
+team_tables = [b for b in team['blocks'] if b['type'] == 'table']
+assert len(team_tables) == 1 and len(team_tables[0]['rows']) == 4
+assert [row[0]['text'] for row in team_tables[0]['rows']] == [
+    'Team queue', 'Open on board', 'Awaiting review', 'Overdue PRs',
+]
+assert team['blocks'][0]['type'] == 'header'
+assert any(
+    b['type'] == 'section' and b.get('text', {}).get('text', '').startswith('*Where to help today*\n')
+    for b in team['blocks']
+)
+assert '|Open review queue →>' in team['blocks'][-1]['elements'][0]['text']
+assert team['parse'] == 'none' and team['link_names'] is False
+assert team['unfurl_links'] is False and team['unfurl_media'] is False
+assert '*Team queue*' in team['text'] and '*Where to help today*' in team['text']
+assert '|Open review queue →>' in team['text']
 assert dm['channel'] == 'UALICE'
 assert short['channel'] == 'USHORT' and any(b['type'] == 'context' for b in short['blocks'])
 assert len(busy['text']) <= 3900 and 'Your move' in busy['text']
@@ -142,6 +159,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(pilot_posts) == 1
     assert pilot_posts[0]['channel'] == 'U8S925N3E'
     assert sum(b['type'] == 'table' for b in pilot_posts[0]['blocks']) == 1
+    assert all(b['type'] != 'divider' for b in pilot_posts[0]['blocks'])
     raw_artifact = artifact_path.read_text()
     assert 'synthetic-secret-token' not in raw_artifact
     art = json.loads(raw_artifact)
@@ -150,3 +168,99 @@ with tempfile.TemporaryDirectory() as tmp:
     assert art['payload'] == pilot_posts[0]
     assert art['receipt']['channel'] == 'DSHUMKOV1'
     assert art['receipt']['confirmed_blocks'] is True
+
+# Regular scheduled channel sends native team Blocks even when PR_REVIEW_SLACK_DM_BLOCKS is off,
+# while personal DMs stay plain text.
+plain_dm_posts = []
+
+
+def plain_dm_transport(method, url, headers, body=None):
+    if url.startswith(service + '/'):
+        return 200, answers[url[len(service):]].encode()
+    if url in {f'https://slack.com/api/users.info?user={uid}' for uid in users.values()}:
+        return 200, b'{"ok":true,"user":{"tz_offset":3600}}'
+    assert method == 'POST' and url == 'https://slack.com/api/chat.postMessage', url
+    plain_dm_posts.append(json.loads(body))
+    return 200, b'{"ok":true}'
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    config = Path(tmp) / 'slack.json'
+    config.write_text(json.dumps({'channel_id': 'CTEAM', 'users': {'alice': 'UALICE'}}))
+    status = poster['main'](
+        ['--send', '--service', service], http=plain_dm_transport, config=config,
+        env={'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic'},
+        now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
+    )
+    assert status == 0
+    ch_post, dm_post = plain_dm_posts
+    assert ch_post['channel'] == 'CTEAM' and 'blocks' in ch_post
+    assert all(b['type'] != 'divider' for b in ch_post['blocks'])
+    assert sum(b['type'] == 'table' for b in ch_post['blocks']) == 1
+    assert dm_post['channel'] == 'UALICE' and 'blocks' not in dm_post
+
+# Not-due hours (weekday 10:00 UTC and Saturday 08:00 UTC) must not fetch or post the channel digest.
+for not_due_now in (
+    datetime(2026, 12, 7, 10, tzinfo=timezone.utc),
+    datetime(2026, 12, 5, 8, tzinfo=timezone.utc),
+):
+    not_due_calls = []
+
+    def not_due_transport(method, url, headers, body=None):
+        not_due_calls.append((method, url))
+        return 200, b'{"ok":true,"user":{"tz_offset":3600}}'
+
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / 'slack.json'
+        config.write_text(json.dumps({'channel_id': 'CTEAM', 'users': {}}))
+        status = poster['main'](
+            ['--send', '--service', service], http=not_due_transport, config=config,
+            env={'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic'},
+            now=not_due_now,
+        )
+        assert status == 0
+        assert not_due_calls == [], f'unexpected calls when channel not due: {not_due_calls}'
+
+# Regular channel fallback semantics against the real service responses:
+# HTTP 400 (old service) -> legacy text; BlocksRejected -> one text resend; ambiguous error -> zero resend.
+for mode in ('http_400', 'invalid_blocks', 'timeout', 'ratelimited'):
+    fb_posts = []
+
+    def fb_transport(method, url, headers, body=None, m=mode):
+        if url == service + '/api/v1/digest?format=slack-blocks':
+            if m == 'http_400':
+                return 400, b'unknown format'
+            return 200, answers['/api/v1/digest?format=slack-blocks'].encode()
+        if url == service + '/api/v1/digest?format=slack':
+            return 200, answers['/api/v1/digest?format=slack'].encode()
+        assert method == 'POST' and url == 'https://slack.com/api/chat.postMessage', url
+        sent = json.loads(body)
+        fb_posts.append(sent)
+        if 'blocks' in sent:
+            if m == 'invalid_blocks':
+                return 200, b'{"ok":false,"error":"invalid_blocks"}'
+            if m == 'timeout':
+                raise TimeoutError()
+            if m == 'ratelimited':
+                return 200, b'{"ok":false,"error":"ratelimited"}'
+        return 200, b'{"ok":true}'
+
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / 'slack.json'
+        config.write_text(json.dumps({'channel_id': 'CTEAM', 'users': {}}))
+        status = poster['main'](
+            ['--send', '--service', service], http=fb_transport, config=config,
+            env={'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic'},
+            now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
+        )
+        if mode == 'http_400':
+            assert status == 0
+            assert len(fb_posts) == 1 and 'blocks' not in fb_posts[0]
+            assert fb_posts[0]['text'].startswith('*PR Hygiene · ')
+        elif mode == 'invalid_blocks':
+            assert status == 0
+            assert len(fb_posts) == 2 and 'blocks' in fb_posts[0] and 'blocks' not in fb_posts[1]
+            assert fb_posts[1]['text'] == fb_posts[0]['text']
+        else:
+            assert status == 1
+            assert len(fb_posts) == 1, f'{mode}: must not double-send on ambiguous Slack error'

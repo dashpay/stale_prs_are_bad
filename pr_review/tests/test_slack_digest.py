@@ -45,6 +45,8 @@ class Fake:
         if url.startswith(SERVICE):
             path = parsed.path
             if path == '/api/v1/digest':
+                if parsed.query == 'format=slack-blocks':
+                    return 200, json.dumps(valid_team_blocks_payload()).encode()
                 return 200, b'PR Hygiene team digest v1\nFix &lt;!channel&gt;\n'
             if path == '/api/v1/stages':
                 return 200, json.dumps(STAGES).encode()
@@ -175,7 +177,7 @@ class Run(unittest.TestCase):
         code, _ = self.main(fake, ['--send'], token='', users={'alice': 'U0ALICE'})
         self.assertEqual(code, 0)
         self.assertFalse([c for c in fake.calls if 'slack.com' in c[1]])
-        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest?format=slack'])
+        self.assertEqual([c[1] for c in fake.calls], [SERVICE + '/api/v1/digest?format=slack-blocks'])
         self.assertIn('| alice | not due |', self.summary.read_text())
         # At 10:00 nothing is due and nothing is fetched.
         fake = Fake(people)
@@ -231,12 +233,62 @@ class Run(unittest.TestCase):
         code, _ = self.main(fake, ['--send'], users={'alice': 'U0ALICE'}, blocks=True)
         self.assertEqual(code, 0)
         team, dm = fake.posts()
-        self.assertNotIn('blocks', team)
+        self.assertIn('blocks', team)
+        self.assertTrue(all(b['type'] != 'divider' for b in team['blocks']))
         self.assertEqual(team['channel'], 'C0123')
+        self.assertEqual(team['parse'], 'none')
         self.assertEqual(dm['channel'], 'U0ALICE')
         self.assertEqual(dm['parse'], 'none')
         self.assertEqual(dm['blocks'][0]['text']['text'], 'digest')
         self.assertEqual(dm['text'], 'Accessible digest')
+
+    def test_scheduled_channel_sends_team_blocks_even_when_personal_dm_blocks_is_off(self):
+        fake = Fake({'alice': person(owes=['p#1'])}, tz={'U0ALICE': 3600})
+        code, _ = self.main(fake, ['--send'], users={'alice': 'U0ALICE'}, blocks=False)
+        self.assertEqual(code, 0)
+        team, dm = fake.posts()
+        self.assertEqual(team['channel'], 'C0123')
+        self.assertIn('blocks', team)
+        self.assertTrue(all(b['type'] != 'divider' for b in team['blocks']))
+        self.assertEqual(sum(b['type'] == 'table' for b in team['blocks']), 1)
+        self.assertEqual(dm['channel'], 'U0ALICE')
+        self.assertNotIn('blocks', dm)
+
+    def test_channel_mixed_versions_definitive_block_rejection_and_ambiguous_errors(self):
+        for error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long',
+                      'timeout', 'ratelimited', 'malformed digest', 'missing table', 'service unavailable'):
+            with self.subTest(error=error):
+                class ChannelMixed(Fake):
+                    def __call__(self, method, url, headers, body=None):
+                        if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                            self.calls.append((method, url, headers, body))
+                            if error == 'old service':
+                                return 400, b'unknown format'
+                            if error == 'malformed digest':
+                                return 200, b'{}'
+                            if error == 'missing table':
+                                return 200, b'{"text":"accessible","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"hi"}}]}'
+                            if error == 'service unavailable':
+                                return 503, b''
+                            return 200, json.dumps(valid_team_blocks_payload()).encode()
+                        if url.endswith('/chat.postMessage') and 'blocks' in json.loads(body):
+                            self.calls.append((method, url, headers, body))
+                            if error == 'timeout':
+                                raise TimeoutError()
+                            return 200, json.dumps({'ok': False, 'error': error}).encode()
+                        return super().__call__(method, url, headers, body)
+                fake = ChannelMixed({})
+                code, out = self.main(fake, ['--send'], users={}, blocks=False)
+                posts = fake.posts()
+                if error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long'):
+                    self.assertEqual(code, 0)
+                    self.assertNotIn('blocks', posts[-1])
+                    self.assertEqual(len(posts), 1 if error == 'old service' else 2)
+                    self.assertIn('::warning::channel:', out)
+                    self.assertIn('sent (text fallback:', out)
+                else:
+                    self.assertEqual(code, 1)
+                    self.assertEqual(len(posts), int(error in ('timeout', 'ratelimited')))
 
     def test_mixed_versions_and_definitive_block_rejections_allow_one_text_fallback(self):
         for error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long',
@@ -244,7 +296,7 @@ class Run(unittest.TestCase):
             with self.subTest(error=error):
                 class Mixed(Fake):
                     def __call__(self, method, url, headers, body=None):
-                        if url.endswith('?format=slack-blocks'):
+                        if '/people/' in url and url.endswith('?format=slack-blocks'):
                             if error == 'old service':
                                 return 400, b'unknown format'
                             if error == 'malformed digest':
@@ -252,17 +304,19 @@ class Run(unittest.TestCase):
                             if error == 'service unavailable':
                                 return 503, b''
                             return 200, b'{"text":"accessible","blocks":[{"type":"section"}]}'
-                        if url.endswith('/chat.postMessage') and 'blocks' in json.loads(body):
-                            self.calls.append((method, url, headers, body))
-                            if error == 'timeout':
-                                raise TimeoutError()
-                            return 200, json.dumps({'ok': False, 'error': error}).encode()
+                        if url.endswith('/chat.postMessage'):
+                            sent = json.loads(body)
+                            if 'blocks' in sent and sent['text'] == 'accessible':
+                                self.calls.append((method, url, headers, body))
+                                if error == 'timeout':
+                                    raise TimeoutError()
+                                return 200, json.dumps({'ok': False, 'error': error}).encode()
                         return super().__call__(method, url, headers, body)
                 fake = Mixed({'alice': person()})
                 code, out = self.main(fake, ['--send', '--only', 'alice'], users={'alice': 'U0ALICE'},
                                       channel=None, blocks=True)
                 team, *dm = fake.posts()
-                self.assertNotIn('blocks', team)
+                self.assertIn('blocks', team)
                 self.assertEqual(team['channel'], 'U0ALICE')
                 if error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long'):
                     self.assertEqual(code, 0)
@@ -281,7 +335,7 @@ class Run(unittest.TestCase):
             return 200, b'{"ok": true}'
         code, out = self.main(down, ['--send', '--force'], users={'alice': 'U0ALICE'})
         self.assertEqual(code, 1)
-        self.assertIn('| channel | FAILED: the service answered /api/v1/digest?format=slack with HTTP 503 |',
+        self.assertIn('| channel | FAILED: the service answered /api/v1/digest?format=slack-blocks with HTTP 503 |',
                       self.summary.read_text())
         self.assertIn('channel, alice', out)
 
@@ -293,7 +347,7 @@ class Run(unittest.TestCase):
             self.assertIs(post['link_names'], False)
             self.assertIs(post['unfurl_links'], False)
             self.assertIs(post['unfurl_media'], False)
-        self.assertEqual(fake.posts()[0]['text'], 'PR Hygiene team digest v1\nFix &lt;!channel&gt;\n')
+        self.assertEqual(fake.posts()[0]['text'], valid_team_blocks_payload()['text'])
 
     def test_on_the_hour_only_what_is_due_goes(self):
         people = {login: person(owes=['dashpay/platform#1']) for login in ('alice', 'bob', 'carol')}
@@ -376,7 +430,8 @@ class Run(unittest.TestCase):
         self.assertEqual(code, 0)
         posts = fake.posts()
         self.assertEqual([p['channel'] for p in posts], ['U0ALICE', 'U0ALICE'])
-        self.assertIn('team digest', posts[0]['text'])
+        self.assertIn('Delivery since yesterday', posts[0]['text'])
+        self.assertIn('blocks', posts[0])
         self.assertIn('digest v1 for alice', posts[1]['text'])
 
     def test_a_test_send_works_before_the_channel_is_configured(self):
@@ -407,11 +462,10 @@ class Run(unittest.TestCase):
 
 def valid_team_blocks_payload():
     return {
-        'text': '*Delivery since yesterday*\n*Team queue*\nOpen on board: 10 (+1)',
+        'text': '*Delivery since yesterday*\nFix &lt;!channel&gt;\n\n*Team queue*\nOpen on board: 10 (+1)\n\n*Where to help today*\nPlatform review queue grew from 2 to 3 PRs.\n<https://service.example/#/?stage=review|Open review queue →>',
         'blocks': [
             {'type': 'header', 'text': {'type': 'plain_text', 'text': 'Delivery since yesterday'}},
             {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': '*5* merged'}},
-            {'type': 'divider'},
             {
                 'type': 'table',
                 'column_settings': [{'is_wrapped': True}, {'align': 'right'}, {'align': 'right'}],
@@ -422,7 +476,7 @@ def valid_team_blocks_payload():
                     [{'type': 'raw_text', 'text': 'Overdue PRs'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
                 ],
             },
-            {'type': 'divider'},
+            {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': '*Where to help today*\nPlatform review queue grew from 2 to 3 PRs.'}},
             {'type': 'context', 'elements': [{'type': 'mrkdwn', 'verbatim': True, 'text': '<https://service.example/#/?stage=review|Open review queue →>'}]},
         ],
     }

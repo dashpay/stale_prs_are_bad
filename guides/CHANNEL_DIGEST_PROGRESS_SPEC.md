@@ -1,6 +1,6 @@
 # Channel progress digest
 
-Replace the shared Slack digest's recurring oldest-PR list with a morning progress report in four fixed sections: delivery since the previous morning cutoff, team queue movement, one actionable place to help today (with a collapsible list of newly overdue PRs), and a review-queue footer. Keep personal digests and existing plain-text endpoints unchanged. During the pilot phase, keep scheduled channel delivery on its existing `/api/v1/digest?format=slack` presentation and expose the new layout through `/api/v1/digest?format=slack-blocks` plus a single-recipient, team-message-only pilot DM to `shumkov`.
+Replace the shared Slack digest's recurring oldest-PR list with a morning progress report in four fixed sections: delivery since the previous morning cutoff, team queue movement, one actionable place to help today (with a collapsible list of newly overdue PRs), and a review-queue footer. Keep personal digests and legacy plain-text endpoints unchanged. Scheduled channel delivery posts `/api/v1/digest?format=slack-blocks` with its plain-text fallback independent of `PR_REVIEW_SLACK_DM_BLOCKS`, while the isolated `--team-blocks-pilot` mode remains available for single-recipient verification DMs to `shumkov`.
 
 ## Data sources and privacy
 
@@ -148,18 +148,19 @@ Computed when `prev_cutoff` exists, strictly over repositories that are non-stal
 
 ### Four-section Block Kit order
 
-1. **Delivery:** `header` (`plain_text`) → `section` (counts, empty-day line, or unavailable line) → optional `section` (turnaround median) → optional `context` (previous 7 days turnaround) → optional `context` (coverage caveat when degraded) → `divider`.
-2. **Team queue:** native 3-column `table` (`column_settings: [{"is_wrapped":true},{"align":"right"},{"align":"right"}]`, `raw_text` cells for `Team queue | Now | Change`, `Open on board`, `Awaiting review`, `Overdue PRs`) → optional `context` (7-morning review trend) → `divider`.
+1. **Delivery:** `header` (`plain_text`) → `section` (counts, empty-day line, or unavailable line) → optional `section` (turnaround median) → optional `context` (previous 7 days turnaround) → optional `context` (coverage caveat when degraded).
+2. **Team queue:** native 3-column `table` (`column_settings: [{"is_wrapped":true},{"align":"right"},{"align":"right"}]`, `raw_text` cells for `Team queue | Now | Change`, `Open on board`, `Awaiting review`, `Overdue PRs`) → optional `context` (7-morning review trend).
 3. **Where to help today:** `section` (`*Where to help today*\n{queue line}`) → optional `section` (one actionable PR) → optional collapsible `container` (`width: "standard"`, `is_collapsible: true`, `default_collapsed: true`, `child_blocks`) + optional overflow `context`.
 4. **Footer:** `context` (`<{board}/#/?stage=review|Open review queue →>`).
 
-Every `mrkdwn` text object sets `"verbatim": true`; every `section` sets `"expand": true`. All untrusted GitHub strings pass through `digest::clean`; every URL is constructed strictly from the service audience or `https://github.com/{repo}/pull/{number}`.
+No full-width `divider` blocks are emitted between sections in the team progress payload. Every `mrkdwn` text object sets `"verbatim": true`; every `section` sets `"expand": true`. All untrusted GitHub strings pass through `digest::clean`; every URL is constructed strictly from the service audience or `https://github.com/{repo}/pull/{number}`.
 
 ### API contract and caching
 
 - `GET /api/v1/digest?format=slack-blocks`: returns `200 application/json` (`{ "text": "...", "blocks": [...] }`) with strong ETag, `If-None-Match` 304, `public_headers`, and CORS.
 - `text` is a useful plain-text rendering of the exact same 4-section digest (<= 3,900 chars, budgeting all 4 required sections — Delivery, Team queue, Where to help today, and the review-queue footer — first, then fitting optional coverage notes with a concise fallback if oversized, and finally newly overdue rows).
-- `GET /api/v1/digest?format=slack` and `?format=text` remain **unchanged** so scheduled channel delivery keeps its existing presentation during the pilot.
+- `GET /api/v1/digest?format=slack` and `?format=text` remain **unchanged** as legacy plain-text endpoints (and `?format=slack` serves as the mixed-version HTTP 400 fallback for scheduled channel delivery).
+- **Scheduled channel delivery:** `slack_digest.py` always fetches `/api/v1/digest?format=slack-blocks` for the regular channel digest (independent of `PR_REVIEW_SLACK_DM_BLOCKS`), falling back to `/api/v1/digest?format=slack` only on HTTP 400 from an older service and falling back once to the payload's plain `text` only on definitive Slack `BlocksRejected` (`invalid_blocks`, `invalid_blocks_format`, `msg_blocks_too_long`). Ambiguous Slack errors (`TimeoutError`, `OSError`, HTTP 5xx, `ratelimited`) fail without retrying or double-sending.
 - **Cache invalidation & coalescing:** expose `AppState::view_with_pushes()` returning `(Arc<View>, u64)` where the `u64` is the exact `pushes` generation captured *before* `reader.pushes()` when building that `View` (`service/src/app.rs`). Cache the computed team Blocks `Arc<Value>` on `AppState` under `(view.version, view_pushes)` and coalesce concurrent cold-cache misses behind an async build lock (`team_blocks_build`) with double-checked lookup so concurrent requests share a single history fetch/parse/render per generation.
 
 ## Single-recipient pilot workflow and sender isolation
