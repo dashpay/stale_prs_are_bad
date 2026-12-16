@@ -333,6 +333,138 @@ class Run(unittest.TestCase):
                     elif error == 'slack incomplete read':
                         self.assertIn('Slack chat.postMessage could not be reached: IncompleteRead', summary)
 
+    def test_channel_enforces_team_blocks_character_limits_before_sending(self):
+        def make_payload(
+            *,
+            text='fallback',
+            header='Delivery since yesterday',
+            section='*5* merged',
+            context_text='footer',
+            container_title=None,
+            child_sections=(),
+            extra_sections=(),
+            table_cell='Open on board',
+        ):
+            blocks = [
+                {'type': 'header', 'text': {'type': 'plain_text', 'text': header}},
+                {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': section}},
+                *[
+                    {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': s}}
+                    for s in extra_sections
+                ],
+                {
+                    'type': 'table',
+                    'column_settings': [{'is_wrapped': True}, {'align': 'right'}, {'align': 'right'}],
+                    'rows': [
+                        [{'type': 'raw_text', 'text': 'Team queue'}, {'type': 'raw_text', 'text': 'Now'}, {'type': 'raw_text', 'text': 'Change'}],
+                        [{'type': 'raw_text', 'text': table_cell}, {'type': 'raw_text', 'text': '10'}, {'type': 'raw_text', 'text': '+1'}],
+                        [{'type': 'raw_text', 'text': 'Awaiting review'}, {'type': 'raw_text', 'text': '3'}, {'type': 'raw_text', 'text': '+1'}],
+                        [{'type': 'raw_text', 'text': 'Overdue PRs'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
+                    ],
+                },
+            ]
+            if container_title is not None:
+                blocks.append({
+                    'type': 'container',
+                    'width': 'standard',
+                    'is_collapsible': True,
+                    'default_collapsed': True,
+                    'title': {'type': 'plain_text', 'text': container_title},
+                    'child_blocks': [
+                        {'type': 'section', 'expand': True, 'text': {'type': 'mrkdwn', 'verbatim': True, 'text': c}}
+                        for c in child_sections
+                    ],
+                })
+            blocks.append({
+                'type': 'context',
+                'elements': [{'type': 'mrkdwn', 'verbatim': True, 'text': context_text}],
+            })
+            return {'text': text, 'blocks': blocks}
+
+        def total_40k_payload(delta):
+            # Build a payload where fallback + header + sections + table + container (title + children) + context
+            # lands at exactly 40,000 + delta visible chars while every individual block stays within its own limit.
+            base = make_payload(
+                text='f' * 3000,
+                header='h' * 100,
+                section='s' * 3000,
+                extra_sections=['e' * 3000 for _ in range(9)],
+                table_cell='t' * 500,
+                container_title='c' * 100,
+                child_sections=['n' * 3000, 'n' * 2000],
+                context_text='x',
+            )
+            # Count exact visible chars (producer block_chars + fallback text) with 1-char placeholder context_text.
+            def visible(b):
+                n = 0
+                if isinstance(b.get('title'), dict):
+                    n += len(b['title']['text'])
+                if isinstance(b.get('text'), dict):
+                    n += len(b['text']['text'])
+                for row in b.get('rows', ()):
+                    for cell in row:
+                        n += len(cell['text'])
+                for el in b.get('elements', ()):
+                    n += len(el['text'])
+                for child in b.get('child_blocks', ()):
+                    n += visible(child)
+                return n
+            current = len(base['text']) + sum(visible(b) for b in base['blocks'])
+            needed = 40000 + delta - (current - 1)
+            self.assertGreater(needed, 0)
+            self.assertLessEqual(needed, 3000)
+            base['blocks'][-1]['elements'][0]['text'] = 'x' * needed
+            return base
+
+        valid_cases = (
+            ('section_3000', make_payload(section='a' * 3000)),
+            ('header_150', make_payload(header='h' * 150)),
+            ('container_150_child_3000', make_payload(container_title='c' * 150, child_sections=['k' * 3000])),
+            ('context_3000', make_payload(context_text='x' * 3000)),
+            ('total_40000', total_40k_payload(0)),
+        )
+        invalid_cases = (
+            ('section_3001', make_payload(section='a' * 3001)),
+            ('child_section_3001', make_payload(container_title='1 PR became late', child_sections=['k' * 3001])),
+            ('header_151', make_payload(header='h' * 151)),
+            ('container_title_151', make_payload(container_title='c' * 151, child_sections=['ok'])),
+            ('context_3001', make_payload(context_text='x' * 3001)),
+            ('total_40001', total_40k_payload(1)),
+        )
+
+        for name, body_obj in valid_cases:
+            with self.subTest(valid=name):
+                class ValidSvc(Fake):
+                    def __call__(self, method, url, headers, body=None, obj=body_obj):
+                        if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                            self.calls.append((method, url, headers, body))
+                            return 200, json.dumps(obj).encode()
+                        return super().__call__(method, url, headers, body)
+                fake = ValidSvc({})
+                code, _ = self.main(fake, ['--send'], users={}, blocks=False)
+                self.assertEqual(code, 0, name)
+                self.assertEqual(len(fake.posts()), 1, name)
+                self.assertIn('blocks', fake.posts()[0], name)
+                self.assertNotIn(SERVICE + '/api/v1/digest?format=slack', [c[1] for c in fake.calls], name)
+
+        for name, body_obj in invalid_cases:
+            with self.subTest(invalid=name):
+                class InvalidSvc(Fake):
+                    def __call__(self, method, url, headers, body=None, obj=body_obj):
+                        if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                            self.calls.append((method, url, headers, body))
+                            return 200, json.dumps(obj).encode()
+                        return super().__call__(method, url, headers, body)
+                fake = InvalidSvc({})
+                code, _ = self.main(fake, ['--send'], users={}, blocks=False)
+                self.assertEqual(code, 1, f'{name} must fail pre-send')
+                self.assertEqual(fake.posts(), [], f'{name} must produce zero Slack writes')
+                self.assertNotIn(
+                    SERVICE + '/api/v1/digest?format=slack',
+                    [c[1] for c in fake.calls],
+                    f'{name} must produce zero legacy fetches',
+                )
+
     def test_mixed_versions_and_definitive_block_rejections_allow_one_text_fallback(self):
         for error in ('old service', 'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long',
                       'timeout', 'ratelimited', 'malformed digest', 'service unavailable'):
