@@ -151,6 +151,11 @@ fn review_names(names: &[String], separator: &str) -> String {
     text
 }
 
+fn byline(pr: &PrOut) -> Option<String> {
+    let login = pr.author.as_deref()?.trim();
+    (!login.is_empty()).then(|| format!("by {}", shorten(login, 64)))
+}
+
 fn personal_row(pr: &PrOut, details: &[String]) -> String {
     let mut row = format!("• {} {}", pr_link(pr), listed_title(pr));
     if !details.is_empty() {
@@ -168,7 +173,8 @@ fn authored_review_row(pr: &PrOut, as_of: DateTime<Utc>) -> String {
         Some(start) => format!("in review for at least {}", compact_age(start, as_of)),
         None => "wait unknown".into(),
     };
-    let mut parts = vec![wait];
+    let mut parts: Vec<_> = byline(pr).into_iter().collect();
+    parts.push(wait);
     for ask in pr.asks.iter().take(REVIEW_DETAILS) {
         let area = area_name(&ask.area);
         parts.push(if ask.approvers.is_empty() {
@@ -286,7 +292,7 @@ fn build_personal<'a>(
     let owed: Vec<_> = owed
         .into_iter()
         .map(|(o, pr)| {
-            let mut details = Vec::new();
+            let mut details: Vec<_> = byline(pr).into_iter().collect();
             if let Some(age) = stage_age(pr, now) {
                 details.push(format!("waiting {age}"));
             }
@@ -1479,7 +1485,7 @@ mod tests {
             text.contains(
                 "\n*Reviews you owe (1)* oldest first\n\
                  • <https://github.com/dashpay/platform/pull/3000|platform#3000> \
-                 [critical] Docs: clarify mempool ordering\n  waiting 2d · your part: files with no dedicated owner \
+                 [critical] Docs: clarify mempool ordering\n  by carol · waiting 2d · your part: files with no dedicated owner \
                  (you or QuantumExplorer) · re-review or resolve your objection\n"
             ),
             "{text}"
@@ -1493,6 +1499,7 @@ mod tests {
             ),
             "{text}"
         );
+        assert!(!text.contains("by alice"), "{text}");
         assert!(!text.contains("#1240") && !text.contains("#5000"), "{text}");
         assert!(
             text.ends_with("\n<https://pr-hygiene.example.org/#/people/alice|Open your page →>\n"),
@@ -1539,7 +1546,7 @@ mod tests {
         assert!(owed[0].contains("|platform#15>"), "{text}");
         assert!(owed[2].contains("|platform#13>"), "{text}");
         assert!(mine[0].contains("|platform#30>"), "{text}");
-        assert!(owed[0].contains("\n  waiting 4d"), "{text}");
+        assert!(owed[0].contains("\n  by dave · waiting 4d"), "{text}");
         only_our_links(&text);
     }
 
@@ -2165,6 +2172,11 @@ mod tests {
                 closed: 0,
             });
         }
+        view.prs[0].author = Some("First-Author".into());
+        view.prs[1].author = Some("second[bot]".into());
+        view.prs[2].author = None;
+        view.prs[3].author = Some(" ".into());
+        view.prs[4].author = Some("<!here>".into());
         let mut me = view.people[0].clone();
         me.authored.clear();
         me.owes = view
@@ -2193,6 +2205,17 @@ mod tests {
             links(&blocks_text(stack["child_blocks"].as_array().unwrap())),
             [1, 2]
         );
+        assert!(stack["child_blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("by First-Author"));
+        assert!(stack["child_blocks"][3]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("by second[bot]"));
+        let overflow = blocks_text(disclosure(blocks)["child_blocks"].as_array().unwrap());
+        assert!(overflow.contains("by &lt;!here&gt;"));
+        assert_eq!(blocks_text(blocks).matches("by ").count(), 3);
         assert_eq!(stack["child_blocks"][1]["type"], "context");
         assert!(
             visible.contains("stack #6753") && visible.contains("Layer 3"),

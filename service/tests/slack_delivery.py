@@ -42,6 +42,8 @@ assert solo_overflow["title"]["text"] == "8 more reviews"
 assert newcomer['channel'] == 'UNEWCOMER'
 assert 'Waiting on others (1)' in newcomer['text']
 assert '|platform#9100>' in newcomer['text'] and 'QuantumExplorer can approve' in newcomer['text']
+assert 'by newcomer' in newcomer['text']
+assert any('by newcomer' in e['text'] for b in newcomer['blocks'] for e in b.get('elements', []))
 assert any(b['type'] == 'context' for b in newcomer.get('blocks', [])), 'Short DMs need native metadata blocks'
 assert team['channel'] == 'CTEAM' and 'blocks' not in team
 assert dm['channel'] == 'UALICE'
