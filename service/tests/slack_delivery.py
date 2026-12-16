@@ -1,6 +1,7 @@
 """Exercise the scheduled sender with real API responses from the Rust router."""
 
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 import json
 from pathlib import Path
 import re
@@ -222,10 +223,21 @@ for not_due_now in (
         assert not_due_calls == [], f'unexpected calls when channel not due: {not_due_calls}'
 
 # Regular channel fallback semantics against the real service responses:
-# HTTP 400 or 5xx with healthy legacy text -> one legacy GET and one text post;
-# HTTP 5xx with legacy unavailable -> zero posts and both errors preserved;
-# BlocksRejected -> one text resend; ambiguous Slack error -> zero resend.
-for mode in ('http_400', 'http_500_legacy_ok', 'http_500_legacy_down', 'invalid_blocks', 'timeout', 'ratelimited'):
+# HTTP 400, 5xx, timeout, or IncompleteRead on Blocks GET with healthy legacy text -> one legacy GET and one text post;
+# Blocks GET error with legacy unavailable -> zero posts and both diagnoses preserved;
+# BlocksRejected -> one text resend; ambiguous Slack POST error (timeout, IncompleteRead, ratelimited) -> zero resend.
+for mode in (
+    'http_400',
+    'http_500_legacy_ok',
+    'http_500_legacy_down',
+    'blocks_timeout_legacy_ok',
+    'blocks_incomplete_read_legacy_ok',
+    'blocks_timeout_legacy_down',
+    'invalid_blocks',
+    'timeout',
+    'slack_incomplete_read',
+    'ratelimited',
+):
     fb_posts = []
     legacy_gets = []
 
@@ -235,10 +247,14 @@ for mode in ('http_400', 'http_500_legacy_ok', 'http_500_legacy_down', 'invalid_
                 return 400, b'unknown format'
             if m in ('http_500_legacy_ok', 'http_500_legacy_down'):
                 return 500, b'{"error":"corrupt history"}'
+            if m in ('blocks_timeout_legacy_ok', 'blocks_timeout_legacy_down'):
+                raise TimeoutError()
+            if m == 'blocks_incomplete_read_legacy_ok':
+                raise IncompleteRead(b'{"text":')
             return 200, answers['/api/v1/digest?format=slack-blocks'].encode()
         if url == service + '/api/v1/digest?format=slack':
             legacy_gets.append(url)
-            if m == 'http_500_legacy_down':
+            if m in ('http_500_legacy_down', 'blocks_timeout_legacy_down'):
                 return 503, b'{"error":"no snapshot yet"}'
             return 200, answers['/api/v1/digest?format=slack'].encode()
         assert method == 'POST' and url == 'https://slack.com/api/chat.postMessage', url
@@ -249,6 +265,8 @@ for mode in ('http_400', 'http_500_legacy_ok', 'http_500_legacy_down', 'invalid_
                 return 200, b'{"ok":false,"error":"invalid_blocks"}'
             if m == 'timeout':
                 raise TimeoutError()
+            if m == 'slack_incomplete_read':
+                raise IncompleteRead(b'{"ok":')
             if m == 'ratelimited':
                 return 200, b'{"ok":false,"error":"ratelimited"}'
         return 200, b'{"ok":true}'
@@ -266,7 +284,7 @@ for mode in ('http_400', 'http_500_legacy_ok', 'http_500_legacy_down', 'invalid_
             now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
         )
         summary_text = summary_file.read_text()
-        if mode in ('http_400', 'http_500_legacy_ok'):
+        if mode in ('http_400', 'http_500_legacy_ok', 'blocks_timeout_legacy_ok', 'blocks_incomplete_read_legacy_ok'):
             assert status == 0, f'{mode}: {summary_text}'
             assert len(legacy_gets) == 1, f'{mode}: expected exactly 1 legacy GET, got {legacy_gets}'
             assert len(fb_posts) == 1 and 'blocks' not in fb_posts[0]
@@ -274,11 +292,16 @@ for mode in ('http_400', 'http_500_legacy_ok', 'http_500_legacy_down', 'invalid_
             assert 'text fallback:' in summary_text
             if mode == 'http_500_legacy_ok':
                 assert 'HTTP 500' in summary_text
-        elif mode == 'http_500_legacy_down':
+            elif mode == 'blocks_timeout_legacy_ok':
+                assert 'TimeoutError' in summary_text
+            elif mode == 'blocks_incomplete_read_legacy_ok':
+                assert 'IncompleteRead' in summary_text
+        elif mode in ('http_500_legacy_down', 'blocks_timeout_legacy_down'):
             assert status == 1
             assert len(legacy_gets) == 1, f'{mode}: expected exactly 1 legacy GET, got {legacy_gets}'
             assert fb_posts == [], f'{mode}: must post nothing when both reads fail'
-            assert 'HTTP 500' in summary_text and 'HTTP 503' in summary_text, summary_text
+            first_diag = 'HTTP 500' if mode == 'http_500_legacy_down' else 'TimeoutError'
+            assert first_diag in summary_text and 'HTTP 503' in summary_text, summary_text
         elif mode == 'invalid_blocks':
             assert status == 0
             assert legacy_gets == []
@@ -288,3 +311,5 @@ for mode in ('http_400', 'http_500_legacy_ok', 'http_500_legacy_down', 'invalid_
             assert status == 1
             assert legacy_gets == []
             assert len(fb_posts) == 1, f'{mode}: must not double-send on ambiguous Slack error'
+            if mode == 'slack_incomplete_read':
+                assert 'Slack chat.postMessage could not be reached: IncompleteRead' in summary_text, summary_text

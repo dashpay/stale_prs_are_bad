@@ -24,6 +24,7 @@ Standard library only.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ DM_LOCAL_HOUR = 9
 # Slack advises keeping a message's text under 4,000 characters.
 MAX_TEXT = 3900
 TIMEOUT = 20
+TRANSPORT_ERRORS = (OSError, HTTPException)
 
 CHANNEL_ID = re.compile(r'[CG][A-Z0-9]{2,}')
 DM_CHANNEL_ID = re.compile(r'D[A-Z0-9]{2,}')
@@ -122,7 +124,7 @@ class Poster:
     def get(self, path):
         try:
             return self.http('GET', self.service + path, {'Accept': '*/*'})
-        except OSError as e:
+        except TRANSPORT_ERRORS as e:
             raise Failed(f'the service could not be reached: {type(e).__name__}') from None
 
     def text(self, path):
@@ -175,25 +177,28 @@ class Poster:
         return data['text'], data['blocks']
 
     def team_message(self):
-        """Fetch the team Blocks digest; fall back once to legacy text on HTTP 400 or 5xx."""
-        status, body = self.get(TEAM_BLOCKS_ENDPOINT)
-        if status == 200:
-            text, blocks = self._parse_team_blocks(body)
-            return text, blocks, None
-        if status != 400 and not (500 <= status <= 599):
-            raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
-        reason = (
-            'service rejected slack-blocks (HTTP 400)'
-            if status == 400
-            else f'service returned HTTP {status} for slack-blocks'
-        )
+        """Fetch the team Blocks digest; fall back once to legacy text on HTTP 400, 5xx, or fetch error."""
+        try:
+            status, body = self.get(TEAM_BLOCKS_ENDPOINT)
+        except Failed as fetch_err:
+            primary_err = str(fetch_err)
+            reason = f'slack-blocks fetch failed ({primary_err})'
+        else:
+            if status == 200:
+                text, blocks = self._parse_team_blocks(body)
+                return text, blocks, None
+            if status != 400 and not (500 <= status <= 599):
+                raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
+            primary_err = f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}'
+            reason = (
+                'service rejected slack-blocks (HTTP 400)'
+                if status == 400
+                else f'service returned HTTP {status} for slack-blocks'
+            )
         try:
             text = self.text('/api/v1/digest?format=slack')
         except Failed as fallback_err:
-            raise Failed(
-                f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}; '
-                f'fallback failed ({fallback_err})'
-            ) from None
+            raise Failed(f'{primary_err}; fallback failed ({fallback_err})') from None
         return text, [], reason
 
     def team_blocks_message(self):
@@ -214,7 +219,7 @@ class Poster:
             body = json.dumps(payload).encode()
         try:
             status, raw = self.http('POST' if body else 'GET', url, headers, body)
-        except OSError as e:
+        except TRANSPORT_ERRORS as e:
             raise Failed(f'Slack {method} could not be reached: {type(e).__name__}') from None
         try:
             answer = json.loads(raw)
