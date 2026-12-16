@@ -537,7 +537,7 @@ impl<'a> PersonalDigest<'a> {
         let (notes, link) = foot.rsplit_once('\n').unwrap_or(("", foot));
         let mut footer = vec![json!({"type": "divider"})];
         if !notes.trim().is_empty() {
-            footer.push(context_block(notes.trim()));
+            footer.push(context_block(&[notes.trim()]));
         }
         footer.push(text_block(link));
 
@@ -686,10 +686,10 @@ impl<'a> PersonalDigest<'a> {
                 }
                 if included < hidden.len() {
                     extra -= usize::from(included > 0);
-                    tail.push(context_block(&format!(
+                    tail.push(context_block(&[&format!(
                         "{} more on your dashboard",
                         hidden.len() - included
-                    )));
+                    )]));
                 }
                 count += included;
             }
@@ -727,7 +727,7 @@ impl List<'_> {
         let (heading, note) = self.heading.split_once('\n').unwrap_or((&self.heading, ""));
         let mut blocks = vec![text_block(heading)];
         if !note.is_empty() {
-            blocks.push(context_block(note));
+            blocks.push(context_block(&[note]));
         }
         let ordered = self.ordered(entries, grouped);
         for group in ordered.chunk_by(|a, b| {
@@ -898,12 +898,20 @@ impl Entry<'_> {
         let line = self.line.strip_prefix("• ").unwrap_or(&self.line);
         let (title, details) = line.split_once("\n  ").unwrap_or((line, ""));
         let title = format!("{prefix}{title}");
-        if title.chars().count() > SECTION_CHARS || details.chars().count() > SECTION_CHARS {
+        if title.chars().count() > SECTION_CHARS {
             return None;
         }
         let mut row = vec![text_block(&title)];
-        if !details.is_empty() {
-            row.push(context_block(details));
+        if details.chars().count() > SECTION_CHARS {
+            // Slack limits each text element separately. Keep the byline in
+            // the same context block when the original details fill one element.
+            let (first, rest) = details.split_once(" · ")?;
+            if first.chars().count() > SECTION_CHARS || rest.chars().count() > SECTION_CHARS {
+                return None;
+            }
+            row.push(context_block(&[first, rest]));
+        } else if !details.is_empty() {
+            row.push(context_block(&[details]));
         }
         Some(row)
     }
@@ -913,8 +921,12 @@ fn block_count(block: &Value) -> usize {
     1 + block["child_blocks"].as_array().map_or(0, Vec::len)
 }
 
-fn context_block(text: &str) -> Value {
-    json!({"type":"context","elements":[{"type":"mrkdwn","text":text,"verbatim":true}]})
+fn context_block(texts: &[&str]) -> Value {
+    let elements: Vec<_> = texts
+        .iter()
+        .map(|text| json!({"type":"mrkdwn","text":text,"verbatim":true}))
+        .collect();
+    json!({"type":"context","elements":elements})
 }
 
 /// Count only displayed text, including container titles and context elements.
@@ -2156,6 +2168,43 @@ mod tests {
         let text = person(&view, &me, BOARD);
         assert!(text.contains("Layer 1 · <"), "{text}");
         assert_eq!(titled(&text)[0], (1, true));
+    }
+
+    #[test]
+    fn a_long_review_keeps_its_author_areas_and_disclosure() {
+        use pr_hygiene::dashboard::AreaPart;
+
+        let mut view = fixture_view();
+        let mut me = view.person("alice").unwrap().clone();
+        me.authored.clear();
+        view.prs = (1..=4)
+            .map(|n| pr_in(&view, n, "review", 20, "ok"))
+            .collect();
+        let author = "a".repeat(39);
+        view.prs[0].author = Some(author.clone());
+        me.owes = view
+            .prs
+            .iter()
+            .map(|pr| Owed {
+                pr: pr.key.clone(),
+                areas: vec![],
+                rereview: false,
+            })
+            .collect();
+        me.owes[0].areas = (1..=28)
+            .map(|n| AreaPart {
+                area: format!("area-{n:02}-{}", "x".repeat(92)),
+                others: vec![],
+            })
+            .collect();
+        let parts = your_part(&me.owes[0]);
+        let message = person_blocks(&view, &me, BOARD);
+        within_slack_limits(&message);
+        let blocks = message["blocks"].as_array().unwrap();
+        let text = blocks_text(blocks);
+        assert!(text.contains(&format!("by {author}")) && text.contains(&parts));
+        assert_eq!(links(&text), [1, 2, 3, 4]);
+        assert_eq!(disclosure(blocks)["title"]["text"], "1 more review");
     }
 
     #[test]
