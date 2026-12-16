@@ -175,14 +175,26 @@ class Poster:
         return data['text'], data['blocks']
 
     def team_message(self):
-        """Fetch the team Blocks digest; fall back to legacy text only on HTTP 400."""
+        """Fetch the team Blocks digest; fall back once to legacy text on HTTP 400 or 5xx."""
         status, body = self.get(TEAM_BLOCKS_ENDPOINT)
         if status == 200:
             text, blocks = self._parse_team_blocks(body)
             return text, blocks, None
-        if status != 400:
+        if status != 400 and not (500 <= status <= 599):
             raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
-        return self.text('/api/v1/digest?format=slack'), [], 'service rejected slack-blocks (HTTP 400)'
+        reason = (
+            'service rejected slack-blocks (HTTP 400)'
+            if status == 400
+            else f'service returned HTTP {status} for slack-blocks'
+        )
+        try:
+            text = self.text('/api/v1/digest?format=slack')
+        except Failed as fallback_err:
+            raise Failed(
+                f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}; '
+                f'fallback failed ({fallback_err})'
+            ) from None
+        return text, [], reason
 
     def team_blocks_message(self):
         """Fetch only the team Blocks representation; never fall back to plain text."""

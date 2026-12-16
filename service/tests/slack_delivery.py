@@ -222,16 +222,24 @@ for not_due_now in (
         assert not_due_calls == [], f'unexpected calls when channel not due: {not_due_calls}'
 
 # Regular channel fallback semantics against the real service responses:
-# HTTP 400 (old service) -> legacy text; BlocksRejected -> one text resend; ambiguous error -> zero resend.
-for mode in ('http_400', 'invalid_blocks', 'timeout', 'ratelimited'):
+# HTTP 400 or 5xx with healthy legacy text -> one legacy GET and one text post;
+# HTTP 5xx with legacy unavailable -> zero posts and both errors preserved;
+# BlocksRejected -> one text resend; ambiguous Slack error -> zero resend.
+for mode in ('http_400', 'http_500_legacy_ok', 'http_500_legacy_down', 'invalid_blocks', 'timeout', 'ratelimited'):
     fb_posts = []
+    legacy_gets = []
 
     def fb_transport(method, url, headers, body=None, m=mode):
         if url == service + '/api/v1/digest?format=slack-blocks':
             if m == 'http_400':
                 return 400, b'unknown format'
+            if m in ('http_500_legacy_ok', 'http_500_legacy_down'):
+                return 500, b'{"error":"corrupt history"}'
             return 200, answers['/api/v1/digest?format=slack-blocks'].encode()
         if url == service + '/api/v1/digest?format=slack':
+            legacy_gets.append(url)
+            if m == 'http_500_legacy_down':
+                return 503, b'{"error":"no snapshot yet"}'
             return 200, answers['/api/v1/digest?format=slack'].encode()
         assert method == 'POST' and url == 'https://slack.com/api/chat.postMessage', url
         sent = json.loads(body)
@@ -247,20 +255,36 @@ for mode in ('http_400', 'invalid_blocks', 'timeout', 'ratelimited'):
 
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / 'slack.json'
+        summary_file = Path(tmp) / 'summary.md'
         config.write_text(json.dumps({'channel_id': 'CTEAM', 'users': {}}))
         status = poster['main'](
             ['--send', '--service', service], http=fb_transport, config=config,
-            env={'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic'},
+            env={
+                'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic',
+                'GITHUB_STEP_SUMMARY': str(summary_file),
+            },
             now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
         )
-        if mode == 'http_400':
-            assert status == 0
+        summary_text = summary_file.read_text()
+        if mode in ('http_400', 'http_500_legacy_ok'):
+            assert status == 0, f'{mode}: {summary_text}'
+            assert len(legacy_gets) == 1, f'{mode}: expected exactly 1 legacy GET, got {legacy_gets}'
             assert len(fb_posts) == 1 and 'blocks' not in fb_posts[0]
             assert fb_posts[0]['text'].startswith('*PR Hygiene · ')
+            assert 'text fallback:' in summary_text
+            if mode == 'http_500_legacy_ok':
+                assert 'HTTP 500' in summary_text
+        elif mode == 'http_500_legacy_down':
+            assert status == 1
+            assert len(legacy_gets) == 1, f'{mode}: expected exactly 1 legacy GET, got {legacy_gets}'
+            assert fb_posts == [], f'{mode}: must post nothing when both reads fail'
+            assert 'HTTP 500' in summary_text and 'HTTP 503' in summary_text, summary_text
         elif mode == 'invalid_blocks':
             assert status == 0
+            assert legacy_gets == []
             assert len(fb_posts) == 2 and 'blocks' in fb_posts[0] and 'blocks' not in fb_posts[1]
             assert fb_posts[1]['text'] == fb_posts[0]['text']
         else:
             assert status == 1
+            assert legacy_gets == []
             assert len(fb_posts) == 1, f'{mode}: must not double-send on ambiguous Slack error'
