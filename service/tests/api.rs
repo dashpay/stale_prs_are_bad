@@ -781,7 +781,7 @@ async fn team_blocks_digest_returns_json_with_etag_and_keeps_scheduled_slack_tex
     let res = send(&app, reval).await;
     assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
 
-    // Scheduled channel text endpoint remains unchanged.
+    // Legacy plain Slack text endpoint remains unchanged.
     let slack_text = text_body(get(&app, "/api/v1/digest?format=slack").await).await;
     assert!(slack_text.starts_with("*PR Hygiene · "), "{slack_text}");
     assert!(slack_text.contains("Waiting on people:"), "{slack_text}");
