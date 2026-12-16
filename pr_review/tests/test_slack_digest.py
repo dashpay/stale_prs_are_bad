@@ -653,6 +653,78 @@ class TeamBlocksPilot(unittest.TestCase):
         self.assertNotIn('\n', data['error'])
         self.assertNotIn('multiline diagnostic', data['error'])
 
+    def test_pilot_accepted_incomplete_receipt_warns_do_not_resend_with_and_without_write_error(self):
+        payload = valid_team_blocks_payload()
+        cases = (
+            (
+                'stripped_blocks',
+                {'ok': True, 'channel': 'D8S925DM', 'ts': '1734337000.000200', 'message': {'blocks': []}},
+                'D8S925DM',
+                '1734337000.000200',
+                'confirmed_blocks=False',
+            ),
+            (
+                'non_dm_channel',
+                {'ok': True, 'channel': 'C0123', 'ts': '1734337000.000201', 'message': {'blocks': payload['blocks']}},
+                'C0123',
+                '1734337000.000201',
+                'confirmed_blocks=True',
+            ),
+            (
+                'missing_ts',
+                {'ok': True, 'channel': 'D8S925DM', 'message': {'blocks': payload['blocks']}},
+                'D8S925DM',
+                'ts=None',
+                'confirmed_blocks=True',
+            ),
+        )
+        real_write = digest.write_pilot_artifact
+        for case, slack_answer, exp_channel, exp_ts, exp_blocks in cases:
+            for fail_final_write in (False, True):
+                with self.subTest(case=case, fail_final_write=fail_final_write):
+                    posts = []
+
+                    def transport(method, url, headers, body=None, ans=slack_answer):
+                        if url == SERVICE + '/api/v1/digest?format=slack-blocks':
+                            return 200, json.dumps(payload).encode()
+                        sent = json.loads(body)
+                        posts.append(sent)
+                        return 200, json.dumps(ans).encode()
+
+                    self.summary.write_text('')
+                    if fail_final_write:
+                        calls = [0]
+
+                        def fail_second(path, art):
+                            calls[0] += 1
+                            if calls[0] == 1:
+                                return real_write(path, art)
+                            raise OSError('disk full')
+
+                        with mock.patch.object(digest, 'write_pilot_artifact', side_effect=fail_second):
+                            code, _, artifact = self.run_pilot(transport, ['--send'])
+                    else:
+                        code, _, artifact = self.run_pilot(transport, ['--send'])
+
+                    self.assertEqual(code, 1)
+                    self.assertEqual(len(posts), 1, 'must never retry an accepted Slack post')
+                    self.assertTrue(artifact.exists())
+                    saved = json.loads(artifact.read_text())
+                    self.assertEqual(saved['payload'], posts[0])
+                    self.assertFalse(saved['sent'])
+
+                    summary = self.summary.read_text()
+                    self.assertIn(exp_channel, summary)
+                    self.assertIn(exp_ts, summary)
+                    self.assertIn(exp_blocks, summary)
+                    self.assertEqual(summary.lower().count('do not resend'), 1, summary)
+                    if fail_final_write:
+                        self.assertIn('artifact write failed', summary.lower())
+                    else:
+                        self.assertIn('do not resend', saved['error'].lower())
+                        self.assertIn(exp_channel, saved['error'])
+                        self.assertIn(exp_blocks, saved['error'])
+
 
 if __name__ == '__main__':
     unittest.main()

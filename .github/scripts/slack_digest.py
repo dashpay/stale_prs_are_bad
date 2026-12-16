@@ -384,6 +384,12 @@ def write_pilot_artifact(path, artifact):
                 pass
 
 
+def format_receipt_summary(receipt):
+    channel = sanitize_warning(receipt.get('channel'), limit=64) if receipt.get('channel') else None
+    ts = sanitize_warning(receipt.get('ts'), limit=64) if receipt.get('ts') else None
+    return f"channel={channel}, ts={ts}, confirmed_blocks={receipt.get('confirmed_blocks')}"
+
+
 def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artifact_path=None):
     """Send or preview ONLY the team Blocks digest as a single DM to configured shumkov."""
     recipient_uid = users.get(PILOT_RECIPIENT)
@@ -402,6 +408,7 @@ def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artif
     }
     previews = []
     outcome = None
+    base_error = None
     pre_send_write_failed = False
     try:
         text, blocks = poster.team_blocks_message()
@@ -434,7 +441,12 @@ def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artif
             previews.append((f'{PILOT_RECIPIENT} (team-blocks pilot)', text))
             outcome = 'previewed (team-blocks pilot)'
     except Exception as e:
-        outcome = sanitize_warning(failure(e), limit=300) or 'FAILED: unexpected_error'
+        base_error = sanitize_warning(failure(e), limit=300) or 'FAILED: unexpected_error'
+        r = artifact.get('receipt')
+        if isinstance(r, dict) and r.get('ok') is True:
+            outcome = f'{base_error} ({format_receipt_summary(r)}); do not resend'
+        else:
+            outcome = base_error
         artifact['error'] = outcome
 
     if not pre_send_write_failed:
@@ -445,15 +457,17 @@ def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artif
             r = artifact.get('receipt')
             if artifact['sent'] and isinstance(r, dict):
                 outcome = (
-                    f"FAILED: artifact write failed after send "
-                    f"(channel={r['channel']}, ts={r['ts']}, confirmed_blocks={r['confirmed_blocks']}); "
-                    f"do not resend"
+                    f'FAILED: artifact write failed after send '
+                    f'({format_receipt_summary(r)}); do not resend'
+                )
+            elif isinstance(r, dict) and r.get('ok') is True:
+                prefix = base_error or outcome
+                outcome = (
+                    f'{prefix}; artifact write failed '
+                    f'({format_receipt_summary(r)}); do not resend'
                 )
             elif isinstance(r, dict):
-                outcome = (
-                    f"{outcome}; artifact write failed "
-                    f"(channel={r['channel']}, ts={r['ts']}, confirmed_blocks={r['confirmed_blocks']})"
-                )
+                outcome = f'{outcome}; artifact write failed ({format_receipt_summary(r)})'
             elif not outcome.startswith('FAILED'):
                 outcome = f'FAILED: artifact write failed ({type(e).__name__})'
 
