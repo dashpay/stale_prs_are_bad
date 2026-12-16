@@ -204,6 +204,9 @@ fn apply(
     p.engine_state = Some(state.state.clone());
     p.slot_occupied = state.slot_occupied;
     p.draft = state.state == "draft";
+    if let Some(build) = state.build() {
+        p.ci_failing = build == "failed";
+    }
     p.next_action = state.blockers.first().cloned();
     p.blockers = state.blockers.clone();
     p.asks = if stage == Stage::Review {
@@ -415,5 +418,28 @@ mod tests {
         assert_eq!(p.stage, Stage::Mergeable);
         assert_eq!(p.since, Some(read_at));
         assert_eq!(p.lateness, Some(board::Lateness::Late), "mergeable: 24h");
+    }
+
+    #[test]
+    fn pushed_verdict_refreshes_ci_failing_from_engine_build_state() {
+        let mut v = view();
+        v.prs
+            .iter_mut()
+            .find(|p| p.number == 3000)
+            .unwrap()
+            .ci_failing = true;
+        let read_at = v.generated_at + chrono::Duration::hours(1);
+        let mut pushed = mergeable(read_at);
+        pushed.verdict.state = "ready-for-human".into();
+        pushed.verdict.checklist = vec![pr_hygiene::model::ChecklistItem {
+            item: "build".into(),
+            state: Some(serde_json::Value::String("green".into())),
+        }];
+        let out = overlay(&v, &[pushed.clone()], &[], read_at);
+        assert!(!out.pr("dashpay/platform#3000").unwrap().ci_failing);
+
+        pushed.verdict.checklist[0].state = Some(serde_json::Value::String("failed".into()));
+        let out2 = overlay(&v, &[pushed], &[], read_at);
+        assert!(out2.pr("dashpay/platform#3000").unwrap().ci_failing);
     }
 }

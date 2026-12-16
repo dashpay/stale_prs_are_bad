@@ -658,7 +658,7 @@ fn engine_only_pr(repo: &str, number: u64, state: &PolicyState, inp: &Inputs<'_>
         objectors: state.objectors.clone(),
         areas: state.areas.clone(),
         unresolved_comments: 0,
-        ci_failing: false,
+        ci_failing: state.build() == Some("failed"),
         merge_conflict: false,
         changes_requested: false,
         tracked: false,
@@ -2125,5 +2125,42 @@ mod tests {
         assert_eq!(fetched.created_at, Some(created));
         assert!(!absent.tracked);
         assert_eq!(absent.created_at, None);
+    }
+
+    #[test]
+    fn engine_only_pr_preserves_failed_build_signal() {
+        let with_build = |build_state: &str| PolicyState {
+            state: "ready-for-human".into(),
+            author: "dependabot[bot]".into(),
+            title: "Bump dep".into(),
+            checklist: vec![crate::model::ChecklistItem {
+                item: "build".into(),
+                state: Some(serde_json::Value::String(build_state.into())),
+            }],
+            ..PolicyState::default()
+        };
+        let engine = HashMap::from([(
+            REPO.to_string(),
+            HashMap::from([(1740, with_build("failed")), (1741, with_build("green"))]),
+        )]);
+        let cfg = Config::default();
+        let d = build(&Inputs {
+            scored: &[],
+            engine: &engine,
+            evidence: &HashMap::new(),
+            facts: &HashMap::new(),
+            closed: &HashMap::new(),
+            policies: &policies(),
+            repos: &[RepoStatus {
+                repo: REPO.into(),
+                engine_state_available: true,
+                fetch_error: None,
+            }],
+            cfg: &cfg,
+            now: now(),
+            commit: None,
+        });
+        assert!(d.prs.iter().find(|p| p.number == 1740).unwrap().ci_failing);
+        assert!(!d.prs.iter().find(|p| p.number == 1741).unwrap().ci_failing);
     }
 }

@@ -59,6 +59,11 @@ pub(crate) struct RawClosedPr {
     pub closed_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawClosedKey {
+    pub key: String,
+}
+
 /// Lightweight view of the prior cutoff snapshot for queue deltas, repeat
 /// detection and newly-overdue diffing.
 #[derive(Debug, Clone, Deserialize)]
@@ -67,6 +72,8 @@ pub(crate) struct RawPrior {
     pub repos: Vec<RepoOut>,
     pub stages: Vec<StageOut>,
     pub prs: Vec<RawPriorPr>,
+    #[serde(default)]
+    pub closed: Vec<RawClosedKey>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,10 +99,13 @@ pub(crate) struct RawMorning {
     pub repos: Vec<RepoOut>,
     pub stages: Vec<StageOut>,
     pub prs: Vec<RawMorningPr>,
+    #[serde(default)]
+    pub closed: Vec<RawClosedKey>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawMorningPr {
+    pub key: String,
     pub stage: Stage,
 }
 
@@ -553,13 +563,12 @@ fn format_approver_list(approvers: &[String]) -> String {
 }
 
 fn format_approver_sentence(asks: &[Ask]) -> String {
-    let actionable: Vec<&Ask> = asks.iter().filter(|a| !a.approvers.is_empty()).collect();
-    if actionable.is_empty() {
+    if asks.is_empty() || !asks.iter().any(|a| !a.approvers.is_empty()) {
         return String::new();
     }
-    let first = &actionable[0].approvers;
-    let same_set = actionable.iter().all(|a| a.approvers == *first);
-    if same_set {
+    let all_assigned = asks.iter().all(|a| !a.approvers.is_empty());
+    let first = &asks[0].approvers;
+    if all_assigned && asks.iter().all(|a| a.approvers == *first) {
         return match first.len() {
             1 => format!("{} can approve it.", clean(&first[0])),
             2 => format!(
@@ -570,19 +579,23 @@ fn format_approver_sentence(asks: &[Ask]) -> String {
             _ => format!("{} can approve it.", format_approver_list(first)),
         };
     }
-    let mut parts: Vec<String> = actionable
+    let mut parts: Vec<String> = asks
         .iter()
         .take(2)
         .map(|a| {
-            format!(
-                "{} ({})",
-                area_name(&a.area),
-                format_approver_list(&a.approvers)
-            )
+            if a.approvers.is_empty() {
+                format!("{} (no eligible approver)", area_name(&a.area))
+            } else {
+                format!(
+                    "{} ({})",
+                    area_name(&a.area),
+                    format_approver_list(&a.approvers)
+                )
+            }
         })
         .collect();
-    if actionable.len() > 2 {
-        let more = actionable.len() - 2;
+    if asks.len() > 2 {
+        let more = asks.len() - 2;
         parts.push(format!(
             "+{more} more area{}",
             if more == 1 { "" } else { "s" }
@@ -662,9 +675,15 @@ impl StackSummary {
     }
 }
 
-fn stack_summaries(view: &View) -> HashMap<(&str, u32), StackSummary> {
-    let mut map: HashMap<(&str, u32), StackSummary> = HashMap::new();
+fn stack_summaries<'a>(
+    view: &'a View,
+    closed_keys: &HashSet<&str>,
+) -> HashMap<(&'a str, u32), StackSummary> {
+    let mut map: HashMap<(&'a str, u32), StackSummary> = HashMap::new();
     for pr in &view.prs {
+        if closed_keys.contains(pr.key.as_str()) {
+            continue;
+        }
         let Some(s) = pr.stack else { continue };
         map.entry((pr.repo.as_str(), s.number))
             .and_modify(|e| {
@@ -702,7 +721,9 @@ fn is_first_open_multi_layer(pr: &PrOut, stacks: &HashMap<(&str, u32), StackSumm
     };
     stacks
         .get(&(pr.repo.as_str(), s.number))
-        .is_some_and(|sum| s.position == sum.min_open_position && sum.is_multi_open())
+        .is_some_and(|sum| {
+            sum.is_complete() && s.position == sum.min_open_position && sum.is_multi_open()
+        })
 }
 
 fn select_actionable_pr<'a>(
@@ -842,6 +863,12 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
     let mut coverage_notes: Vec<String> = Vec::new();
 
     // Date any stale repositories in `view`.
+    let view_stale_repos: HashSet<&str> = view
+        .repos
+        .iter()
+        .filter(|r| r.stale)
+        .map(|r| r.repo.as_str())
+        .collect();
     let stale_parts: Vec<String> = view
         .repos
         .iter()
@@ -886,7 +913,12 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
             let delivery_horizon_ok = t_prev < t_cur
                 && match raw.closed_since {
                     Some(s) => s <= t_prev,
-                    None => (t_cur - t_prev) <= TimeDelta::days(7),
+                    None => {
+                        let span = t_cur - t_prev;
+                        span <= TimeDelta::days(7)
+                            && (span <= TimeDelta::days(1)
+                                || raw.closed.iter().any(|c| c.closed_at <= t_prev))
+                    }
                 };
             let prev7_start = t_prev - TimeDelta::days(7);
             let prev7_horizon_ok = delivery_horizon_ok
@@ -897,6 +929,19 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
                             && raw.closed.iter().any(|c| c.closed_at <= prev7_start)
                     }
                 };
+
+            let delivery_unhealthy_repos: Vec<String> = raw
+                .repos
+                .iter()
+                .filter(|r| !view::is_good(r) && !view_stale_repos.contains(r.repo.as_str()))
+                .map(|r| clean(&r.repo))
+                .collect();
+            if !delivery_unhealthy_repos.is_empty() {
+                coverage_notes.push(format!(
+                    "Delivery counts exclude {} (unavailable in morning cutoff snapshot).",
+                    delivery_unhealthy_repos.join(", ")
+                ));
+            }
 
             let closed_err_repos: Vec<String> = raw
                 .repos
@@ -1071,7 +1116,7 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
         }
     };
 
-    // Stage-times completeness coverage note.
+    // Stage-times completeness coverage notes.
     let stage_err_repos: Vec<String> = view
         .repos
         .iter()
@@ -1084,20 +1129,47 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
             stage_err_repos.join(", ")
         ));
     }
+    if let Some(prev_snap) = prev {
+        let prev_stage_err_repos: Vec<String> = prev_snap
+            .repos
+            .iter()
+            .filter(|r| view::is_good(r) && r.stage_times_error.is_some())
+            .map(|r| clean(&r.repo))
+            .collect();
+        if !prev_stage_err_repos.is_empty() {
+            coverage_notes.push(format!(
+                "Prior stage entry times incomplete for {}; overdue changes omitted.",
+                prev_stage_err_repos.join(", ")
+            ));
+        }
+    }
 
     // --- Section 2: Team queue & 7-morning review trend ---
-    let open_now = view.prs.len();
+    let prev_closed_keys: HashSet<&str> = prev
+        .map(|p| p.closed.iter().map(|c| c.key.as_str()).collect())
+        .unwrap_or_default();
+
+    let open_now = view
+        .prs
+        .iter()
+        .filter(|pr| !closed_keys.contains(pr.key.as_str()))
+        .count();
     let review_now = view
         .prs
         .iter()
-        .filter(|pr| board_owner(view, pr) == Some(Owner::Reviewers))
+        .filter(|pr| {
+            !closed_keys.contains(pr.key.as_str())
+                && board_owner(view, pr) == Some(Owner::Reviewers)
+        })
         .count();
     let overdue_now = view
         .prs
         .iter()
         .filter(|pr| {
-            let owner = board_owner(view, pr);
-            owner.is_some() && waits_on_people(pr, owner) && late(pr).is_some()
+            !closed_keys.contains(pr.key.as_str()) && {
+                let owner = board_owner(view, pr);
+                owner.is_some() && waits_on_people(pr, owner) && late(pr).is_some()
+            }
         })
         .count();
 
@@ -1112,20 +1184,29 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
 
     let (open_delta, review_delta, overdue_delta, prev_review_total) =
         if let Some(prev_snap) = prev.filter(|_| queue_comparable) {
-            let prev_open = prev_snap.prs.len();
+            let prev_open = prev_snap
+                .prs
+                .iter()
+                .filter(|pr| !prev_closed_keys.contains(pr.key.as_str()))
+                .count();
             let prev_rev = prev_snap
                 .prs
                 .iter()
-                .filter(|pr| stage_owner(&prev_snap.stages, pr.stage) == Some(Owner::Reviewers))
+                .filter(|pr| {
+                    !prev_closed_keys.contains(pr.key.as_str())
+                        && stage_owner(&prev_snap.stages, pr.stage) == Some(Owner::Reviewers)
+                })
                 .count();
             let prev_overdue = prev_snap
                 .prs
                 .iter()
                 .filter(|pr| {
-                    let owner = stage_owner(&prev_snap.stages, pr.stage);
-                    let people = pr.author_kind == Kind::Human
-                        || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers));
-                    owner.is_some() && people && is_prior_late(pr)
+                    !prev_closed_keys.contains(pr.key.as_str()) && {
+                        let owner = stage_owner(&prev_snap.stages, pr.stage);
+                        let people = pr.author_kind == Kind::Human
+                            || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers));
+                        owner.is_some() && people && is_prior_late(pr)
+                    }
                 })
                 .count();
             (
@@ -1148,10 +1229,14 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
                 if repo_set(&m.repos).as_ref() != Some(cur_set) {
                     return None;
                 }
+                let m_closed: HashSet<&str> = m.closed.iter().map(|c| c.key.as_str()).collect();
                 let rev = m
                     .prs
                     .iter()
-                    .filter(|pr| stage_owner(&m.stages, pr.stage) == Some(Owner::Reviewers))
+                    .filter(|pr| {
+                        !m_closed.contains(pr.key.as_str())
+                            && stage_owner(&m.stages, pr.stage) == Some(Owner::Reviewers)
+                    })
                     .count();
                 prior_counts.push(rev);
             }
@@ -1206,16 +1291,24 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
         .collect();
 
     let prev_prs_by_key: HashMap<&str, &RawPriorPr> = prev
-        .map(|p| p.prs.iter().map(|pr| (pr.key.as_str(), pr)).collect())
+        .map(|p| {
+            p.prs
+                .iter()
+                .filter(|pr| !prev_closed_keys.contains(pr.key.as_str()))
+                .map(|pr| (pr.key.as_str(), pr))
+                .collect()
+        })
         .unwrap_or_default();
 
-    let stacks = stack_summaries(view);
+    let stacks = stack_summaries(view, &closed_keys);
 
     let count_now = |repo: &str, queue: FocusQueue| -> usize {
         view.prs
             .iter()
             .filter(|pr| {
-                pr.repo == repo && queue.matches_stage(&view.stages, pr.stage, pr.author_kind)
+                !closed_keys.contains(pr.key.as_str())
+                    && pr.repo == repo
+                    && queue.matches_stage(&view.stages, pr.stage, pr.author_kind)
             })
             .count()
     };
@@ -1224,7 +1317,9 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
             p.prs
                 .iter()
                 .filter(|pr| {
-                    pr.repo == repo && queue.matches_stage(&p.stages, pr.stage, pr.author_kind)
+                    !prev_closed_keys.contains(pr.key.as_str())
+                        && pr.repo == repo
+                        && queue.matches_stage(&p.stages, pr.stage, pr.author_kind)
                 })
                 .count()
         })
@@ -1299,36 +1394,44 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
             } else {
                 "No PRs await human review and no queues grew.".into()
             };
-            // On a quiet day, recommend a fresh (non-repeated-unchanged) review PR
-            // from the largest review queue if one exists; repeated unchanged PRs
-            // add no new CTA.
-            let mut best_quiet: Option<(&str, usize, &PrOut)> = None;
-            for &repo in &healthy_repos {
-                let now_c = count_now(repo, FocusQueue::Reviewers);
-                if now_c == 0 {
-                    continue;
-                }
-                if let Some(pick) = select_actionable_pr(
-                    repo,
-                    FocusQueue::Reviewers,
-                    view,
-                    &closed_keys,
-                    Some(&prev_prs_by_key),
-                    &stacks,
-                ) {
-                    let better = match best_quiet {
-                        None => true,
-                        Some((b_repo, b_now, _)) => {
-                            (now_c, std::cmp::Reverse(repo)) > (b_now, std::cmp::Reverse(b_repo))
+            // On a quiet day, recommend a fresh (non-repeated-unchanged) PR
+            // from the highest-priority queue kind that has one (largest healthy
+            // queue within that kind); repeated unchanged PRs add no new CTA.
+            let mut best_quiet: Option<(&str, FocusQueue, usize, &PrOut)> = None;
+            for &queue in &FocusQueue::ALL {
+                let mut best_in_kind: Option<(&str, usize, &PrOut)> = None;
+                for &repo in &healthy_repos {
+                    let now_c = count_now(repo, queue);
+                    if now_c == 0 {
+                        continue;
+                    }
+                    if let Some(pick) = select_actionable_pr(
+                        repo,
+                        queue,
+                        view,
+                        &closed_keys,
+                        Some(&prev_prs_by_key),
+                        &stacks,
+                    ) {
+                        let better = match best_in_kind {
+                            None => true,
+                            Some((b_repo, b_now, _)) => {
+                                (now_c, std::cmp::Reverse(repo))
+                                    > (b_now, std::cmp::Reverse(b_repo))
+                            }
+                        };
+                        if better {
+                            best_in_kind = Some((repo, now_c, pick));
                         }
-                    };
-                    if better {
-                        best_quiet = Some((repo, now_c, pick));
                     }
                 }
+                if let Some((repo, now_c, pick)) = best_in_kind {
+                    best_quiet = Some((repo, queue, now_c, pick));
+                    break;
+                }
             }
-            let pr_line = best_quiet
-                .map(|(_, _, pr)| format_actionable_pr(pr, FocusQueue::Reviewers, &stacks));
+            let pr_line =
+                best_quiet.map(|(_, queue, _, pr)| format_actionable_pr(pr, queue, &stacks));
             (line, pr_line)
         } else {
             // First run or incomparable full baseline: healthy current counts only.
@@ -1345,9 +1448,8 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
                         select_actionable_pr(repo, queue, view, &closed_keys, repo_prev, &stacks);
                     let better = match best_in_kind {
                         None => true,
-                        Some((b_repo, b_now, b_pick)) => {
-                            (pick.is_some(), now_c, std::cmp::Reverse(repo))
-                                > (b_pick.is_some(), b_now, std::cmp::Reverse(b_repo))
+                        Some((b_repo, b_now, _)) => {
+                            (now_c, std::cmp::Reverse(repo)) > (b_now, std::cmp::Reverse(b_repo))
                         }
                     };
                     if better {
@@ -1392,10 +1494,12 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
             .prs
             .iter()
             .filter(|pr| {
-                let owner = stage_owner(&prev_snap.stages, pr.stage);
-                let people = pr.author_kind == Kind::Human
-                    || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers));
-                owner.is_some() && people && is_prior_late(pr)
+                !prev_closed_keys.contains(pr.key.as_str()) && {
+                    let owner = stage_owner(&prev_snap.stages, pr.stage);
+                    let people = pr.author_kind == Kind::Human
+                        || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers));
+                    owner.is_some() && people && is_prior_late(pr)
+                }
             })
             .map(|pr| pr.key.as_str())
             .collect();
@@ -1542,41 +1646,63 @@ fn pack_overdue_rows(rows: &[String], room: usize, children_limit: usize) -> (Ve
 }
 
 fn plain_text(r: &Report) -> String {
-    let mut head = Vec::new();
-    head.push(format!("*{}*", r.header));
-    head.push(r.delivery_line.clone());
+    let mut delivery_lines = vec![format!("*{}*", r.header), r.delivery_line.clone()];
     if let Some(t) = &r.turnaround_line {
-        head.push(t.clone());
+        delivery_lines.push(t.clone());
     }
     if let Some(p7) = &r.prev7_line {
-        head.push(p7.clone());
+        delivery_lines.push(p7.clone());
     }
-    if !r.coverage_notes.is_empty() {
-        head.push(r.coverage_notes.join(" "));
-    }
-    head.push(String::new());
-    head.push("*Team queue*".into());
-    head.push(format!(
-        "Open on board: {} ({}) · Awaiting review: {} ({}) · Overdue PRs: {} ({})",
-        r.open_now,
-        format_delta(r.open_delta),
-        r.review_now,
-        format_delta(r.review_delta),
-        r.overdue_now,
-        format_delta(r.overdue_delta)
-    ));
+    let delivery_core = delivery_lines.join("\n");
+
+    let mut middle_lines = vec![
+        String::new(),
+        "*Team queue*".into(),
+        format!(
+            "Open on board: {} ({}) · Awaiting review: {} ({}) · Overdue PRs: {} ({})",
+            r.open_now,
+            format_delta(r.open_delta),
+            r.review_now,
+            format_delta(r.review_delta),
+            r.overdue_now,
+            format_delta(r.overdue_delta)
+        ),
+    ];
     if let Some(trend) = &r.trend_line {
-        head.push(trend.clone());
+        middle_lines.push(trend.clone());
     }
-    head.push(String::new());
-    head.push("*Where to help today*".into());
-    head.push(r.help_queue_line.clone());
+    middle_lines.push(String::new());
+    middle_lines.push("*Where to help today*".into());
+    middle_lines.push(r.help_queue_line.clone());
     if let Some(pr_line) = &r.help_pr_line {
-        head.push(pr_line.clone());
+        middle_lines.push(pr_line.clone());
     }
+    let middle_core = middle_lines.join("\n");
 
     let foot = format!("\n{}", r.footer_link);
-    let mut out = head.join("\n");
+    // Budget all four required sections first, then fit optional coverage notes
+    // into the remaining room so oversized notes never crowd out Team queue or
+    // Where to help today.
+    let core_chars =
+        delivery_core.chars().count() + 1 + middle_core.chars().count() + foot.chars().count();
+    let notes_room = FALLBACK_CHARS.saturating_sub(core_chars);
+    let coverage_part = if r.coverage_notes.is_empty() {
+        String::new()
+    } else {
+        let full = format!("\n{}", r.coverage_notes.join(" "));
+        if full.chars().count() <= notes_room {
+            full
+        } else {
+            let concise = "\nPartial coverage (see dashboard for details).";
+            if concise.chars().count() <= notes_room {
+                concise.into()
+            } else {
+                String::new()
+            }
+        }
+    };
+
+    let mut out = format!("{delivery_core}{coverage_part}\n{middle_core}");
 
     if !r.newly_overdue.is_empty() {
         let label = format!(
@@ -2876,5 +3002,314 @@ mod tests {
             txt2.contains("platform#31> is waiting on CI (alice)."),
             "{txt2}"
         );
+    }
+
+    #[test]
+    fn partial_unassigned_area_is_not_hidden_by_shorthand_approver_sentence() {
+        let mut pr = mk_pr(PLATFORM, 60, Stage::Review);
+        pr.asks = vec![
+            Ask {
+                area: "dpp".into(),
+                approvers: vec!["alice".into()],
+            },
+            Ask {
+                area: "drive".into(),
+                approvers: vec![],
+            },
+        ];
+        let sentence = format_approver_sentence(&pr.asks);
+        assert!(sentence.contains("`dpp` (alice)"), "{sentence}");
+        assert!(
+            sentence.contains("`drive` (no eligible approver)"),
+            "{sentence}"
+        );
+    }
+
+    #[test]
+    fn incomplete_stack_does_not_get_first_open_layer_rank_boost() {
+        let mut older_regular = mk_pr(PLATFORM, 10, Stage::Review);
+        older_regular.since = Some(ts("2026-12-14T00:00:00Z"));
+        let mut incomplete_stack_a = mk_pr(PLATFORM, 20, Stage::Review);
+        incomplete_stack_a.since = Some(ts("2026-12-15T12:00:00Z"));
+        incomplete_stack_a.stack = Some(pr_hygiene::stacks::Stack {
+            number: 7,
+            position: 2,
+            size: 3,
+            closed: 0,
+        });
+        let mut incomplete_stack_b = mk_pr(PLATFORM, 21, Stage::Review);
+        incomplete_stack_b.since = Some(ts("2026-12-15T13:00:00Z"));
+        incomplete_stack_b.stack = Some(pr_hygiene::stacks::Stack {
+            number: 7,
+            position: 3,
+            size: 3,
+            closed: 0,
+        });
+
+        let y = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        let t = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![older_regular, incomplete_stack_a, incomplete_stack_b],
+            vec![],
+        );
+        let (_d, _s, r, v) = ingest_all(&[y, t]);
+        let out = team_blocks(&v, &load_history(&r, &v).unwrap(), AUDIENCE);
+        let txt = out["text"].as_str().unwrap();
+        assert!(txt.contains("platform#10>"), "{txt}");
+        assert!(!txt.contains("platform#20>"), "{txt}");
+    }
+
+    #[test]
+    fn legacy_snapshot_without_closed_since_does_not_assume_seven_day_coverage() {
+        let mut prev = mk_snap(
+            "2026-12-13T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![],
+        );
+        prev.closed_since = None;
+        let mut cur_short = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![mk_closed(
+                PLATFORM,
+                70,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-15T09:00:00Z"),
+                Some("2026-12-15T15:00:00Z"),
+                "2026-12-15T15:00:00Z",
+            )],
+        );
+        cur_short.closed_since = None;
+        let (_d1, _s1, r1, v1) = ingest_all(&[prev.clone(), cur_short]);
+        let out1 = team_blocks(&v1, &load_history(&r1, &v1).unwrap(), AUDIENCE);
+        let txt1 = out1["text"].as_str().unwrap();
+        assert!(txt1.contains("Delivery counts unavailable"), "{txt1}");
+        assert!(
+            txt1.contains("Closure read window does not reach the prior cutoff."),
+            "{txt1}"
+        );
+        assert!(!txt1.contains("*1* merged"), "{txt1}");
+
+        // With an observed closed PR at or before t_prev, legacy coverage back to t_prev is evidenced.
+        let mut cur_proven = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![],
+            vec![
+                mk_closed(
+                    PLATFORM,
+                    69,
+                    "2026-12-01T00:00:00Z",
+                    Some("2026-12-12T09:00:00Z"),
+                    Some("2026-12-12T15:00:00Z"),
+                    "2026-12-12T15:00:00Z",
+                ),
+                mk_closed(
+                    PLATFORM,
+                    70,
+                    "2026-12-10T00:00:00Z",
+                    Some("2026-12-15T09:00:00Z"),
+                    Some("2026-12-15T15:00:00Z"),
+                    "2026-12-15T15:00:00Z",
+                ),
+            ],
+        );
+        cur_proven.closed_since = None;
+        let (_d2, _s2, r2, v2) = ingest_all(&[prev, cur_proven]);
+        let out2 = team_blocks(&v2, &load_history(&r2, &v2).unwrap(), AUDIENCE);
+        let txt2 = out2["text"].as_str().unwrap();
+        assert!(txt2.contains("*1* merged"), "{txt2}");
+    }
+
+    #[test]
+    fn delivery_exclusion_is_reported_when_repo_failed_in_canonical_snapshot_but_recovered_live() {
+        let y = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM), good_repo(TENDERDASH)],
+            vec![],
+            vec![],
+        );
+        let mut td_failed = good_repo(TENDERDASH);
+        td_failed.fetch_error = Some("rate limit".into());
+        let canon = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM), td_failed],
+            vec![],
+            vec![mk_closed(
+                PLATFORM,
+                81,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-15T09:00:00Z"),
+                Some("2026-12-15T15:00:00Z"),
+                "2026-12-15T15:00:00Z",
+            )],
+        );
+        let live = mk_snap(
+            "2026-12-16T08:11:00Z",
+            vec![good_repo(PLATFORM), good_repo(TENDERDASH)],
+            vec![],
+            vec![],
+        );
+        let (_d, _s, r, v) = ingest_all(&[y, canon, live]);
+        let out = team_blocks(&v, &load_history(&r, &v).unwrap(), AUDIENCE);
+        let txt = out["text"].as_str().unwrap();
+        assert!(
+            txt.contains("Delivery counts exclude dashpay/tenderdash (unavailable in morning cutoff snapshot)."),
+            "{txt}"
+        );
+    }
+
+    #[test]
+    fn incomplete_prior_stage_times_explains_suppressed_overdue_comparison() {
+        let mut p_prev = good_repo(PLATFORM);
+        p_prev.stage_times_error = Some("timeline timeout".into());
+        let y = mk_snap("2026-12-15T07:05:00Z", vec![p_prev], vec![], vec![]);
+
+        let mut late_pr = mk_pr(PLATFORM, 91, Stage::Review);
+        late_pr.lateness = Some(Lateness::Late);
+        let t = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![late_pr],
+            vec![],
+        );
+        let (_d, _s, r, v) = ingest_all(&[y, t]);
+        let out = team_blocks(&v, &load_history(&r, &v).unwrap(), AUDIENCE);
+        let txt = out["text"].as_str().unwrap();
+        assert!(
+            txt.contains(
+                "Prior stage entry times incomplete for dashpay/platform; overdue changes omitted."
+            ),
+            "{txt}"
+        );
+        assert!(!txt.contains("became late"), "{txt}");
+    }
+
+    #[test]
+    fn already_closed_pr_in_open_list_is_excluded_from_queue_and_focus_counts() {
+        let open_pr = mk_pr(PLATFORM, 10, Stage::Review);
+        let prev_ghost = mk_pr(PLATFORM, 99, Stage::Review);
+        let cur_ghost = mk_pr(PLATFORM, 100, Stage::Review);
+
+        let y = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![open_pr.clone(), prev_ghost],
+            vec![mk_closed(
+                PLATFORM,
+                99,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-14T09:00:00Z"),
+                Some("2026-12-15T07:04:00Z"),
+                "2026-12-15T07:04:00Z",
+            )],
+        );
+        let t = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![open_pr, cur_ghost],
+            vec![mk_closed(
+                PLATFORM,
+                100,
+                "2026-12-10T00:00:00Z",
+                Some("2026-12-15T09:00:00Z"),
+                Some("2026-12-16T07:04:00Z"),
+                "2026-12-16T07:04:00Z",
+            )],
+        );
+        let (_d, _s, r, v) = ingest_all(&[y, t]);
+        let out = team_blocks(&v, &load_history(&r, &v).unwrap(), AUDIENCE);
+        let txt = out["text"].as_str().unwrap();
+        assert!(txt.contains("Open on board: 1 (0)"), "{txt}");
+        assert!(txt.contains("Awaiting review: 1 (0)"), "{txt}");
+        assert!(txt.contains("Review queue held steady at 1 PR."), "{txt}");
+        assert!(!txt.contains("platform#100"), "{txt}");
+    }
+
+    #[test]
+    fn quiet_day_recommends_fresh_author_pr_when_review_queue_is_empty() {
+        let prev_author_pr = mk_pr(PLATFORM, 43, Stage::SelfReview);
+        let fresh_author_pr = mk_pr(PLATFORM, 44, Stage::SelfReview);
+        let y = mk_snap(
+            "2026-12-15T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![prev_author_pr],
+            vec![],
+        );
+        let t = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM)],
+            vec![fresh_author_pr],
+            vec![],
+        );
+        let (_d, _s, r, v) = ingest_all(&[y, t]);
+        let out = team_blocks(&v, &load_history(&r, &v).unwrap(), AUDIENCE);
+        let txt = out["text"].as_str().unwrap();
+        assert!(
+            txt.contains("No PRs await human review and no queues grew."),
+            "{txt}"
+        );
+        assert!(txt.contains("platform#44> waits on alice."), "{txt}");
+    }
+
+    #[test]
+    fn no_baseline_selects_largest_review_queue_even_when_unassigned() {
+        let mut p1 = mk_pr(PLATFORM, 1, Stage::Review);
+        p1.asks = vec![Ask {
+            area: "dpp".into(),
+            approvers: vec![],
+        }];
+        let mut p2 = mk_pr(PLATFORM, 2, Stage::Review);
+        p2.asks = vec![Ask {
+            area: "dpp".into(),
+            approvers: vec![],
+        }];
+        let td1 = mk_pr(TENDERDASH, 3, Stage::Review);
+        let t = mk_snap(
+            "2026-12-16T07:05:00Z",
+            vec![good_repo(PLATFORM), good_repo(TENDERDASH)],
+            vec![p1, p2, td1],
+            vec![],
+        );
+        let (_d, _s, r, v) = ingest_all(&[t]);
+        let out = team_blocks(&v, &load_history(&r, &v).unwrap(), AUDIENCE);
+        let txt = out["text"].as_str().unwrap();
+        assert!(txt.contains("Platform review queue> has 2 PRs."), "{txt}");
+        assert!(!txt.contains("tenderdash#3>"), "{txt}");
+    }
+
+    #[test]
+    fn long_coverage_notes_preserve_all_four_sections_in_fallback_text() {
+        let mut repos = vec![good_repo(PLATFORM)];
+        for i in 0..45 {
+            let mut r = good_repo(&format!(
+                "dashpay/very-long-repository-name-with-many-segments-for-budget-testing-{i:02}"
+            ));
+            r.fetch_error = Some("upstream outage".into());
+            repos.push(r);
+        }
+        let pr = mk_pr(PLATFORM, 5, Stage::Review);
+        let t = mk_snap("2026-12-16T07:05:00Z", repos, vec![pr], vec![]);
+        let (_d, _s, r, v) = ingest_all(&[t]);
+        let out = team_blocks(&v, &load_history(&r, &v).unwrap(), AUDIENCE);
+        assert_slack_limits(&out);
+        let txt = out["text"].as_str().unwrap();
+        assert!(
+            txt.chars().count() <= FALLBACK_CHARS,
+            "len={}",
+            txt.chars().count()
+        );
+        assert!(txt.contains("*Delivery"), "{txt}");
+        assert!(txt.contains("*Team queue*"), "{txt}");
+        assert!(txt.contains("*Where to help today*"), "{txt}");
+        assert!(txt.contains("Open review queue →"), "{txt}");
     }
 }
