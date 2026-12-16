@@ -781,3 +781,89 @@ async fn team_blocks_digest_returns_json_with_etag_and_keeps_scheduled_slack_tex
     assert_eq!(res2.status(), StatusCode::OK);
     assert_ne!(res2.headers()[header::ETAG].to_str().unwrap(), etag);
 }
+
+#[tokio::test]
+async fn team_blocks_delivery_line_labels_unmerged_closures_as_closed() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    let mut prev = snapshot(5);
+    prev.generated_at = ts("2026-12-15T07:05:00Z");
+    prev.closed_since = Some(prev.generated_at - TimeDelta::days(30));
+    prev.prs.clear();
+    prev.closed.clear();
+    store
+        .import(
+            &prev,
+            &serde_json::to_string(&prev).unwrap(),
+            prev.generated_at,
+        )
+        .unwrap();
+
+    let mut cur = snapshot(5);
+    cur.generated_at = ts("2026-12-16T07:05:00Z");
+    cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
+    // 1 PR opened in window and still open
+    cur.prs.truncate(1);
+    cur.prs[0].created_at = Some(ts("2026-12-15T12:00:00Z"));
+    // 2 merged PRs (1 opened in window, 1 earlier) + 1 unmerged closure in window
+    cur.closed = vec![
+        ClosedPr {
+            key: format!("{PLATFORM}#8001"),
+            repo: PLATFORM.into(),
+            number: 8001,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-15T09:00:00Z"),
+            ready_at: Some(ts("2026-12-15T09:00:00Z")),
+            merged_at: Some(ts("2026-12-15T15:00:00Z")),
+            closed_at: ts("2026-12-15T15:00:00Z"),
+            reviews: vec![],
+        },
+        ClosedPr {
+            key: format!("{PLATFORM}#8002"),
+            repo: PLATFORM.into(),
+            number: 8002,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T09:00:00Z"),
+            ready_at: Some(ts("2026-12-14T09:00:00Z")),
+            merged_at: Some(ts("2026-12-15T16:00:00Z")),
+            closed_at: ts("2026-12-15T16:00:00Z"),
+            reviews: vec![],
+        },
+        ClosedPr {
+            key: format!("{PLATFORM}#8003"),
+            repo: PLATFORM.into(),
+            number: 8003,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T09:00:00Z"),
+            ready_at: Some(ts("2026-12-10T09:00:00Z")),
+            merged_at: None,
+            closed_at: ts("2026-12-15T17:00:00Z"),
+            reviews: vec![],
+        },
+    ];
+    store
+        .import(
+            &cur,
+            &serde_json::to_string(&cur).unwrap(),
+            cur.generated_at,
+        )
+        .unwrap();
+
+    let (status, body) = get_json(&app, "/api/v1/digest?format=slack-blocks").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let expected = "*2* opened · *2* merged · *1* closed";
+    assert_eq!(body["blocks"][1]["text"]["text"], expected);
+    let fallback_lines: Vec<&str> = body["text"].as_str().unwrap().lines().collect();
+    assert_eq!(fallback_lines[1], expected);
+    assert!(!body.to_string().contains("closed without merge"));
+}

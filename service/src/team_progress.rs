@@ -1051,7 +1051,7 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
                     parts.push(format!("*{merged}* merged"));
                 }
                 if closed_unmerged > 0 {
-                    parts.push(format!("*{closed_unmerged}* closed without merge"));
+                    parts.push(format!("*{closed_unmerged}* closed"));
                 }
                 if !parts.is_empty() {
                     parts.join(" · ")
@@ -2198,10 +2198,14 @@ mod tests {
         let blocks = payload["blocks"].as_array().unwrap();
         assert_eq!(blocks[0]["type"], "header");
         assert_eq!(blocks[0]["text"]["text"], "Delivery since yesterday");
-        // Opened: s1705 + s1706 + same-day closed #7001 = 3 opened; 3 merged; 1 closed without merge.
+        // Opened: s1705 + s1706 + same-day closed #7001 = 3 opened; 3 merged; 1 unmerged closure.
         assert_eq!(
             blocks[1]["text"]["text"],
-            "*3* opened · *3* merged · *1* closed without merge"
+            "*3* opened · *3* merged · *1* closed"
+        );
+        assert_eq!(
+            payload["text"].as_str().unwrap().lines().nth(1),
+            Some("*3* opened · *3* merged · *1* closed")
         );
         assert_eq!(
             blocks[2]["text"]["text"],
@@ -2815,10 +2819,8 @@ mod tests {
         let out1 = team_blocks(&v1, &load_history(&r1, &v1).unwrap(), AUDIENCE);
         assert_slack_limits(&out1);
         let txt1 = out1["text"].as_str().unwrap();
-        assert!(
-            txt1.contains("*2* merged · *1* closed without merge"),
-            "{txt1}"
-        );
+        assert_eq!(out1["blocks"][1]["text"]["text"], "*2* merged · *1* closed");
+        assert!(txt1.contains("*2* merged · *1* closed"), "{txt1}");
         assert!(!txt1.contains("opened"), "{txt1}");
         assert!(!txt1.contains("Median from ready for review"), "{txt1}");
         assert!(
