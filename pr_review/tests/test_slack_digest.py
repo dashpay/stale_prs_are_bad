@@ -1802,11 +1802,14 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertEqual(code_repeat, 1)
         self.assertEqual(saved_copy.read_text(), final_bytes)
 
-        # Ambiguous failure (timeout) records durable attempt marker on the file so a retry refuses.
+        # Ambiguous failure (timeout) records durable attempt marker BEFORE Slack POST starts,
+        # and refuses retry afterward.
         ambig_copy = Path(self.dir.name) / 'prepared-ambig.json'
         ambig_copy.write_text(prepared_path.read_text())
+        seen_at_post_start = []
 
         def timeout_transport(method, url, headers, body=None):
+            seen_at_post_start.append(json.loads(ambig_copy.read_text()))
             raise TimeoutError()
 
         with mock.patch('sys.stdout', io.StringIO()):
@@ -1824,6 +1827,12 @@ class PersonalBlocksPilot(unittest.TestCase):
                 config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
             )
         self.assertEqual(code_ambig, 1)
+        self.assertEqual(len(seen_at_post_start), 1)
+        self.assertTrue(seen_at_post_start[0].get('send_attempted'))
+        self.assertFalse(seen_at_post_start[0]['sent'])
+        self.assertEqual(seen_at_post_start[0]['payload'], prepared_data['payload'])
+        self.assertIn('in progress or interrupted', seen_at_post_start[0]['error'].lower())
+        self.assertIn('do not resend', seen_at_post_start[0]['error'].lower())
         ambig_bytes = ambig_copy.read_text()
         ambig_data = json.loads(ambig_bytes)
         self.assertTrue(ambig_data.get('send_attempted'))
@@ -1845,8 +1854,134 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertEqual(code_ambig_retry, 1)
         self.assertEqual(ambig_copy.read_text(), ambig_bytes)
 
-        # Concurrent invocation while another send holds the lock fails closed without calling Slack.
+        # Directory fsync failure during pre-send persistence must abort BEFORE calling Slack.
+        dirsync_copy = Path(self.dir.name) / 'prepared-dirsync.json'
+        dirsync_copy.write_text(prepared_path.read_text())
+        with mock.patch.object(digest, '_fsync_dir', side_effect=OSError('dir fsync failed')):
+            with mock.patch('sys.stdout', io.StringIO()):
+                code_dirsync = digest.main(
+                    [
+                        '--service', SERVICE,
+                        '--personal-blocks-pilot',
+                        '--prepared-payload', str(dirsync_copy),
+                        '--pilot-artifact', str(dirsync_copy),
+                        '--send',
+                    ],
+                    env=env_live,
+                    http=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('dir fsync failure must abort before Slack')),
+                    now=utc(5, 15),
+                    config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+                )
+        self.assertEqual(code_dirsync, 1)
+
+        # Symlink alias pointing to real.json must lock AND replace real.json in place,
+        # so real.json carries the receipt and cannot be resent.
+        real_target = Path(self.dir.name) / 'real-prepared.json'
+        alias_link = Path(self.dir.name) / 'alias-prepared.json'
+        real_target.write_text(prepared_path.read_text())
+        alias_link.symlink_to(real_target)
+        alias_posts = []
+
+        def alias_transport(method, url, headers, body=None):
+            if url.endswith('/chat.postMessage'):
+                sent = json.loads(body)
+                alias_posts.append(sent)
+                return 200, json.dumps({
+                    'ok': True,
+                    'channel': 'D8S925DM',
+                    'ts': '1734500000.000200',
+                    'message': {'blocks': sent['blocks']},
+                }).encode()
+            raise AssertionError(f'unexpected call: {method} {url}')
+
+        with mock.patch('sys.stdout', io.StringIO()):
+            code_alias = digest.main(
+                [
+                    '--service', SERVICE,
+                    '--personal-blocks-pilot',
+                    '--prepared-payload', str(real_target),
+                    '--pilot-artifact', str(alias_link),
+                    '--send',
+                ],
+                env=env_live,
+                http=alias_transport,
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
+        self.assertEqual(code_alias, 0)
+        self.assertEqual(len(alias_posts), 1)
+        self.assertTrue(alias_link.is_symlink(), 'symlink alias must not be replaced by a detached file')
+        real_after = json.loads(real_target.read_text())
+        self.assertTrue(real_after['sent'])
+        self.assertTrue(real_after.get('send_attempted'))
+        self.assertEqual(real_after['receipt']['ts'], '1734500000.000200')
+        with mock.patch('sys.stdout', io.StringIO()):
+            code_real_retry = digest.main(
+                [
+                    '--service', SERVICE,
+                    '--personal-blocks-pilot',
+                    '--prepared-payload', str(real_target),
+                    '--pilot-artifact', str(real_target),
+                    '--send',
+                ],
+                env=env_live,
+                http=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('real.json must not resend after alias send')),
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
+        self.assertEqual(code_real_retry, 1)
+
+        # Preview (dry-run) and diagnostic refusals must NOT overwrite prior send evidence or
+        # bypass the artifact lock while a live send holds it.
+        with mock.patch('sys.stdout', io.StringIO()):
+            code_preview_over_receipt = digest.main(
+                [
+                    '--service', SERVICE,
+                    '--personal-blocks-pilot',
+                    '--pilot-artifact', str(saved_copy),
+                ],
+                env={'GITHUB_STEP_SUMMARY': str(self.summary)},
+                http=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('preview over receipt must refuse before service')),
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
+        self.assertEqual(code_preview_over_receipt, 1)
+        self.assertEqual(saved_copy.read_text(), final_bytes)
+
+        # Diagnostic refusals (run_attempt > 1 or missing token) while another process holds
+        # the lock on an untouched artifact must leave the artifact untouched byte-for-byte.
         import fcntl
+        diag_locked = Path(self.dir.name) / 'diag-locked.json'
+        diag_bytes = prepared_path.read_text()
+        diag_locked.write_text(diag_bytes)
+        diag_lock_path = diag_locked.with_name(f'.{diag_locked.name}.lock')
+        with open(diag_lock_path, 'w') as lock_f:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                for extra_argv, extra_env in (
+                    (['--send', '--run-attempt', '2'], env_live),
+                    (['--send'], {'GITHUB_STEP_SUMMARY': str(self.summary)}),
+                    ([], {'GITHUB_STEP_SUMMARY': str(self.summary)}),
+                ):
+                    with mock.patch('sys.stdout', io.StringIO()):
+                        rc_locked = digest.main(
+                            [
+                                '--service', SERVICE,
+                                '--personal-blocks-pilot',
+                                '--pilot-artifact', str(diag_locked),
+                                *extra_argv,
+                            ],
+                            env=extra_env,
+                            http=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('locked artifact must not call service/Slack')),
+                            now=utc(5, 15),
+                            config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+                        )
+                    self.assertEqual(rc_locked, 1)
+                    self.assertEqual(diag_locked.read_text(), diag_bytes)
+            finally:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+        # Concurrent invocation while another send holds the lock fails closed without calling Slack.
         conc_copy = Path(self.dir.name) / 'prepared-concurrent.json'
         conc_bytes = prepared_path.read_text()
         conc_copy.write_text(conc_bytes)

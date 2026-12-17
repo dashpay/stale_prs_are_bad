@@ -62,13 +62,6 @@ pub(crate) struct RawPersonalClosedPr {
     pub closed_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RawPriorClosed {
-    pub key: String,
-    #[serde(default)]
-    pub merged_at: Option<DateTime<Utc>>,
-}
-
 /// Lightweight projection of the prior canonical morning snapshot for personal
 /// queue deltas.
 #[derive(Debug, Clone, Deserialize)]
@@ -79,44 +72,12 @@ pub(crate) struct RawPersonalPrior {
     pub prs: Vec<RawPersonalPriorPr>,
     #[serde(default)]
     pub people: Vec<RawPersonalPriorPerson>,
-    #[serde(default)]
-    pub closed: Vec<RawPriorClosed>,
-}
-
-fn present_json<'de, D>(d: D) -> Result<Option<Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Value::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawPersonalPriorPr {
     pub key: String,
     pub stage: Stage,
-    #[serde(default)]
-    pub tracked: bool,
-    #[serde(default)]
-    pub created_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub updated_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub author_id: Option<u64>,
-    #[serde(default, deserialize_with = "present_json")]
-    pub milestone: Option<Value>,
-    #[serde(default, deserialize_with = "present_json")]
-    pub priority: Option<Value>,
-}
-
-impl RawPersonalPriorPr {
-    fn github_open_observed(&self) -> bool {
-        self.tracked
-            || self.created_at.is_some()
-            || self.updated_at.is_some()
-            || self.author_id.is_some()
-            || self.milestone.is_some()
-            || self.priority.is_some()
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -856,58 +817,25 @@ pub(crate) fn personal_blocks_v2(
         {
             return None;
         }
+        // Require the recorded effective exclusions for the selected prior
+        // morning snapshot (including an explicitly empty list). If absent
+        // (pre-upgrade morning or lost during a base-writer rollback), do not
+        // infer a numeric baseline from raw `closed` alone — degrade honestly
+        // to "—".
+        let effective_closed = history
+            .prev_cutoff_id
+            .and_then(|id| view.snapshot_closed_overlap.get(&id))?;
+        let excluded: HashSet<&str> = effective_closed.iter().map(String::as_str).collect();
+        let prev_prs: HashMap<&str, &RawPersonalPriorPr> = prev_snap
+            .prs
+            .iter()
+            .filter(|p| !excluded.contains(p.key.as_str()))
+            .map(|p| (p.key.as_str(), p))
+            .collect();
         let pp = prev_snap
             .people
             .iter()
             .find(|p| p.login.eq_ignore_ascii_case(&person.login));
-        let prev_prs: HashMap<&str, &RawPersonalPriorPr> = if let Some(effective_closed) = history
-            .prev_cutoff_id
-            .and_then(|id| view.snapshot_closed_overlap.get(&id))
-        {
-            let excluded: HashSet<&str> = effective_closed.iter().map(String::as_str).collect();
-            prev_snap
-                .prs
-                .iter()
-                .filter(|p| !excluded.contains(p.key.as_str()))
-                .map(|p| (p.key.as_str(), p))
-                .collect()
-        } else {
-            // Without recorded effective exclusions for the selected prior
-            // morning (pre-upgrade snapshot), only confirmed merges are
-            // unambiguous; unmerged raw overlaps or unclosed engine-only rows
-            // for this person cannot establish the prior count, so show "—".
-            let mut merged_keys: HashSet<&str> = HashSet::new();
-            let mut unmerged_keys: HashSet<&str> = HashSet::new();
-            for c in &prev_snap.closed {
-                if c.merged_at.is_some() {
-                    merged_keys.insert(c.key.as_str());
-                } else {
-                    unmerged_keys.insert(c.key.as_str());
-                }
-            }
-            let by_key: HashMap<&str, &RawPersonalPriorPr> = prev_snap
-                .prs
-                .iter()
-                .filter(|p| !merged_keys.contains(p.key.as_str()))
-                .map(|p| (p.key.as_str(), p))
-                .collect();
-            if let Some(pp) = pp {
-                let ambiguous = pp
-                    .owes
-                    .iter()
-                    .map(|o| o.pr.as_str())
-                    .chain(pp.authored.iter().map(String::as_str))
-                    .any(|k| {
-                        by_key.get(k).is_some_and(|pr| {
-                            unmerged_keys.contains(k) || !pr.github_open_observed()
-                        })
-                    });
-                if ambiguous {
-                    return None;
-                }
-            }
-            by_key
-        };
         let counts = pp.map_or((0, 0, 0), |pp| {
             let po = pp
                 .owes
@@ -1182,6 +1110,13 @@ mod tests {
         assemble(d, version, d.generated_at, &kept)
     }
 
+    fn build_view_with_prior(d: &Dashboard, version: i64, prev: &Dashboard) -> View {
+        let mut v = build_view(d, version);
+        let prev_v = build_view(prev, 1);
+        v.snapshot_closed_overlap.insert(1, prev_v.closed_overlap);
+        v
+    }
+
     fn history_from(
         cur: Option<&Dashboard>,
         prev: Option<&Dashboard>,
@@ -1189,7 +1124,7 @@ mod tests {
     ) -> PersonalHistory {
         parse_raw_personal_history(RawPersonalHistory {
             cur_raw: cur.map(|d| serde_json::to_string(d).unwrap()),
-            prev_cutoff_id: None,
+            prev_cutoff_id: prev.map(|_| 1),
             prev_cutoff: prev.map(|d| serde_json::to_string(d).unwrap()),
             expected_morning_missing: missing,
             stale_repo_raws: vec![],
@@ -1371,7 +1306,7 @@ mod tests {
             },
         ];
 
-        let view = build_view(&cur, 2);
+        let view = build_view_with_prior(&cur, 2, &prev);
         let person = view.person("alice").unwrap();
         let history = history_from(Some(&cur), Some(&prev), None);
         let payload = personal_blocks_v2(&view, person, &history, BOARD);
@@ -1449,9 +1384,11 @@ mod tests {
         // 2. Legacy snapshot without closed_since and empty closed:[] -> merged PRs unavailable (not 0).
         cur.closed_since = None;
         cur.closed.clear();
+        let u_view = build_view_with_prior(&cur, 2, &prev);
+        let u_alice = u_view.person("alice").unwrap();
         let unproven = personal_blocks_v2(
-            &view,
-            alice,
+            &u_view,
+            u_alice,
             &history_from(Some(&cur), Some(&prev), None),
             BOARD,
         );
@@ -1464,7 +1401,7 @@ mod tests {
         // 2b. Truncated closed_since (after T_prev) -> merged PRs unavailable (not 0).
         let mut trunc_cur = cur.clone();
         trunc_cur.closed_since = Some(prev.generated_at + TimeDelta::hours(1));
-        let t_view = build_view(&trunc_cur, 2);
+        let t_view = build_view_with_prior(&trunc_cur, 2, &prev);
         let t_alice = t_view.person("alice").unwrap();
         let trunc = personal_blocks_v2(
             &t_view,
@@ -1482,7 +1419,7 @@ mod tests {
         let mut partial_cur = cur.clone();
         partial_cur.closed_since = Some(ts("2026-12-01T00:00:00Z"));
         partial_cur.repos[1].closed_error = Some("rate limited".into());
-        let p_view = build_view(&partial_cur, 2);
+        let p_view = build_view_with_prior(&partial_cur, 2, &prev);
         let p_alice = p_view.person("alice").unwrap();
         let partial = personal_blocks_v2(
             &p_view,
@@ -1587,7 +1524,7 @@ mod tests {
         let mut mon = cur.clone();
         mon.generated_at = ts("2026-12-14T07:05:00Z");
         mon.closed_since = Some(ts("2026-12-01T00:00:00Z"));
-        let m_view = build_view(&mon, 2);
+        let m_view = build_view_with_prior(&mon, 2, &fri);
         let m_alice = m_view.person("alice").unwrap();
         let monday = personal_blocks_v2(
             &m_view,
