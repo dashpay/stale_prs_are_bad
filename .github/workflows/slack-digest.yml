@@ -35,7 +35,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot && 'slack-digest-personal-pilot' || (github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot && 'slack-digest-pilot') || 'slack-digest' }}
+  group: >-
+    ${{
+      github.event_name == 'workflow_dispatch' && (inputs.team_blocks_pilot || inputs.personal_blocks_pilot) && (
+        (inputs.team_blocks_pilot && inputs.personal_blocks_pilot)
+        || inputs.force
+        || inputs.blocks
+        || (inputs.only != '' && inputs.only != 'shumkov')
+        || (inputs.personal_blocks_pilot && inputs.send && github.run_attempt != '1')
+      ) && format('slack-digest-rejected-{0}-{1}', github.run_id, github.run_attempt)
+      || (github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && 'slack-digest-personal-pilot')
+      || (github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot && 'slack-digest-pilot')
+      || 'slack-digest'
+    }}
   cancel-in-progress: false
 jobs:
   post:

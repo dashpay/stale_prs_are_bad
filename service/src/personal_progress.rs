@@ -725,11 +725,10 @@ pub(crate) fn personal_blocks_v2(
     history: &PersonalHistory,
     dashboard: &str,
 ) -> Value {
-    let closed_keys: HashSet<&str> = history
-        .cur_raw
-        .as_ref()
-        .map(|raw| raw.closed.iter().map(|c| c.key.as_str()).collect())
-        .unwrap_or_default();
+    let mut closed_keys: HashSet<&str> = view.closed_overlap.iter().map(String::as_str).collect();
+    if let Some(raw) = history.cur_raw.as_ref() {
+        closed_keys.extend(raw.closed.iter().map(|c| c.key.as_str()));
+    }
 
     let view_prs_by_key: HashMap<&str, &PrOut> =
         view.prs.iter().map(|p| (p.key.as_str(), p)).collect();

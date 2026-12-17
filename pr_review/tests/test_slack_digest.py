@@ -1411,6 +1411,85 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertIn('1734400000.000500', summary_text)
         self.assertIn('do not resend', summary_text.lower())
 
+    def test_workflow_concurrency_separates_rejected_pilots_and_live_reruns_from_valid_queues(self):
+        workflow_path = Path(__file__).resolve().parents[2] / '.github/workflows/slack-digest.yml'
+        workflow_text = workflow_path.read_text()
+        # Extract the workflow-level concurrency group expression.
+        lines = workflow_text.splitlines()
+        group_expr_lines = []
+        in_concurrency = False
+        in_group = False
+        for line in lines:
+            if line.startswith('concurrency:'):
+                in_concurrency = True
+                continue
+            if in_concurrency and line and not line.startswith(' '):
+                break
+            if in_concurrency and line.strip().startswith('group:'):
+                in_group = True
+                after = line.split('group:', 1)[1].strip()
+                if after and after != '>-':
+                    group_expr_lines.append(after)
+                continue
+            if in_group:
+                if line.startswith('  ') and not line.startswith('    ') and ':' in line:
+                    break
+                group_expr_lines.append(line.strip())
+        expr = ' '.join(group_expr_lines)
+        self.assertTrue(expr.startswith('${{') and expr.endswith('}}'), expr)
+        inner = expr[3:-2].strip()
+
+        # Verify the admission guard rejects conflicting pilots and live personal reruns
+        # into a run-scoped group rather than valid pilot/scheduled groups.
+        self.assertIn("slack-digest-rejected-", inner)
+        self.assertIn("github.run_attempt != '1'", inner)
+        self.assertIn("inputs.team_blocks_pilot && inputs.personal_blocks_pilot", inner)
+        self.assertIn("'slack-digest-personal-pilot'", inner)
+        self.assertIn("'slack-digest-pilot'", inner)
+        self.assertIn("'slack-digest'", inner)
+
+        # Evaluate the GitHub Actions boolean/string expression directly in Python
+        # by translating `&&`, `||`, `!`, and `format(...)`.
+        import re as _re
+
+        def eval_group(event_name, *, team=False, personal=False, send=False, force=False, blocks=False, only='', run_id='42', run_attempt='1'):
+            py_expr = inner
+            py_expr = py_expr.replace('&&', ' and ').replace('||', ' or ')
+            py_expr = _re.sub(r'!(?!=)', ' not ', py_expr)
+            env = {
+                'github': type('GH', (), {'event_name': event_name, 'run_id': run_id, 'run_attempt': run_attempt})(),
+                'inputs': type('IN', (), {
+                    'team_blocks_pilot': team,
+                    'personal_blocks_pilot': personal,
+                    'send': send,
+                    'force': force,
+                    'blocks': blocks,
+                    'only': only,
+                })(),
+                'format': lambda tmpl, *vals: tmpl.format(*vals),
+            }
+            return eval(py_expr, {'__builtins__': {}}, env)
+
+        self.assertEqual(eval_group('schedule'), 'slack-digest')
+        self.assertEqual(eval_group('workflow_dispatch', send=True, force=True), 'slack-digest')
+        self.assertEqual(eval_group('workflow_dispatch', team=True, send=True), 'slack-digest-pilot')
+        self.assertEqual(eval_group('workflow_dispatch', personal=True, send=True, run_attempt='1'), 'slack-digest-personal-pilot')
+        self.assertEqual(eval_group('workflow_dispatch', personal=True, send=False, run_attempt='2'), 'slack-digest-personal-pilot')
+        # Rejected combinations and live personal reruns must never enter any valid queue.
+        valid_queues = {'slack-digest', 'slack-digest-pilot', 'slack-digest-personal-pilot'}
+        for label, kwargs in (
+            ('both_pilots', dict(team=True, personal=True)),
+            ('live_personal_rerun', dict(personal=True, send=True, run_attempt='2')),
+            ('personal_with_force', dict(personal=True, force=True)),
+            ('personal_with_blocks', dict(personal=True, blocks=True)),
+            ('personal_with_other_only', dict(personal=True, only='alice')),
+            ('team_with_force', dict(team=True, force=True)),
+        ):
+            with self.subTest(label=label):
+                got = eval_group('workflow_dispatch', **kwargs)
+                self.assertNotIn(got, valid_queues, f'{label} must not displace a valid queue: {got}')
+                self.assertTrue(got.startswith('slack-digest-rejected-'), got)
+
 
 if __name__ == '__main__':
     unittest.main()

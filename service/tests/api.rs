@@ -1087,3 +1087,74 @@ async fn personal_blocks_v2_serves_json_with_etag_and_keeps_legacy_personal_rout
     let legacy_text = text_body(get(&app, "/api/v1/people/alice?format=slack").await).await;
     assert!(legacy_text.starts_with("*Good morning, alice!*"));
 }
+
+#[tokio::test]
+async fn personal_blocks_v2_keeps_closed_overlap_excluded_when_raw_snapshot_is_purged() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    let mut snap = snapshot(5);
+    for r in &mut snap.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    snap.generated_at = ts("2026-12-16T07:05:00Z");
+    snap.closed_since = Some(snap.generated_at - TimeDelta::days(30));
+    // #3000 is in both `prs` (alice owes a review) and `closed` (merged during the run).
+    snap.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#3000"),
+        repo: PLATFORM.into(),
+        number: 3000,
+        author: Some("carol".into()),
+        author_id: Some(2),
+        created_at: ts("2026-12-10T00:00:00Z"),
+        ready_at: Some(ts("2026-12-10T00:00:00Z")),
+        merged_at: Some(ts("2026-12-16T07:04:00Z")),
+        closed_at: ts("2026-12-16T07:04:00Z"),
+        reviews: vec![],
+    });
+    store
+        .import(
+            &snap,
+            &serde_json::to_string(&snap).unwrap(),
+            snap.generated_at,
+        )
+        .unwrap();
+    drop(store);
+
+    // Purge raw snapshot payload as retention does after 30 days.
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    conn.execute("UPDATE snapshots SET raw = NULL", []).unwrap();
+    drop(conn);
+
+    // Public v2 HTTP route must still exclude #3000 from counts, lists, and Best next action.
+    let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status, StatusCode::OK, "{v2}");
+    let rows = v2["blocks"][0]["rows"].as_array().unwrap();
+    assert_eq!(
+        rows[1][1]["text"], "0",
+        "purged raw must not restore closed overlap PR into Reviews you owe count: {v2}"
+    );
+    assert!(
+        !v2["blocks"].to_string().contains("platform#3000"),
+        "purged raw must not restore closed overlap PR into lists or Best next action: {v2}"
+    );
+    assert!(
+        !v2["text"].as_str().unwrap().contains("platform#3000"),
+        "purged raw must not restore closed overlap PR into fallback text: {v2}"
+    );
+
+    // Legacy ?format=slack-blocks remains unaffected.
+    let (legacy_status, legacy) = get_json(&app, "/api/v1/people/alice?format=slack-blocks").await;
+    assert_eq!(legacy_status, StatusCode::OK);
+    assert!(legacy["blocks"][0]["text"]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("*Good morning, alice!*"));
+}

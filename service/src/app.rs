@@ -281,11 +281,24 @@ impl AppState {
         self: &Arc<Self>,
         login: &str,
     ) -> Result<Option<serde_json::Value>, ApiError> {
-        let view = self.view().await?;
+        let mut view = self.view().await?;
         if view.person(login).is_none() {
             return Ok(None);
         }
-        let history = self.personal_history(&view).await?;
+        let mut history = self.personal_history(&view).await?;
+        // If a concurrent ingest purged this snapshot's raw row right after we
+        // captured `view`, retry once against the newer view so merges and raw
+        // history stay populated.
+        if history.cur_raw.is_none() {
+            let fresh = self.view().await?;
+            if fresh.version > view.version {
+                if fresh.person(login).is_none() {
+                    return Ok(None);
+                }
+                view = fresh;
+                history = self.personal_history(&view).await?;
+            }
+        }
         let Some(person) = view.person(login) else {
             return Ok(None);
         };

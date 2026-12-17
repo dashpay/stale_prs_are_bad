@@ -199,6 +199,10 @@ pub struct View {
     pub repos: Vec<RepoView>,
     pub prs: Vec<PrOut>,
     pub people: Vec<PersonOut>,
+    /// Keys present in both `prs` and `d.closed` when this view was assembled,
+    /// persisted so v2 exclusion survives raw-snapshot retention purges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_overlap: Vec<String>,
     /// PR keys whose stack metadata was cleared by an `open_lists` overlay push.
     #[serde(skip)]
     pub stack_invalidated: HashSet<String>,
@@ -272,6 +276,13 @@ pub fn assemble(
         }
     }
     prs.sort_by(|a, b| a.repo.cmp(&b.repo).then(a.number.cmp(&b.number)));
+    let closed_in_snapshot: HashSet<&str> = d.closed.iter().map(|c| c.key.as_str()).collect();
+    let mut closed_overlap: Vec<String> = prs
+        .iter()
+        .filter(|p| closed_in_snapshot.contains(p.key.as_str()))
+        .map(|p| p.key.clone())
+        .collect();
+    closed_overlap.dedup();
     View {
         version,
         generated_at: d.generated_at,
@@ -282,6 +293,7 @@ pub fn assemble(
         repos,
         prs,
         people: merge_people(&d.people, parts),
+        closed_overlap,
         stack_invalidated: HashSet::new(),
         verdict_overlaid: HashSet::new(),
     }
