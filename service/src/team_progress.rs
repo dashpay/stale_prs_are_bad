@@ -7,7 +7,7 @@
 //! `View`. Never touches private Speed tables (`merges`, `reviews`, `asks`,
 //! `turns`, `pr_authors`, `opt_outs`) and never calls GitHub.
 
-use crate::digest::{area_name, board_owner, clean, late, waits_on_people};
+use crate::digest::{area_name, board_owner, clean};
 use crate::slack::{
     block_chars, block_count, board, container, context_block, link, pr_link, recorded_start,
     review_names, short_title, shorten, text_block, FALLBACK_CHARS, NEXT_CHARS, SECTION_CHARS,
@@ -386,9 +386,24 @@ pub(crate) fn stage_owner(stages: &[StageOut], stage: Stage) -> Option<Owner> {
         .map(|s| s.owner)
 }
 
-fn is_prior_late(pr: &RawPriorPr) -> bool {
-    pr.since_basis == Some(SinceBasis::Engine)
-        && matches!(pr.lateness, Some(Lateness::Late | Lateness::VeryLate))
+/// Whether a PR on the board counts as overdue under the shared team/personal
+/// scorecard rule: an in-flow stage waiting on people (any human-authored PR,
+/// or a bot-authored PR awaiting reviewers or maintainers) with a recorded
+/// engine stage start that is `Late` or `VeryLate`.
+pub(crate) fn is_stage_overdue(
+    stages: &[StageOut],
+    stage: Stage,
+    author_kind: Kind,
+    since_basis: Option<SinceBasis>,
+    lateness: Option<Lateness>,
+) -> bool {
+    let owner = stage_owner(stages, stage);
+    let people =
+        author_kind == Kind::Human || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers));
+    owner.is_some()
+        && people
+        && since_basis == Some(SinceBasis::Engine)
+        && matches!(lateness, Some(Lateness::Late | Lateness::VeryLate))
 }
 
 pub(crate) fn repo_set(repos: &[RepoOut]) -> Option<BTreeSet<&str>> {
@@ -1181,10 +1196,14 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
         .prs
         .iter()
         .filter(|pr| {
-            !closed_keys.contains(pr.key.as_str()) && {
-                let owner = board_owner(view, pr);
-                owner.is_some() && waits_on_people(pr, owner) && late(pr).is_some()
-            }
+            !closed_keys.contains(pr.key.as_str())
+                && is_stage_overdue(
+                    &view.stages,
+                    pr.stage,
+                    pr.author_kind,
+                    pr.since_basis,
+                    pr.lateness,
+                )
         })
         .count();
 
@@ -1216,12 +1235,14 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
                 .prs
                 .iter()
                 .filter(|pr| {
-                    !prev_closed_keys.contains(pr.key.as_str()) && {
-                        let owner = stage_owner(&prev_snap.stages, pr.stage);
-                        let people = pr.author_kind == Kind::Human
-                            || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers));
-                        owner.is_some() && people && is_prior_late(pr)
-                    }
+                    !prev_closed_keys.contains(pr.key.as_str())
+                        && is_stage_overdue(
+                            &prev_snap.stages,
+                            pr.stage,
+                            pr.author_kind,
+                            pr.since_basis,
+                            pr.lateness,
+                        )
                 })
                 .count();
             (
@@ -1509,12 +1530,14 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
             .prs
             .iter()
             .filter(|pr| {
-                !prev_closed_keys.contains(pr.key.as_str()) && {
-                    let owner = stage_owner(&prev_snap.stages, pr.stage);
-                    let people = pr.author_kind == Kind::Human
-                        || matches!(owner, Some(Owner::Reviewers | Owner::Maintainers));
-                    owner.is_some() && people && is_prior_late(pr)
-                }
+                !prev_closed_keys.contains(pr.key.as_str())
+                    && is_stage_overdue(
+                        &prev_snap.stages,
+                        pr.stage,
+                        pr.author_kind,
+                        pr.since_basis,
+                        pr.lateness,
+                    )
             })
             .map(|pr| pr.key.as_str())
             .collect();
@@ -1527,11 +1550,13 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
             {
                 continue;
             }
-            let owner = board_owner(view, pr);
-            if owner.is_some()
-                && waits_on_people(pr, owner)
-                && late(pr).is_some()
-                && !prev_late_keys.contains(pr.key.as_str())
+            if is_stage_overdue(
+                &view.stages,
+                pr.stage,
+                pr.author_kind,
+                pr.since_basis,
+                pr.lateness,
+            ) && !prev_late_keys.contains(pr.key.as_str())
             {
                 newly_overdue_prs.push(pr);
             }

@@ -60,8 +60,8 @@ LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})')
 PILOT_RECIPIENT = 'shumkov'
 TEAM_BLOCKS_ENDPOINT = '/api/v1/digest?format=slack-blocks'
 PERSONAL_BLOCKS_V2_ENDPOINT = f'/api/v1/people/{PILOT_RECIPIENT}?format=slack-blocks-v2'
-PERSONAL_TABLE_HEADERS = ('Personal queue', 'Now', 'Change')
-PERSONAL_TABLE_ROWS = ('Reviews you owe', 'Your move', 'Waiting on others')
+PERSONAL_TABLE_HEADERS = ('Your PRs', 'Now', 'Change')
+PERSONAL_TABLE_ROWS = ('Open on board', 'Awaiting review', 'Overdue PRs')
 
 
 class Failed(Exception):

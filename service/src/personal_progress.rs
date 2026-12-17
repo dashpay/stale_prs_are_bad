@@ -16,13 +16,16 @@ use crate::slack::{
 };
 use crate::store::Reader;
 use crate::team_progress::{
-    format_delta, format_utc_stamp, is_first_open_multi_layer, pick_prev_morning_id, repo_set,
-    repo_word, stack_summaries, stage_owner, sub_days, table_cell, view_repo_set, StackSummary,
+    format_delta, format_utc_stamp, is_first_open_multi_layer, is_stage_overdue,
+    pick_prev_morning_id, repo_set, repo_word, stack_summaries, stage_owner, sub_days, table_cell,
+    view_repo_set, StackSummary,
 };
 use crate::view::{self, View};
 use anyhow::Context;
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc, Weekday};
-use pr_hygiene::dashboard::{Owed, Owner, PersonOut, PrOut, RepoOut, Stage, StageOut};
+use pr_hygiene::dashboard::{
+    Kind, Lateness, Owed, Owner, PersonOut, PrOut, RepoOut, SinceBasis, Stage, StageOut,
+};
 use pr_hygiene::stacks::Stack;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -63,35 +66,30 @@ pub(crate) struct RawPersonalClosedPr {
 }
 
 /// Lightweight projection of the prior canonical morning snapshot for personal
-/// queue deltas.
+/// authored-PR deltas.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawPersonalPrior {
     pub generated_at: DateTime<Utc>,
     pub repos: Vec<RepoOut>,
     pub stages: Vec<StageOut>,
     pub prs: Vec<RawPersonalPriorPr>,
-    #[serde(default)]
-    pub people: Vec<RawPersonalPriorPerson>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawPersonalPriorPr {
     pub key: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    pub author_kind: Kind,
     pub stage: Stage,
+    #[serde(default)]
+    pub since_basis: Option<SinceBasis>,
+    #[serde(default)]
+    pub lateness: Option<Lateness>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RawPersonalPriorPerson {
-    pub login: String,
-    #[serde(default)]
-    pub owes: Vec<RawPriorOwed>,
-    #[serde(default)]
-    pub authored: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RawPriorOwed {
-    pub pr: String,
+fn is_authored_by(author: Option<&str>, login: &str) -> bool {
+    author.is_some_and(|a| a.eq_ignore_ascii_case(login))
 }
 
 /// Raw snapshot strings fetched under the SQLite reader lock, parsed outside it.
@@ -193,33 +191,33 @@ pub(crate) fn parse_raw_personal_history(
 }
 
 fn personal_table(
-    owed_now: usize,
-    owed_delta: Option<isize>,
-    mine_now: usize,
-    mine_delta: Option<isize>,
-    waiting_now: usize,
-    waiting_delta: Option<isize>,
+    open_now: usize,
+    open_delta: Option<isize>,
+    review_now: usize,
+    review_delta: Option<isize>,
+    overdue_now: usize,
+    overdue_delta: Option<isize>,
 ) -> Value {
     let rows = [
         [
-            "Personal queue".to_string(),
+            "Your PRs".to_string(),
             "Now".to_string(),
             "Change".to_string(),
         ],
         [
-            "Reviews you owe".into(),
-            owed_now.to_string(),
-            format_delta(owed_delta),
+            "Open on board".into(),
+            open_now.to_string(),
+            format_delta(open_delta),
         ],
         [
-            "Your move".into(),
-            mine_now.to_string(),
-            format_delta(mine_delta),
+            "Awaiting review".into(),
+            review_now.to_string(),
+            format_delta(review_delta),
         ],
         [
-            "Waiting on others".into(),
-            waiting_now.to_string(),
-            format_delta(waiting_delta),
+            "Overdue PRs".into(),
+            overdue_now.to_string(),
+            format_delta(overdue_delta),
         ],
     ];
     json!({
@@ -630,6 +628,77 @@ fn stale_context_note(view: &View) -> Option<String> {
     }
 }
 
+fn timing_context_note(
+    view: &View,
+    prev: Option<&RawPersonalPrior>,
+    queue_comparable: bool,
+) -> Option<String> {
+    let cur_err: Vec<String> = view
+        .repos
+        .iter()
+        .filter(|r| !r.stale && r.stage_times_error.is_some())
+        .map(|r| clean(&r.repo))
+        .collect();
+    let prev_err: Vec<String> = if queue_comparable {
+        prev.map(|p| {
+            p.repos
+                .iter()
+                .filter(|r| view::is_good(r) && r.stage_times_error.is_some())
+                .map(|r| clean(&r.repo))
+                .collect()
+        })
+        .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let (detailed, fallback) = match (cur_err.is_empty(), prev_err.is_empty()) {
+        (true, true) => return None,
+        (false, false) => (
+            format!(
+                "Stage entry times incomplete for {} (current) and {} (prior); overdue counts may be understated and overdue changes omitted.",
+                cur_err.join(", "),
+                prev_err.join(", ")
+            ),
+            "Stage entry times incomplete for current and prior snapshots; overdue counts may be understated and overdue changes omitted."
+                .to_string(),
+        ),
+        (false, true) => {
+            let tail = if queue_comparable {
+                "overdue counts may be understated and overdue changes omitted."
+            } else {
+                "overdue counts may be understated."
+            };
+            (
+                format!(
+                    "Stage entry times incomplete for {}; {tail}",
+                    cur_err.join(", ")
+                ),
+                format!(
+                    "Stage entry times incomplete for {} {}; {tail}",
+                    cur_err.len(),
+                    repo_word(cur_err.len())
+                ),
+            )
+        }
+        (true, false) => (
+            format!(
+                "Prior stage entry times incomplete for {}; overdue changes omitted.",
+                prev_err.join(", ")
+            ),
+            format!(
+                "Prior stage entry times incomplete for {} {}; overdue changes omitted.",
+                prev_err.len(),
+                repo_word(prev_err.len())
+            ),
+        ),
+    };
+    if detailed.chars().count() <= MAX_STALE_NOTE_CHARS {
+        Some(detailed)
+    } else {
+        Some(fallback)
+    }
+}
+
 fn window_phrase(
     cur_date: NaiveDate,
     prev: &RawPersonalPrior,
@@ -713,9 +782,7 @@ fn changes_and_merges_line(
                     .iter()
                     .filter(|c| {
                         delivery_healthy.contains(c.repo.as_str())
-                            && c.author
-                                .as_deref()
-                                .is_some_and(|a| a.eq_ignore_ascii_case(&person.login))
+                            && is_authored_by(c.author.as_deref(), &person.login)
                             && c.merged_at.is_some_and(|m| m > t_prev && m <= t_cur)
                     })
                     .map(|c| c.key.as_str())
@@ -805,9 +872,31 @@ pub(crate) fn personal_blocks_v2(
     }
 
     let lists = build_personal_lists(view, person, &closed_keys, true);
-    let owed_now = lists.owed.len();
-    let mine_now = lists.mine.len();
-    let waiting_now = lists.awaiting.len();
+    let authored_now: Vec<&PrOut> = view
+        .prs
+        .iter()
+        .filter(|pr| {
+            !closed_keys.contains(pr.key.as_str())
+                && is_authored_by(pr.author.as_deref(), &person.login)
+        })
+        .collect();
+    let open_now = authored_now.len();
+    let review_now = authored_now
+        .iter()
+        .filter(|pr| stage_owner(&view.stages, pr.stage) == Some(Owner::Reviewers))
+        .count();
+    let overdue_now = authored_now
+        .iter()
+        .filter(|pr| {
+            is_stage_overdue(
+                &view.stages,
+                pr.stage,
+                pr.author_kind,
+                pr.since_basis,
+                pr.lateness,
+            )
+        })
+        .count();
 
     let cur_repos = view_repo_set(view);
     let prior_baseline = history.prev_cutoff.as_ref().and_then(|prev_snap| {
@@ -826,69 +915,69 @@ pub(crate) fn personal_blocks_v2(
             .prev_cutoff_id
             .and_then(|id| view.snapshot_closed_overlap.get(&id))?;
         let excluded: HashSet<&str> = effective_closed.iter().map(String::as_str).collect();
-        let prev_prs: HashMap<&str, &RawPersonalPriorPr> = prev_snap
+        let prev_authored: Vec<&RawPersonalPriorPr> = prev_snap
             .prs
             .iter()
-            .filter(|p| !excluded.contains(p.key.as_str()))
-            .map(|p| (p.key.as_str(), p))
+            .filter(|pr| {
+                !excluded.contains(pr.key.as_str())
+                    && is_authored_by(pr.author.as_deref(), &person.login)
+            })
             .collect();
-        let pp = prev_snap
-            .people
+        let prev_open = prev_authored.len();
+        let prev_review = prev_authored
             .iter()
-            .find(|p| p.login.eq_ignore_ascii_case(&person.login));
-        let counts = pp.map_or((0, 0, 0), |pp| {
-            let po = pp
-                .owes
-                .iter()
-                .filter(|o| prev_prs.contains_key(o.pr.as_str()))
-                .count();
-            let pm = pp
-                .authored
-                .iter()
-                .filter(|k| {
-                    prev_prs.get(k.as_str()).is_some_and(|pr| {
-                        stage_owner(&prev_snap.stages, pr.stage) == Some(Owner::Author)
-                    })
-                })
-                .count();
-            let pw = pp
-                .authored
-                .iter()
-                .filter(|k| {
-                    prev_prs.get(k.as_str()).is_some_and(|pr| {
-                        stage_owner(&prev_snap.stages, pr.stage) == Some(Owner::Reviewers)
-                    })
-                })
-                .count();
-            (po, pm, pw)
-        });
-        Some(counts)
+            .filter(|pr| stage_owner(&prev_snap.stages, pr.stage) == Some(Owner::Reviewers))
+            .count();
+        let prev_overdue = prev_authored
+            .iter()
+            .filter(|pr| {
+                is_stage_overdue(
+                    &prev_snap.stages,
+                    pr.stage,
+                    pr.author_kind,
+                    pr.since_basis,
+                    pr.lateness,
+                )
+            })
+            .count();
+        Some((prev_open, prev_review, prev_overdue))
     });
     let queue_comparable = prior_baseline.is_some();
+    let stage_times_complete_both = queue_comparable
+        && view.repos.iter().all(|r| r.stage_times_error.is_none())
+        && history
+            .prev_cutoff
+            .as_ref()
+            .is_some_and(|p| p.repos.iter().all(|r| r.stage_times_error.is_none()));
 
-    let (owed_delta, mine_delta, waiting_delta) = match prior_baseline {
-        Some((prev_owed, prev_mine, prev_waiting)) => (
-            Some(owed_now as isize - prev_owed as isize),
-            Some(mine_now as isize - prev_mine as isize),
-            Some(waiting_now as isize - prev_waiting as isize),
+    let (open_delta, review_delta, overdue_delta) = match prior_baseline {
+        Some((prev_open, prev_review, prev_overdue)) => (
+            Some(open_now as isize - prev_open as isize),
+            Some(review_now as isize - prev_review as isize),
+            stage_times_complete_both.then_some(overdue_now as isize - prev_overdue as isize),
         ),
         None => (None, None, None),
     };
 
     let table = personal_table(
-        owed_now,
-        owed_delta,
-        mine_now,
-        mine_delta,
-        waiting_now,
-        waiting_delta,
+        open_now,
+        open_delta,
+        review_now,
+        review_delta,
+        overdue_now,
+        overdue_delta,
     );
     let changes_line = changes_and_merges_line(view, person, history, queue_comparable);
     let stale_note = stale_context_note(view);
-    let changes_block = match stale_note.as_deref() {
-        Some(stale) => context_block(&[&changes_line, stale]),
-        None => context_block(&[&changes_line]),
-    };
+    let timing_note = timing_context_note(view, history.prev_cutoff.as_ref(), queue_comparable);
+    let mut ctx_elements: Vec<&str> = vec![&changes_line];
+    if let Some(ref stale) = stale_note {
+        ctx_elements.push(stale);
+    }
+    if let Some(ref timing) = timing_note {
+        ctx_elements.push(timing);
+    }
+    let changes_block = context_block(&ctx_elements);
 
     let best_action = select_best_next_action(
         view,
@@ -911,17 +1000,21 @@ pub(crate) fn personal_blocks_v2(
     }
 
     let mut head_text = format!(
-        "*Personal queue*\n\
-         Reviews you owe: {owed_now} ({})\n\
-         Your move: {mine_now} ({})\n\
-         Waiting on others: {waiting_now} ({})\n\
+        "*Your PRs*\n\
+         Open on board: {open_now} ({})\n\
+         Awaiting review: {review_now} ({})\n\
+         Overdue PRs: {overdue_now} ({})\n\
          {changes_line}\n",
-        format_delta(owed_delta),
-        format_delta(mine_delta),
-        format_delta(waiting_delta),
+        format_delta(open_delta),
+        format_delta(review_delta),
+        format_delta(overdue_delta),
     );
     if let Some(ref stale) = stale_note {
         head_text.push_str(stale);
+        head_text.push('\n');
+    }
+    if let Some(ref timing) = timing_note {
+        head_text.push_str(timing);
         head_text.push('\n');
     }
     if let Some(ref action) = best_action {
@@ -1147,12 +1240,16 @@ mod tests {
 
         let rows = blocks[0]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0][0]["text"], "Personal queue");
+        assert_eq!(rows[0][0]["text"], "Your PRs");
         assert_eq!(rows[0][1]["text"], "Now");
         assert_eq!(rows[0][2]["text"], "Change");
-        assert_eq!(rows[1][0]["text"], "Reviews you owe");
-        assert_eq!(rows[2][0]["text"], "Your move");
-        assert_eq!(rows[3][0]["text"], "Waiting on others");
+        assert_eq!(rows[1][0]["text"], "Open on board");
+        assert_eq!(rows[2][0]["text"], "Awaiting review");
+        assert_eq!(rows[3][0]["text"], "Overdue PRs");
+        assert!(
+            text.starts_with("*Your PRs*\nOpen on board: "),
+            "fallback text must start with Your PRs scorecard: {text}"
+        );
 
         fn walk(b: &Value, in_container: bool, tables: &mut usize) {
             let btype = b["type"].as_str().unwrap();
@@ -1232,10 +1329,12 @@ mod tests {
         cur.generated_at = ts("2026-12-16T07:05:00Z");
         cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
 
-        // Add one more owed review for alice and 2 distinct authored merges
-        // (with a duplicate key entry to prove deduplication).
+        // Add one owed review on carol's PR (#3050, must NOT affect alice's Your PRs table),
+        // one new overdue authored PR in Review for alice (#3051 -> +1/+1/+1), and 2 distinct
+        // authored merges (with a duplicate key entry to prove deduplication).
         let template = cur.prs.iter().find(|p| p.number == 3000).unwrap().clone();
         let mut extra = sample_pr(&template, PLATFORM, 3050);
+        extra.author = Some("carol".into());
         extra.since = Some(ts("2026-12-15T20:00:00Z"));
         extra.since_basis = Some(SinceBasis::Engine);
         extra.stage = Stage::Review;
@@ -1243,8 +1342,17 @@ mod tests {
             area: "dpp".into(),
             approvers: vec!["alice".into(), "bob".into()],
         }];
+        let mut extra_authored = sample_pr(&template, PLATFORM, 3051);
+        extra_authored.author = Some("ALICE".into());
+        extra_authored.author_kind = Kind::Human;
+        extra_authored.since = Some(ts("2026-12-10T00:00:00Z"));
+        extra_authored.since_basis = Some(SinceBasis::Engine);
+        extra_authored.lateness = Some(Lateness::Late);
+        extra_authored.stage = Stage::Review;
         cur.prs.push(extra);
+        cur.prs.push(extra_authored);
         let alice_mut = cur.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice_mut.authored.push(format!("{PLATFORM}#3051"));
         alice_mut.owes.push(Owed {
             pr: format!("{PLATFORM}#3050"),
             areas: vec![AreaPart {
@@ -1313,14 +1421,19 @@ mod tests {
         assert_v2_invariants(&payload);
 
         let blocks = payload["blocks"].as_array().unwrap();
-        assert!(!payload["text"].as_str().unwrap().contains("Good morning"));
+        let text = payload["text"].as_str().unwrap();
+        assert!(!text.contains("Good morning"));
         let rows = blocks[0]["rows"].as_array().unwrap();
-        assert_eq!(rows[1][1]["text"], "2");
+        // Fixture starts with 4 authored PRs for alice (0 awaiting review, 0 overdue);
+        // adding #3051 (Review, Late) yields 5/1/1 (+1/+1/+1), while carol's #3050 only
+        // appears in Reviews you owe (2).
+        assert_eq!(rows[1][1]["text"], "5");
         assert_eq!(rows[1][2]["text"], "+1");
         assert_eq!(rows[2][1]["text"], "1");
-        assert_eq!(rows[2][2]["text"], "0");
-        assert_eq!(rows[3][1]["text"], "0");
-        assert_eq!(rows[3][2]["text"], "0");
+        assert_eq!(rows[2][2]["text"], "+1");
+        assert_eq!(rows[3][1]["text"], "1");
+        assert_eq!(rows[3][2]["text"], "+1");
+        assert!(text.contains("*Reviews you owe (2)*"), "{text}");
         assert_eq!(
             blocks[1]["elements"][0]["text"],
             "Changes since yesterday morning · 2 of your PRs merged."
@@ -1332,13 +1445,26 @@ mod tests {
         let mut cur = all_good(crate::testdata::fixture());
         cur.generated_at = ts("2026-12-16T07:05:00Z");
         cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
-        // Mark #3000 (alice's only owed review) as already closed in cur_raw.closed.
+        // Mark #3000 (alice's only owed review, by carol) and #1234 (one of alice's 4 authored PRs)
+        // as already closed in cur.closed.
         cur.closed.push(ClosedPr {
             key: format!("{PLATFORM}#3000"),
             repo: PLATFORM.into(),
             number: 3000,
             author: Some("carol".into()),
             author_id: Some(2),
+            created_at: ts("2026-12-10T00:00:00Z"),
+            ready_at: Some(ts("2026-12-10T00:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:04:00Z")),
+            closed_at: ts("2026-12-16T07:04:00Z"),
+            reviews: vec![],
+        });
+        cur.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#1234"),
+            repo: PLATFORM.into(),
+            number: 1234,
+            author: Some("alice".into()),
+            author_id: Some(1),
             created_at: ts("2026-12-10T00:00:00Z"),
             ready_at: Some(ts("2026-12-10T00:00:00Z")),
             merged_at: Some(ts("2026-12-16T07:04:00Z")),
@@ -1353,10 +1479,18 @@ mod tests {
         assert_v2_invariants(&payload);
 
         let rows = payload["blocks"][0]["rows"].as_array().unwrap();
-        assert_eq!(rows[1][1]["text"], "0", "closed PR must not count as owed");
+        assert_eq!(
+            rows[1][1]["text"], "3",
+            "closed authored PR #1234 must be excluded from Open on board (4 -> 3)"
+        );
+        let blocks_str = payload["blocks"].to_string();
         assert!(
-            !payload["blocks"].to_string().contains("platform#3000"),
-            "closed PR must not render in v2 lists or Best next action"
+            blocks_str.contains("*Reviews you owe (0)*"),
+            "closed owed PR #3000 must be excluded from Reviews you owe list: {blocks_str}"
+        );
+        assert!(
+            !blocks_str.contains("platform#3000") && !blocks_str.contains("platform#1234"),
+            "closed PRs must not render in v2 lists or Best next action: {blocks_str}"
         );
     }
 
@@ -2136,6 +2270,27 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Stale data for 80 repositories."));
+
+        // Zero-row hostile timing caveat: 80 healthy repos all missing stage entry times.
+        let mut timing_d = zero_d.clone();
+        for r in &mut timing_d.repos {
+            r.fetch_error = None;
+            r.engine_state_available = true;
+            r.stage_times_error = Some("timeline rate limit".into());
+        }
+        let t_view = build_view(&timing_d, 1);
+        let t_alice = timing_d.people.iter().find(|p| p.login == "alice").unwrap();
+        let t_payload = personal_blocks_v2(
+            &t_view,
+            t_alice,
+            &history_from(Some(&timing_d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&t_payload);
+        assert!(t_payload["blocks"][1]["elements"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Stage entry times incomplete for 80 repositories;"));
     }
 
     #[test]
