@@ -46,10 +46,17 @@ pub struct AppState {
     /// Serializes cold-cache builds of `team_blocks` so concurrent misses
     /// coalesce into a single history load and render per generation.
     team_blocks_build: tokio::sync::Mutex<()>,
+    /// Snapshot-level personal history last parsed, keyed by `view.version`,
+    /// shared across all logins without per-login cache growth.
+    personal_history: RwLock<Option<(i64, Arc<crate::personal_progress::PersonalHistory>)>>,
+    /// Serializes cold-cache loads of `personal_history` per snapshot version.
+    personal_history_build: tokio::sync::Mutex<()>,
     /// Pushes stored since the process started.
     pushes: AtomicU64,
     #[cfg(test)]
     team_blocks_builds: AtomicU64,
+    #[cfg(test)]
+    personal_history_builds: AtomicU64,
     /// `None` while sign-in is not configured.
     signin: Option<SignIn>,
 }
@@ -64,9 +71,13 @@ impl AppState {
             cached: RwLock::new(None),
             team_blocks: RwLock::new(None),
             team_blocks_build: tokio::sync::Mutex::new(()),
+            personal_history: RwLock::new(None),
+            personal_history_build: tokio::sync::Mutex::new(()),
             pushes: AtomicU64::new(0),
             #[cfg(test)]
             team_blocks_builds: AtomicU64::new(0),
+            #[cfg(test)]
+            personal_history_builds: AtomicU64::new(0),
             signin: None,
         }
     }
@@ -209,6 +220,77 @@ impl AppState {
             .as_ref()
             .filter(|(ver, n, _)| *ver == version && *n == pushes)
             .map(|(_, _, payload)| payload.clone())
+    }
+
+    /// Snapshot-level history for personal v2 digests, cached by `view.version`
+    /// so concurrent and multi-login requests share one SQLite read and JSON
+    /// parse per snapshot.
+    pub(crate) async fn personal_history(
+        self: &Arc<Self>,
+        view: &Arc<View>,
+    ) -> Result<Arc<crate::personal_progress::PersonalHistory>, ApiError> {
+        if let Some(history) = self.cached_personal_history(view.version) {
+            return Ok(history);
+        }
+        let _guard = self.personal_history_build.lock().await;
+        if let Some(history) = self.cached_personal_history(view.version) {
+            return Ok(history);
+        }
+        #[cfg(test)]
+        self.personal_history_builds.fetch_add(1, Ordering::SeqCst);
+        let view_for_read = view.clone();
+        let raw_history = self
+            .read(move |reader| {
+                crate::personal_progress::fetch_raw_personal_history(reader, &view_for_read)
+            })
+            .await?;
+        let history = tokio::task::spawn_blocking(move || {
+            crate::personal_progress::parse_raw_personal_history(raw_history).map(Arc::new)
+        })
+        .await
+        .map_err(|e| ApiError::internal(anyhow::anyhow!("personal history task: {e}")))?
+        .map_err(ApiError::internal)?;
+        *self
+            .personal_history
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some((view.version, history.clone()));
+        Ok(history)
+    }
+
+    fn cached_personal_history(
+        &self,
+        version: i64,
+    ) -> Option<Arc<crate::personal_progress::PersonalHistory>> {
+        let cached = self
+            .personal_history
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        cached
+            .as_ref()
+            .filter(|(ver, _)| *ver == version)
+            .map(|(_, history)| history.clone())
+    }
+
+    /// Build the Stage 1 personal Blocks payload for `login` on the live
+    /// overlaid view, or `Ok(None)` when `login` is not in the view.
+    pub async fn personal_blocks_v2(
+        self: &Arc<Self>,
+        login: &str,
+    ) -> Result<Option<serde_json::Value>, ApiError> {
+        let view = self.view().await?;
+        if view.person(login).is_none() {
+            return Ok(None);
+        }
+        let history = self.personal_history(&view).await?;
+        let Some(person) = view.person(login) else {
+            return Ok(None);
+        };
+        Ok(Some(crate::personal_progress::personal_blocks_v2(
+            &view,
+            person,
+            &history,
+            &self.ingest.audience,
+        )))
     }
 }
 
@@ -627,6 +709,60 @@ mod tests {
             state.team_blocks_builds.load(Ordering::SeqCst),
             1,
             "concurrent misses for the same generation must coalesce"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_personal_history_misses_coalesce_across_logins() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.sqlite");
+        let mut writer = Store::open(&db).unwrap();
+        let base = crate::testdata::fixture();
+        for day in 0..2 {
+            let mut snap = base.clone();
+            snap.generated_at = base.generated_at + TimeDelta::days(day);
+            let raw = serde_json::to_string(&snap).unwrap();
+            writer.import(&snap, &raw, snap.generated_at).unwrap();
+        }
+        let reader = Reader::open(&db).unwrap();
+        let ingest = IngestConfig {
+            audience: "https://pr-hygiene.services.dash.org".into(),
+            repository_id: 1,
+            repository_owner_id: 1,
+            git_ref: "refs/heads/master".into(),
+            workflow_ref: "dashpay/stale_prs_are_bad/.github/workflows/pr-hygiene.yml@refs/heads/master".into(),
+            job_workflow_ref: "dashpay/stale_prs_are_bad/.github/workflows/pr-hygiene-post.yml@refs/heads/master".into(),
+            verdict_repos: vec![],
+            verdict_job_workflow_ref: "dashpay/stale_prs_are_bad/.github/workflows/pr-review-reusable.yml@refs/heads/master".into(),
+            body_limit: 1024 * 1024,
+            job_timeout_secs: 1800,
+        };
+        let state = Arc::new(AppState::new(
+            ingest,
+            Arc::new(KeyCache::new(Box::new(NoopKeys))),
+            writer,
+            reader,
+        ));
+
+        let logins = ["alice", "QuantumExplorer", "alice", "QuantumExplorer"];
+        let barrier = Arc::new(Barrier::new(logins.len()));
+        let mut handles = Vec::new();
+        for login in logins {
+            let st = state.clone();
+            let b = barrier.clone();
+            handles.push(tokio::spawn(async move {
+                b.wait().await;
+                st.personal_blocks_v2(login).await.unwrap().unwrap()
+            }));
+        }
+        for h in handles {
+            let payload = h.await.unwrap();
+            assert_eq!(payload["blocks"][0]["type"], "table");
+        }
+        assert_eq!(
+            state.personal_history_builds.load(Ordering::SeqCst),
+            1,
+            "concurrent personal v2 requests for different logins must share one history load"
         );
     }
 }

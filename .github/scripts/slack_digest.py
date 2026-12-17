@@ -57,6 +57,9 @@ USER_ID = re.compile(r'[UW][A-Z0-9]{2,}')
 LOGIN = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})')
 PILOT_RECIPIENT = 'shumkov'
 TEAM_BLOCKS_ENDPOINT = '/api/v1/digest?format=slack-blocks'
+PERSONAL_BLOCKS_V2_ENDPOINT = f'/api/v1/people/{PILOT_RECIPIENT}?format=slack-blocks-v2'
+PERSONAL_TABLE_HEADERS = ('Personal queue', 'Now', 'Change')
+PERSONAL_TABLE_ROWS = ('Reviews you owe', 'Your move', 'Waiting on others')
 
 
 class Failed(Exception):
@@ -82,6 +85,40 @@ def load_config(path=CONFIG):
             raise ValueError(f'slack.json: {login}: {user!r} is not a Slack user ID')
         users[login] = user
     return channel, users
+
+
+def load_pilot_recipient(path=CONFIG, login=PILOT_RECIPIENT):
+    """Read only `users[login]` from `slack.json` without validating `channel_id`
+    or unrelated users, so personal pilot isolation does not depend on them."""
+    config = json.loads(Path(path).read_text())
+    if not isinstance(config, dict):
+        raise ValueError('slack.json: root must be a JSON object')
+    users = config.get('users')
+    if not isinstance(users, dict):
+        raise ValueError('slack.json: users must be a JSON object')
+    user = users.get(login)
+    if not (isinstance(user, str) and USER_ID.fullmatch(user)):
+        raise ValueError(f'slack.json: {login}: {user!r} is not a Slack user ID')
+    return user
+
+
+def scrub_secret(value, secret=''):
+    if not isinstance(value, str):
+        return value
+    if secret:
+        return value.replace(secret, '[REDACTED]')
+    return value
+
+
+def sanitize_service_url(url, secret=''):
+    """Remove any embedded URL credentials, query or fragment and scrub secrets."""
+    parts = urllib.parse.urlsplit(url.rstrip('/'))
+    host = parts.hostname or ''
+    if ':' in host and not host.startswith('['):
+        host = f'[{host}]'
+    netloc = f'{host}:{parts.port}' if parts.port is not None else host
+    cleaned = urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip('/'), '', ''))
+    return scrub_secret(cleaned, secret)
 
 
 def weekday_hour(t, hour):
@@ -213,6 +250,21 @@ class Poster:
             raise Failed(f'the service answered {TEAM_BLOCKS_ENDPOINT} with HTTP {status}')
         return self._parse_team_blocks(body)
 
+    def personal_blocks_v2_message(self):
+        """Fetch only the Stage 1 personal Blocks v2 representation for shumkov; never fall back."""
+        status, body = self.get(PERSONAL_BLOCKS_V2_ENDPOINT)
+        if status != 200:
+            raise Failed(f'the service answered {PERSONAL_BLOCKS_V2_ENDPOINT} with HTTP {status}')
+        try:
+            data = json.loads(body)
+        except ValueError:
+            raise Failed('the service answered with malformed JSON') from None
+        if not (isinstance(data, dict) and isinstance(data.get('text'), str)
+                and data['text'] and isinstance(data.get('blocks'), list)):
+            raise Failed('the service answered with a malformed personal Blocks v2 digest')
+        validate_personal_v2_blocks(data['blocks'], data['text'])
+        return data['text'], data['blocks']
+
     def slack(self, method, payload=None, query=None):
         url = f'{SLACK}/{method}'
         headers = {'Authorization': 'Bearer ' + self.token}
@@ -325,66 +377,71 @@ def sanitize_warning(value, limit=200):
     return cleaned[:limit]
 
 
-def _validate_team_block(block, in_container=False):
+def _validate_block_tree(block, label, in_container=False, allow_dividers=True):
     if not isinstance(block, dict) or not isinstance(block.get('type'), str):
-        raise Failed('team Blocks payload contains a malformed block')
+        raise Failed(f'{label} payload contains a malformed block')
     btype = block['type']
     count = 1
     chars = 0
     tables = 0
-    if btype == 'header':
+    if btype == 'divider':
+        if not allow_dividers:
+            raise Failed(f'{label} payload must not contain divider blocks')
+    elif btype == 'header':
         text_obj = block.get('text')
         if not (isinstance(text_obj, dict) and isinstance(text_obj.get('text'), str)):
-            raise Failed('team Blocks header is missing text')
+            raise Failed(f'{label} header is missing text')
         if len(text_obj['text']) > MAX_TITLE_CHARS:
-            raise Failed(f'team Blocks header exceeds {MAX_TITLE_CHARS} characters')
+            raise Failed(f'{label} header exceeds {MAX_TITLE_CHARS} characters')
         chars += len(text_obj['text'])
     elif btype == 'section':
         text_obj = block.get('text')
         if not (isinstance(text_obj, dict) and isinstance(text_obj.get('text'), str)):
-            raise Failed('team Blocks section is missing text')
+            raise Failed(f'{label} section is missing text')
         if len(text_obj['text']) > MAX_SECTION_CHARS:
-            raise Failed(f'team Blocks section exceeds {MAX_SECTION_CHARS} characters')
+            raise Failed(f'{label} section exceeds {MAX_SECTION_CHARS} characters')
         chars += len(text_obj['text'])
     elif btype == 'context':
         elements = block.get('elements')
         if not isinstance(elements, list) or not elements:
-            raise Failed('team Blocks context has invalid elements')
+            raise Failed(f'{label} context has invalid elements')
         for el in elements:
             if not (isinstance(el, dict) and isinstance(el.get('text'), str)):
-                raise Failed('team Blocks context element is missing text')
+                raise Failed(f'{label} context element is missing text')
             if len(el['text']) > MAX_SECTION_CHARS:
-                raise Failed(f'team Blocks context element exceeds {MAX_SECTION_CHARS} characters')
+                raise Failed(f'{label} context element exceeds {MAX_SECTION_CHARS} characters')
             chars += len(el['text'])
     elif btype == 'table':
         if in_container:
-            raise Failed('team Blocks container has an invalid child block')
+            raise Failed(f'{label} container has an invalid child block')
         tables = 1
         rows = block.get('rows')
         if not (isinstance(rows, list) and len(rows) == 4):
-            raise Failed('team Blocks table must have 4 rows')
+            raise Failed(f'{label} table must have 4 rows')
         for row in rows:
             if not (isinstance(row, list) and len(row) == 3):
-                raise Failed('team Blocks table row must have 3 cells')
+                raise Failed(f'{label} table row must have 3 cells')
             for cell in row:
                 if not (isinstance(cell, dict) and cell.get('type') == 'raw_text'
                         and isinstance(cell.get('text'), str)):
-                    raise Failed('team Blocks table cell must be raw_text')
+                    raise Failed(f'{label} table cell must be raw_text')
                 chars += len(cell['text'])
     elif btype == 'container':
         if in_container:
-            raise Failed('team Blocks container has an invalid child block')
+            raise Failed(f'{label} container has an invalid child block')
         title_obj = block.get('title')
         if not (isinstance(title_obj, dict) and isinstance(title_obj.get('text'), str)):
-            raise Failed('team Blocks container is missing title')
+            raise Failed(f'{label} container is missing title')
         if len(title_obj['text']) > MAX_TITLE_CHARS:
-            raise Failed(f'team Blocks container title exceeds {MAX_TITLE_CHARS} characters')
+            raise Failed(f'{label} container title exceeds {MAX_TITLE_CHARS} characters')
         chars += len(title_obj['text'])
         children = block.get('child_blocks')
         if not isinstance(children, list) or len(children) > MAX_CONTAINER_CHILDREN:
-            raise Failed(f'team Blocks container exceeds {MAX_CONTAINER_CHILDREN} children')
+            raise Failed(f'{label} container exceeds {MAX_CONTAINER_CHILDREN} children')
         for child in children:
-            c_count, c_chars, c_tables = _validate_team_block(child, in_container=True)
+            c_count, c_chars, c_tables = _validate_block_tree(
+                child, label, in_container=True, allow_dividers=allow_dividers
+            )
             count += c_count
             chars += c_chars
             tables += c_tables
@@ -409,7 +466,7 @@ def validate_team_blocks(blocks, text=''):
     total = 0
     total_chars = len(text) if isinstance(text, str) else 0
     for block in blocks:
-        b_count, b_chars, b_tables = _validate_team_block(block)
+        b_count, b_chars, b_tables = _validate_block_tree(block, 'team Blocks')
         total += b_count
         total_chars += b_chars
         tables += b_tables
@@ -421,18 +478,63 @@ def validate_team_blocks(blocks, text=''):
         raise Failed(f'team Blocks payload exceeds {MAX_MESSAGE_CHARS} characters ({total_chars})')
 
 
-def extract_pilot_receipt(answer):
+def validate_personal_v2_blocks(blocks, text=''):
+    """Verify the Stage 1 personal Blocks v2 payload starts with the 4x3 table,
+    has a muted context second block, zero dividers, and fits all Slack limits."""
+    if not (isinstance(text, str) and text):
+        raise Failed('personal Blocks v2 payload has empty text')
+    if len(text) > MAX_TEXT:
+        raise Failed(f'personal Blocks v2 fallback text exceeds {MAX_TEXT} characters ({len(text)})')
+    if not isinstance(blocks, list) or len(blocks) < 2:
+        raise Failed('personal Blocks v2 payload must have at least table and context blocks')
+    if not (isinstance(blocks[0], dict) and blocks[0].get('type') == 'table'):
+        raise Failed('personal Blocks v2 first block must be the queue table')
+    if not (isinstance(blocks[1], dict) and blocks[1].get('type') == 'context'):
+        raise Failed('personal Blocks v2 second block must be the interval context')
+
+    tables = 0
+    total = 0
+    total_chars = len(text)
+    for block in blocks:
+        b_count, b_chars, b_tables = _validate_block_tree(
+            block, 'personal Blocks v2', allow_dividers=False
+        )
+        total += b_count
+        total_chars += b_chars
+        tables += b_tables
+    if tables != 1:
+        raise Failed(f'personal Blocks v2 payload must have exactly 1 table, found {tables}')
+    rows = blocks[0]['rows']
+    headers = tuple(cell['text'] for cell in rows[0])
+    row_labels = tuple(row[0]['text'] for row in rows[1:])
+    if headers != PERSONAL_TABLE_HEADERS or row_labels != PERSONAL_TABLE_ROWS:
+        raise Failed('personal Blocks v2 table headers or rows do not match contract')
+    if total > MAX_TOTAL_BLOCKS:
+        raise Failed(f'personal Blocks v2 payload exceeds {MAX_TOTAL_BLOCKS} blocks ({total})')
+    if total_chars > MAX_MESSAGE_CHARS:
+        raise Failed(f'personal Blocks v2 payload exceeds {MAX_MESSAGE_CHARS} characters ({total_chars})')
+
+
+def extract_pilot_receipt(answer, secret=''):
     """Extract only allowlisted, non-secret delivery confirmation fields from Slack."""
     ok = answer.get('ok') is True
-    channel = answer.get('channel') if isinstance(answer.get('channel'), str) and answer['channel'] else None
-    ts = answer.get('ts') if isinstance(answer.get('ts'), str) and answer['ts'] else None
-    warning = sanitize_warning(answer.get('warning'))
+    channel = (
+        scrub_secret(sanitize_warning(answer.get('channel'), limit=64), secret)
+        if isinstance(answer.get('channel'), str) and answer['channel']
+        else None
+    )
+    ts = (
+        scrub_secret(sanitize_warning(answer.get('ts'), limit=64), secret)
+        if isinstance(answer.get('ts'), str) and answer['ts']
+        else None
+    )
+    warning = scrub_secret(sanitize_warning(answer.get('warning')), secret)
     metadata = answer.get('response_metadata')
     raw_warnings = metadata.get('warnings') if isinstance(metadata, dict) else None
     response_warnings = []
     if isinstance(raw_warnings, list):
         for item in raw_warnings[:20]:
-            cleaned = sanitize_warning(item)
+            cleaned = scrub_secret(sanitize_warning(item), secret)
             if cleaned:
                 response_warnings.append(cleaned)
     msg = answer.get('message')
@@ -479,10 +581,105 @@ def write_pilot_artifact(path, artifact):
                 pass
 
 
-def format_receipt_summary(receipt):
-    channel = sanitize_warning(receipt.get('channel'), limit=64) if receipt.get('channel') else None
-    ts = sanitize_warning(receipt.get('ts'), limit=64) if receipt.get('ts') else None
+def format_receipt_summary(receipt, secret=''):
+    channel = scrub_secret(sanitize_warning(receipt.get('channel'), limit=64), secret) if receipt.get('channel') else None
+    ts = scrub_secret(sanitize_warning(receipt.get('ts'), limit=64), secret) if receipt.get('ts') else None
     return f"channel={channel}, ts={ts}, confirmed_blocks={receipt.get('confirmed_blocks')}"
+
+
+def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path=None):
+    """Send or preview ONLY the Stage 1 personal Blocks v2 digest as a single DM
+    to configured shumkov (no team digest, no channel, no fallback, no retry)."""
+    if not (isinstance(recipient_uid, str) and USER_ID.fullmatch(recipient_uid)):
+        raise Failed(f'{PILOT_RECIPIENT} has no valid Slack user ID in slack.json')
+
+    secret = poster.token or ''
+    safe_service = sanitize_service_url(poster.service, secret)
+    artifact = {
+        'mode': 'personal-blocks-pilot',
+        'sent': False,
+        'service': safe_service,
+        'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
+        'recipient_login': PILOT_RECIPIENT,
+        'payload': None,
+        'receipt': None,
+        'error': None,
+    }
+    previews = []
+    outcome = None
+    base_error = None
+    pre_send_write_failed = False
+    try:
+        if poster.send and not artifact_path:
+            pre_send_write_failed = True
+            raise Failed('--personal-blocks-pilot --send requires --pilot-artifact')
+        text, blocks = poster.personal_blocks_v2_message()
+        # Construct outbound Slack message strictly locally, ignoring any extra
+        # service fields.
+        payload = {**message(recipient_uid, text), 'blocks': blocks}
+        artifact['payload'] = payload
+        if poster.send:
+            try:
+                write_pilot_artifact(artifact_path, artifact)
+            except OSError as e:
+                pre_send_write_failed = True
+                raise Failed(f'could not persist pilot payload before send ({type(e).__name__})') from None
+            # Single send attempt only: never retry or fall back to legacy/text.
+            answer = poster.slack('chat.postMessage', payload)
+            receipt = extract_pilot_receipt(answer, secret=secret)
+            artifact['receipt'] = receipt
+            if not (receipt['ok'] and receipt['ts']):
+                raise Failed('Slack receipt missing delivery timestamp')
+            if not (receipt['channel'] and DM_CHANNEL_ID.fullmatch(receipt['channel'])):
+                raise Failed('Slack receipt did not confirm a DM channel')
+            if not receipt['confirmed_blocks']:
+                raise Failed('Slack accepted the message without native personal blocks')
+            artifact['sent'] = True
+            outcome = f"sent (personal-blocks pilot; ts={receipt['ts']})"
+        else:
+            previews.append((f'{PILOT_RECIPIENT} (personal-blocks pilot)', text))
+            outcome = 'previewed (personal-blocks pilot)'
+    except Exception as e:
+        base_error = scrub_secret(sanitize_warning(failure(e), limit=300) or 'FAILED: unexpected_error', secret)
+        r = artifact.get('receipt')
+        if isinstance(r, dict) and r.get('ok') is True:
+            outcome = f'{base_error} ({format_receipt_summary(r, secret)}); do not resend'
+        else:
+            outcome = base_error
+        artifact['error'] = outcome
+
+    if not pre_send_write_failed:
+        try:
+            write_pilot_artifact(artifact_path, artifact)
+        except OSError as e:
+            print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            r = artifact.get('receipt')
+            if artifact['sent'] and isinstance(r, dict):
+                outcome = (
+                    f'FAILED: artifact write failed after send '
+                    f'({format_receipt_summary(r, secret)}); do not resend'
+                )
+            elif isinstance(r, dict) and r.get('ok') is True:
+                prefix = base_error or outcome
+                outcome = (
+                    f'{prefix}; artifact write failed '
+                    f'({format_receipt_summary(r, secret)}); do not resend'
+                )
+            elif isinstance(r, dict):
+                outcome = f'{outcome}; artifact write failed ({format_receipt_summary(r, secret)})'
+            elif not outcome.startswith('FAILED'):
+                outcome = f'FAILED: artifact write failed ({type(e).__name__})'
+
+    rows = [(f'{PILOT_RECIPIENT} (personal-blocks pilot)', outcome)]
+    report = [f'## Slack personal-blocks pilot, {now:%a %Y-%m-%d %H:%M} UTC'
+              f'{" (dry run: nothing sent)" if not poster.send else ""}', '',
+              '| To | Outcome |', '|---|---|']
+    report += [f'| {target} | {out} |' for target, out in rows]
+    for target, text in previews:
+        f = fence(text)
+        report += ['', f'### {target}', '', f, text.rstrip('\n'), f]
+    summary('\n'.join(report) + '\n')
+    return rows
 
 
 def run_team_blocks_pilot(now, configured_channel, users, poster, summary, artifact_path=None):
@@ -645,10 +842,63 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                         help='test send: this person gets their digest and the team digest as DMs, nobody else anything')
     parser.add_argument('--team-blocks-pilot', action='store_true',
                         help='pilot mode: send only the team Blocks digest as a single DM to configured shumkov')
+    parser.add_argument('--personal-blocks-pilot', action='store_true',
+                        help='pilot mode: send only the Stage 1 personal Blocks v2 digest as a single DM to configured shumkov')
     parser.add_argument('--pilot-artifact', metavar='PATH',
                         help='write non-secret pilot payload and Slack receipt JSON to PATH')
     parser.add_argument('--service', default=SERVICE)
     args = parser.parse_args(argv)
+    if args.team_blocks_pilot and args.personal_blocks_pilot:
+        parser.error('--team-blocks-pilot and --personal-blocks-pilot cannot be combined')
+
+    def summary(text):
+        print(text)
+        path = env.get('GITHUB_STEP_SUMMARY')
+        if path:
+            with open(path, 'a') as f:
+                f.write(text)
+
+    token = env.get('PR_REVIEW_SLACK_BOT_TOKEN', '')
+    if args.personal_blocks_pilot:
+        if args.force:
+            parser.error('--personal-blocks-pilot cannot be combined with --force')
+        if args.only is not None and args.only != PILOT_RECIPIENT:
+            parser.error(f'--personal-blocks-pilot only targets {PILOT_RECIPIENT!r}')
+        try:
+            recipient_uid = load_pilot_recipient(config, PILOT_RECIPIENT)
+        except ValueError as e:
+            parser.error(f'--personal-blocks-pilot: {e}')
+        if args.send and not args.pilot_artifact:
+            err = 'FAILED: --personal-blocks-pilot --send requires --pilot-artifact'
+            print(f'::error::{err}')
+            return 1
+        if args.send and not token:
+            err = 'FAILED: --personal-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'
+            try:
+                write_pilot_artifact(args.pilot_artifact, {
+                    'mode': 'personal-blocks-pilot',
+                    'sent': False,
+                    'service': sanitize_service_url(args.service),
+                    'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
+                    'recipient_login': PILOT_RECIPIENT,
+                    'payload': None,
+                    'receipt': None,
+                    'error': err,
+                })
+            except OSError as e:
+                print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            print(f'::error::{err}')
+            return 1
+        poster = Poster(http, args.service, token, bool(args.send), dm_blocks=False)
+        rows = run_personal_blocks_pilot(
+            now or datetime.now(timezone.utc), recipient_uid, poster, summary, args.pilot_artifact
+        )
+        failed = [target for target, outcome in rows if outcome.startswith('FAILED')]
+        if failed:
+            print(f'::error::Slack personal-blocks pilot failed for: {", ".join(failed)}')
+            return 1
+        return 0
+
     channel, users = load_config(config)
     if args.team_blocks_pilot:
         if args.force:
@@ -660,14 +910,6 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
     elif args.only is not None and not users.get(args.only):
         parser.error(f'--only {args.only!r} has no Slack ID in slack.json')
 
-    def summary(text):
-        print(text)
-        path = env.get('GITHUB_STEP_SUMMARY')
-        if path:
-            with open(path, 'a') as f:
-                f.write(text)
-
-    token = env.get('PR_REVIEW_SLACK_BOT_TOKEN', '')
     if args.team_blocks_pilot:
         if args.send and not token:
             err = 'FAILED: --team-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'

@@ -969,5 +969,362 @@ class TeamBlocksPilot(unittest.TestCase):
                         self.assertIn(exp_blocks, saved['error'])
 
 
+def valid_personal_v2_payload():
+    return {
+        'text': (
+            '*Personal queue*\n'
+            'Reviews you owe: 2 (+1)\n'
+            'Your move: 1 (0)\n'
+            'Waiting on others: 0 (0)\n'
+            'Changes since yesterday morning · 3 of your PRs merged.\n\n'
+            '*Best next action*\n'
+            'Review <https://github.com/dashpay/tenderdash/pull/1705|tenderdash#1705> · pass witnesses\n'
+            'First open layer of stack #1693 · waiting 14h. You or lklimek can approve.\n\n'
+            '<https://service.example/#/people/shumkov|Open your page →>\n'
+        ),
+        'blocks': [
+            {
+                'type': 'table',
+                'column_settings': [{'is_wrapped': True}, {'align': 'right'}, {'align': 'right'}],
+                'rows': [
+                    [{'type': 'raw_text', 'text': 'Personal queue'}, {'type': 'raw_text', 'text': 'Now'}, {'type': 'raw_text', 'text': 'Change'}],
+                    [{'type': 'raw_text', 'text': 'Reviews you owe'}, {'type': 'raw_text', 'text': '2'}, {'type': 'raw_text', 'text': '+1'}],
+                    [{'type': 'raw_text', 'text': 'Your move'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
+                    [{'type': 'raw_text', 'text': 'Waiting on others'}, {'type': 'raw_text', 'text': '0'}, {'type': 'raw_text', 'text': '0'}],
+                ],
+            },
+            {
+                'type': 'context',
+                'elements': [{'type': 'mrkdwn', 'verbatim': True, 'text': 'Changes since yesterday morning · 3 of your PRs merged.'}],
+            },
+            {
+                'type': 'section',
+                'expand': True,
+                'text': {'type': 'mrkdwn', 'verbatim': True, 'text': '*Best next action*\nReview <https://github.com/dashpay/tenderdash/pull/1705|tenderdash#1705> · pass witnesses'},
+            },
+            {
+                'type': 'context',
+                'elements': [{'type': 'mrkdwn', 'verbatim': True, 'text': 'First open layer of stack #1693 · waiting 14h. You or lklimek can approve.'}],
+            },
+            {
+                'type': 'section',
+                'expand': True,
+                'text': {'type': 'mrkdwn', 'verbatim': True, 'text': '<https://service.example/#/people/shumkov|Open your page →>'},
+            },
+        ],
+    }
+
+
+class PersonalBlocksPilot(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.summary = Path(self.dir.name) / 'summary.md'
+
+    def config(self, channel='C0123', users=None):
+        path = Path(self.dir.name) / 'slack.json'
+        path.write_text(json.dumps({'version': 1, 'channel_id': channel, 'users': users or {}}))
+        return path
+
+    def run_pilot(
+        self,
+        fake,
+        argv=(),
+        token=TOKEN,
+        channel='C0123',
+        users=None,
+        now=utc(5, 15),
+        service=SERVICE,
+        with_artifact=True,
+    ):
+        users = {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'} if users is None else users
+        artifact = Path(self.dir.name) / 'personal-pilot.json'
+        env = {'GITHUB_STEP_SUMMARY': str(self.summary)}
+        if token:
+            env['PR_REVIEW_SLACK_BOT_TOKEN'] = token
+        cli = ['--service', service, '--personal-blocks-pilot']
+        if with_artifact:
+            cli += ['--pilot-artifact', str(artifact)]
+        cli += list(argv)
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            code = digest.main(
+                cli,
+                env=env,
+                http=fake,
+                now=now,
+                config=self.config(channel, users),
+            )
+        if token:
+            self.assertNotIn(token, out.getvalue())
+            self.assertNotIn(token, self.summary.read_text() if self.summary.exists() else '')
+            if artifact.exists():
+                self.assertNotIn(token, artifact.read_text())
+        return code, out.getvalue(), artifact
+
+    def test_personal_pilot_sends_single_dm_to_shumkov_ignores_unrelated_config_and_redacts_secrets(self):
+        payload = valid_personal_v2_payload()
+
+        class PilotService(Fake):
+            def __call__(self, method, url, headers, body=None):
+                self.calls.append((method, url, headers, body))
+                if url.endswith('/api/v1/people/shumkov?format=slack-blocks-v2'):
+                    return 200, json.dumps({**payload, 'channel': 'CWRONG', 'parse': 'full'}).encode()
+                if url.endswith('/chat.postMessage'):
+                    self.assert_slack(headers)
+                    sent = json.loads(body)
+                    return 200, json.dumps({
+                        'ok': True,
+                        'channel': 'D8S925DM',
+                        'ts': '1734400000.000100',
+                        'warning': f'echo {TOKEN} warning\nline2',
+                        'response_metadata': {'warnings': [f'tok={TOKEN}']},
+                        'message': {'blocks': sent['blocks']},
+                    }).encode()
+                raise AssertionError(f'unexpected call in personal pilot: {method} {url}')
+
+        fake = PilotService({})
+        # Invalid channel_id and invalid unrelated login must not break personal pilot;
+        # service URL credentials/query must be stripped from persisted artifact.
+        code, _, artifact = self.run_pilot(
+            fake,
+            ['--send'],
+            channel='#bad-channel',
+            users={'shumkov': 'U8S925N3E', '../bad': 'NOT_A_UID'},
+            service=f'https://user:{TOKEN}@service.example?secret={TOKEN}',
+        )
+        self.assertEqual(code, 0)
+        posts = fake.posts()
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]['channel'], 'U8S925N3E')
+        self.assertEqual(posts[0]['parse'], 'none')
+        self.assertEqual(posts[0]['blocks'], payload['blocks'])
+        data = json.loads(artifact.read_text())
+        self.assertEqual(data['mode'], 'personal-blocks-pilot')
+        self.assertEqual(data['service'], 'https://service.example')
+        self.assertTrue(data['sent'])
+        self.assertEqual(data['recipient_login'], 'shumkov')
+        self.assertEqual(data['payload'], posts[0])
+        self.assertEqual(data['receipt']['channel'], 'D8S925DM')
+        self.assertTrue(data['receipt']['confirmed_blocks'])
+        self.assertIn('[REDACTED]', data['receipt']['warning'])
+        self.assertIn('[REDACTED]', data['receipt']['response_warnings'][0])
+
+    def test_personal_pilot_dry_run_writes_preview_artifact_without_slack(self):
+        payload = valid_personal_v2_payload()
+
+        def svc(method, url, headers, body=None):
+            self.assertEqual(url, SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2')
+            return 200, json.dumps(payload).encode()
+
+        code, _, artifact = self.run_pilot(svc, [], token='', channel=None)
+        self.assertEqual(code, 0)
+        data = json.loads(artifact.read_text())
+        self.assertEqual(data['mode'], 'personal-blocks-pilot')
+        self.assertFalse(data['sent'])
+        self.assertIsNone(data['receipt'])
+        self.assertIsNone(data['error'])
+        self.assertEqual(data['payload']['channel'], 'U8S925N3E')
+
+    def test_personal_pilot_rejects_conflicting_flags_missing_token_and_missing_artifact_on_send(self):
+        for bad_argv in (['--force'], ['--only', 'alice'], ['--team-blocks-pilot']):
+            with self.subTest(bad_argv=bad_argv):
+                fake = Fake({})
+                with self.assertRaises(SystemExit):
+                    self.run_pilot(fake, bad_argv)
+                self.assertEqual(fake.posts(), [])
+
+        # Missing shumkov mapping is refused before any HTTP call.
+        fake = Fake({})
+        with self.assertRaises(SystemExit):
+            self.run_pilot(fake, ['--send'], users={'alice': 'U0ALICE', 'shumkov': None})
+        self.assertEqual(fake.calls, [])
+
+        # --send without --pilot-artifact must fail before touching service or Slack.
+        fake = Fake({})
+        code, out, _ = self.run_pilot(fake, ['--send'], with_artifact=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.calls, [])
+        self.assertIn('--pilot-artifact', out)
+
+        # --send without token fails exit 1 and writes error artifact.
+        fake = Fake({})
+        code, _, artifact = self.run_pilot(fake, ['--send'], token='')
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.calls, [])
+        data = json.loads(artifact.read_text())
+        self.assertFalse(data['sent'])
+        self.assertIn('PR_REVIEW_SLACK_BOT_TOKEN', data['error'])
+
+    def test_personal_pilot_pre_send_validation_rejects_contract_violations(self):
+        def make_bad(kind):
+            p = valid_personal_v2_payload()
+            if kind == 'text_over_3900':
+                p['text'] = 'x' * 3901
+            elif kind == 'top_divider':
+                p['blocks'].append({'type': 'divider'})
+            elif kind == 'nested_divider':
+                p['blocks'].append({
+                    'type': 'container',
+                    'width': 'standard',
+                    'title': {'type': 'plain_text', 'text': '1 more review'},
+                    'is_collapsible': True,
+                    'default_collapsed': True,
+                    'child_blocks': [{'type': 'divider'}],
+                })
+            elif kind == 'first_not_table':
+                p['blocks'].insert(0, {'type': 'section', 'text': {'type': 'mrkdwn', 'text': 'Greeting'}})
+            elif kind == 'second_not_context':
+                p['blocks'][1] = {'type': 'section', 'text': {'type': 'mrkdwn', 'text': 'Not context'}}
+            elif kind == 'wrong_table_header':
+                p['blocks'][0]['rows'][0][0]['text'] = 'Team queue'
+            elif kind == 'over_50_blocks':
+                p['blocks'].extend(
+                    {'type': 'section', 'text': {'type': 'mrkdwn', 'text': f'row {i}'}}
+                    for i in range(50)
+                )
+            elif kind == 'over_10_children':
+                p['blocks'].append({
+                    'type': 'container',
+                    'width': 'standard',
+                    'title': {'type': 'plain_text', 'text': '11 more reviews'},
+                    'is_collapsible': True,
+                    'default_collapsed': True,
+                    'child_blocks': [
+                        {'type': 'section', 'text': {'type': 'mrkdwn', 'text': f'c {i}'}}
+                        for i in range(11)
+                    ],
+                })
+            elif kind == 'section_over_3000':
+                p['blocks'][2]['text']['text'] = 'a' * 3001
+            return p
+
+        for kind in (
+            'text_over_3900',
+            'top_divider',
+            'nested_divider',
+            'first_not_table',
+            'second_not_context',
+            'wrong_table_header',
+            'over_50_blocks',
+            'over_10_children',
+            'section_over_3000',
+        ):
+            with self.subTest(kind=kind):
+                bad = make_bad(kind)
+                calls = []
+
+                def transport(method, url, headers, body=None, obj=bad):
+                    calls.append((method, url))
+                    return 200, json.dumps(obj).encode()
+
+                code, _, artifact = self.run_pilot(transport, ['--send'])
+                self.assertEqual(code, 1)
+                self.assertEqual(len(calls), 1, f'{kind} must never call Slack or fallback')
+                data = json.loads(artifact.read_text())
+                self.assertFalse(data['sent'])
+                self.assertTrue(data['error'].startswith('FAILED:'))
+
+    def test_personal_pilot_never_falls_back_or_resends_and_preserves_evidence(self):
+        payload = valid_personal_v2_payload()
+        for case in (
+            'service_400',
+            'service_500',
+            'service_timeout',
+            'service_incomplete_read',
+            'invalid_blocks',
+            'timeout',
+            'slack_incomplete_read',
+            'ratelimited',
+            'http_500',
+            'stripped_blocks',
+            'non_dm_channel',
+            'missing_ts',
+        ):
+            with self.subTest(case=case):
+                calls = []
+
+                def transport(method, url, headers, body=None, c=case):
+                    calls.append((method, url))
+                    if url == SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2':
+                        if c == 'service_400':
+                            return 400, b'unknown format'
+                        if c == 'service_500':
+                            return 500, b'internal'
+                        if c == 'service_timeout':
+                            raise TimeoutError()
+                        if c == 'service_incomplete_read':
+                            raise IncompleteRead(b'{')
+                        return 200, json.dumps(payload).encode()
+                    if url.endswith('/chat.postMessage'):
+                        if c == 'invalid_blocks':
+                            return 200, b'{"ok": false, "error": "invalid_blocks"}'
+                        if c == 'timeout':
+                            raise TimeoutError()
+                        if c == 'slack_incomplete_read':
+                            raise IncompleteRead(b'{')
+                        if c == 'ratelimited':
+                            return 200, b'{"ok": false, "error": "ratelimited"}'
+                        if c == 'http_500':
+                            return 500, b'oops'
+                        if c == 'stripped_blocks':
+                            return 200, b'{"ok": true, "channel": "D8S925DM", "ts": "1.2", "message": {"blocks": []}}'
+                        if c == 'non_dm_channel':
+                            return 200, json.dumps({
+                                'ok': True, 'channel': 'C0123', 'ts': '1.2',
+                                'message': {'blocks': payload['blocks']},
+                            }).encode()
+                        if c == 'missing_ts':
+                            return 200, json.dumps({
+                                'ok': True, 'channel': 'D8S925DM',
+                                'message': {'blocks': payload['blocks']},
+                            }).encode()
+                    raise AssertionError(f'unexpected fallback/call in {c}: {method} {url}')
+
+                self.summary.write_text('')
+                code, _, artifact = self.run_pilot(transport, ['--send'])
+                self.assertEqual(code, 1)
+                slack_posts = [c for c in calls if c[1].endswith('/chat.postMessage')]
+                expected_posts = 0 if case.startswith('service_') else 1
+                self.assertEqual(len(slack_posts), expected_posts, case)
+                data = json.loads(artifact.read_text())
+                self.assertFalse(data['sent'])
+                if case in ('stripped_blocks', 'non_dm_channel', 'missing_ts'):
+                    self.assertIn('do not resend', data['error'].lower())
+                    self.assertIn('do not resend', self.summary.read_text().lower())
+                    self.assertIsNotNone(data['payload'])
+
+        # Post-send write failure preserves pre-send payload, never resends, warns do not resend.
+        real_write = digest.write_pilot_artifact
+        writes = [0]
+        posts = []
+
+        def fail_second_write(path, art):
+            writes[0] += 1
+            if writes[0] == 1:
+                return real_write(path, art)
+            raise OSError('disk full')
+
+        def ok_transport(method, url, headers, body=None):
+            if url == SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2':
+                return 200, json.dumps(payload).encode()
+            sent = json.loads(body)
+            posts.append(sent)
+            return 200, json.dumps({
+                'ok': True, 'channel': 'D8S925DM', 'ts': '1734400000.000500',
+                'message': {'blocks': sent['blocks']},
+            }).encode()
+
+        self.summary.write_text('')
+        with mock.patch.object(digest, 'write_pilot_artifact', side_effect=fail_second_write):
+            code, _, artifact = self.run_pilot(ok_transport, ['--send'])
+        self.assertEqual(code, 1)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(json.loads(artifact.read_text())['payload'], posts[0])
+        summary_text = self.summary.read_text()
+        self.assertIn('1734400000.000500', summary_text)
+        self.assertIn('do not resend', summary_text.lower())
+
+
 if __name__ == '__main__':
     unittest.main()

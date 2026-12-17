@@ -123,6 +123,7 @@ async fn an_unknown_or_malformed_parameter_is_a_400() {
         "/api/v1/stages?x=1",
         "/api/v1/digest?format=json",
         "/api/v1/digest?format=html",
+        "/api/v1/digest?format=slack-blocks-v2",
         "/api/v1/prs/dashpay/platform/3000?expand=all",
         "/api/v1/prs/dashpay/platform/latest",
     ] {
@@ -648,13 +649,24 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         });
         data.prs.push(pr);
     }
-    data.people.extend([short, busy, solo]);
+    let mut shumkov = short.clone();
+    shumkov.login = "shumkov".into();
+    let mut idle_user = alice.clone();
+    idle_user.login = "idleuser".into();
+    idle_user.owes.clear();
+    idle_user.authored.clear();
+    data.people
+        .retain(|p| !p.login.eq_ignore_ascii_case("shumkov"));
+    data.people.extend([short, busy, solo, shumkov, idle_user]);
     ingest(&app, &data).await;
     let mut answers = serde_json::Map::new();
     let mut paths = vec![
         "/api/v1/digest?format=slack".to_string(),
         "/api/v1/digest?format=slack-blocks".to_string(),
         "/api/v1/stages".into(),
+        "/api/v1/people/shumkov?format=slack-blocks-v2".into(),
+        "/api/v1/people/idleuser".into(),
+        "/api/v1/people/idleuser?format=slack-blocks-v2".into(),
     ];
     for login in ["alice", "short", "busy", "newcomer", "solo"] {
         paths.push(format!("/api/v1/people/{login}"));
@@ -810,6 +822,11 @@ async fn team_blocks_delivery_line_labels_unmerged_closures_as_closed() {
     let mut store = Store::open(&app.db).unwrap();
 
     let mut prev = snapshot(5);
+    for r in &mut prev.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
     prev.generated_at = ts("2026-12-15T07:05:00Z");
     prev.closed_since = Some(prev.generated_at - TimeDelta::days(30));
     prev.prs.clear();
@@ -902,4 +919,120 @@ async fn team_blocks_delivery_line_labels_unmerged_closures_as_closed() {
     let fallback_lines: Vec<&str> = body["text"].as_str().unwrap().lines().collect();
     assert_eq!(fallback_lines[1], expected);
     assert!(!body.to_string().contains("closed without merge"));
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_serves_json_with_etag_and_keeps_legacy_personal_routes_unchanged() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    let mut prev = snapshot(5);
+    for r in &mut prev.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    prev.generated_at = ts("2026-12-15T07:05:00Z");
+    prev.closed_since = Some(prev.generated_at - TimeDelta::days(30));
+    store
+        .import(
+            &prev,
+            &serde_json::to_string(&prev).unwrap(),
+            prev.generated_at,
+        )
+        .unwrap();
+
+    let mut cur = prev.clone();
+    cur.generated_at = ts("2026-12-16T07:05:00Z");
+    cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
+    cur.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#9991"),
+        repo: PLATFORM.into(),
+        number: 9991,
+        author: Some("alice".into()),
+        author_id: Some(1),
+        created_at: ts("2026-12-14T10:00:00Z"),
+        ready_at: Some(ts("2026-12-14T10:00:00Z")),
+        merged_at: Some(ts("2026-12-15T15:00:00Z")),
+        closed_at: ts("2026-12-15T15:00:00Z"),
+        reviews: vec![],
+    });
+    store
+        .import(
+            &cur,
+            &serde_json::to_string(&cur).unwrap(),
+            cur.generated_at,
+        )
+        .unwrap();
+
+    let res = get(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert!(res.headers()[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+    let etag = res.headers()[header::ETAG].to_str().unwrap().to_string();
+    let v2: Value = serde_json::from_str(&text_body(res).await).unwrap();
+    let blocks = v2["blocks"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], "table");
+    assert_eq!(blocks[1]["type"], "context");
+    assert_eq!(
+        blocks[1]["elements"][0]["text"],
+        "Changes since yesterday morning · 1 of your PRs merged."
+    );
+    assert_eq!(blocks.iter().filter(|b| b["type"] == "divider").count(), 0);
+    assert!(!v2["text"].as_str().unwrap().contains("Good morning"));
+
+    // Strong ETag revalidation returns 304.
+    let reval = Request::get("/api/v1/people/alice?format=slack-blocks-v2")
+        .header(header::IF_NONE_MATCH, &etag)
+        .body(Body::empty())
+        .unwrap();
+    let res304 = send(&app, reval).await;
+    assert_eq!(res304.status(), StatusCode::NOT_MODIFIED);
+
+    // Unknown login returns 404 JSON; invalid login returns 400.
+    assert_eq!(
+        get(&app, "/api/v1/people/nobody-here?format=slack-blocks-v2")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(
+            &app,
+            "/api/v1/people/not%20a%20login?format=slack-blocks-v2"
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Legacy ?format=slack-blocks keeps greeting + dividers unchanged.
+    let (_, legacy_v1) = get_json(&app, "/api/v1/people/alice?format=slack-blocks").await;
+    assert_eq!(legacy_v1["blocks"][0]["type"], "section");
+    assert!(legacy_v1["blocks"][0]["text"]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("*Good morning, alice!*"));
+    assert!(legacy_v1["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["type"] == "divider"));
+    assert!(legacy_v1["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b["type"] != "table"));
+
+    // Legacy ?format=slack stays plain text with greeting.
+    let legacy_text = text_body(get(&app, "/api/v1/people/alice?format=slack").await).await;
+    assert!(legacy_text.starts_with("*Good morning, alice!*"));
 }

@@ -313,3 +313,96 @@ for mode in (
             assert len(fb_posts) == 1, f'{mode}: must not double-send on ambiguous Slack error'
             if mode == 'slack_incomplete_read':
                 assert 'Slack chat.postMessage could not be reached: IncompleteRead' in summary_text, summary_text
+
+# Exercise the Stage 1 personal-blocks pilot against the real Rust router's
+# /api/v1/people/shumkov?format=slack-blocks-v2 (both dry run and live send).
+personal_pilot_posts = []
+
+
+def personal_pilot_transport(method, url, headers, body=None):
+    if url.startswith(service + '/'):
+        assert url == service + '/api/v1/people/shumkov?format=slack-blocks-v2', url
+        return 200, answers[url[len(service):]].encode()
+    assert method == 'POST' and url == 'https://slack.com/api/chat.postMessage', url
+    sent = json.loads(body)
+    personal_pilot_posts.append(sent)
+    return 200, json.dumps({
+        'ok': True,
+        'channel': 'DSHUMKOV2',
+        'ts': '1734400000.000100',
+        'message': {'blocks': sent['blocks']},
+    }).encode()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    config = Path(tmp) / 'slack.json'
+    artifact_path = Path(tmp) / 'pilot-personal-blocks.json'
+    # Include an intentionally invalid channel_id and unrelated user to verify
+    # personal pilot reads and validates only shumkov.
+    config.write_text(json.dumps({
+        'channel_id': '#not-a-channel-id',
+        'users': {'shumkov': 'U8S925N3E', 'alice': 'UALICE', 'lklimek': None},
+    }))
+    status = poster['main'](
+        ['--personal-blocks-pilot', '--send', '--pilot-artifact', str(artifact_path), '--service', service],
+        http=personal_pilot_transport,
+        config=config,
+        env={'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic-personal-secret'},
+        now=datetime(2026, 12, 7, 15, tzinfo=timezone.utc),
+    )
+    assert status == 0
+    assert len(personal_pilot_posts) == 1
+    sent_dm = personal_pilot_posts[0]
+    assert sent_dm['channel'] == 'U8S925N3E'
+    assert sent_dm['blocks'][0]['type'] == 'table'
+    assert sent_dm['blocks'][1]['type'] == 'context'
+    assert all(b['type'] != 'divider' for b in walk(sent_dm['blocks']))
+    assert sum(b['type'] == 'table' for b in walk(sent_dm['blocks'])) == 1
+    assert len(sent_dm['text']) <= 3900
+    assert 'Good morning' not in sent_dm['text']
+    raw_artifact = artifact_path.read_text()
+    assert 'synthetic-personal-secret' not in raw_artifact
+    art = json.loads(raw_artifact)
+    assert art['mode'] == 'personal-blocks-pilot'
+    assert art['sent'] is True
+    assert art['endpoint'] == '/api/v1/people/shumkov?format=slack-blocks-v2'
+    assert art['recipient_login'] == 'shumkov'
+    assert art['payload'] == sent_dm
+    assert art['receipt']['channel'] == 'DSHUMKOV2'
+    assert art['receipt']['confirmed_blocks'] is True
+
+# Regular scheduled delivery with PR_REVIEW_SLACK_DM_BLOCKS=true keeps legacy
+# v1 personal layout and skips users with no owed/waiting/authored moves even
+# though their v2 endpoint exists.
+sched_posts = []
+
+
+def sched_transport(method, url, headers, body=None):
+    if url.startswith(service + '/'):
+        return 200, answers[url[len(service):]].encode()
+    if url.startswith('https://slack.com/api/users.info?'):
+        return 200, b'{"ok":true,"user":{"tz_offset":3600}}'
+    assert method == 'POST' and url == 'https://slack.com/api/chat.postMessage', url
+    sched_posts.append(json.loads(body))
+    return 200, b'{"ok":true}'
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    config = Path(tmp) / 'slack.json'
+    config.write_text(json.dumps({
+        'channel_id': 'CTEAM',
+        'users': {'alice': 'UALICE', 'idleuser': 'UIDLEUSER', 'lklimek': None},
+    }))
+    status = poster['main'](
+        ['--send', '--service', service],
+        http=sched_transport,
+        config=config,
+        env={'PR_REVIEW_SLACK_DM_BLOCKS': 'true', 'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic'},
+        now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
+    )
+    assert status == 0
+    channels = [p['channel'] for p in sched_posts]
+    assert channels == ['CTEAM', 'UALICE'], f'idleuser and opt-out must not receive a DM: {channels}'
+    assert sched_posts[1]['blocks'][0]['type'] == 'section'
+    assert sched_posts[1]['blocks'][0]['text']['text'].startswith('*Good morning, alice!*')
+

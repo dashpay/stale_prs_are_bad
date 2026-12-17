@@ -1,0 +1,1791 @@
+//! Stage 1 personal morning Slack digest (`?format=slack-blocks-v2`):
+//! native 4×3 personal queue table first, muted interval & authored-merge
+//! summary second (with stale-repository caveats folded into the same context
+//! block), one eligible linked `Best next action` when clear, followed by the
+//! existing personal work lists, review-slot capacity, and dashboard link with
+//! zero divider blocks.
+//!
+//! Reads only public stored snapshots (`snapshots.raw`) and the live overlaid
+//! `View`. Never queries private Speed tables or GitHub.
+
+use crate::digest::{awaiting_review, clean};
+use crate::slack::{
+    board, build_personal_lists, context_block, fallback_texts, is_critical, link, listed_title,
+    pr_link, recorded_start, review_names, shorten, stage_age, text_block, PersonalDigest,
+    FALLBACK_CHARS, SECTION_CHARS,
+};
+use crate::store::Reader;
+use crate::team_progress::{
+    format_delta, format_utc_stamp, is_first_open_multi_layer, pick_prev_morning_id, repo_set,
+    repo_word, stack_summaries, stage_owner, sub_days, table_cell, view_repo_set, RawClosedKey,
+    StackSummary,
+};
+use crate::view::{self, View};
+use anyhow::Context;
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc, Weekday};
+use pr_hygiene::dashboard::{Owed, Owner, PersonOut, PrOut, RepoOut, Stage, StageOut};
+use pr_hygiene::stacks::Stack;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+const MAX_STALE_NOTE_CHARS: usize = 300;
+const MAX_AREA_NAME_CHARS: usize = 64;
+
+/// Lightweight projection of the current raw snapshot for personal v2 digests:
+/// skips `people`, `reviews`, and `review_evidence`.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPersonalCurrent {
+    pub generated_at: DateTime<Utc>,
+    pub repos: Vec<RepoOut>,
+    #[serde(default)]
+    pub prs: Vec<RawPersonalOpenPr>,
+    #[serde(default)]
+    pub closed: Vec<RawPersonalClosedPr>,
+    #[serde(default)]
+    pub closed_since: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPersonalOpenPr {
+    pub key: String,
+    #[serde(default, deserialize_with = "pr_hygiene::stacks::deserialize_stack")]
+    pub stack: Option<Stack>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPersonalClosedPr {
+    pub key: String,
+    pub repo: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    pub merged_at: Option<DateTime<Utc>>,
+    pub closed_at: DateTime<Utc>,
+}
+
+/// Lightweight projection of the prior canonical morning snapshot for personal
+/// queue deltas.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPersonalPrior {
+    pub generated_at: DateTime<Utc>,
+    pub repos: Vec<RepoOut>,
+    pub stages: Vec<StageOut>,
+    pub prs: Vec<RawPersonalPriorPr>,
+    #[serde(default)]
+    pub people: Vec<RawPersonalPriorPerson>,
+    #[serde(default)]
+    pub closed: Vec<RawClosedKey>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPersonalPriorPr {
+    pub key: String,
+    pub stage: Stage,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPersonalPriorPerson {
+    pub login: String,
+    #[serde(default)]
+    pub owes: Vec<RawPriorOwed>,
+    #[serde(default)]
+    pub authored: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPriorOwed {
+    pub pr: String,
+}
+
+/// Raw snapshot strings fetched under the SQLite reader lock, parsed outside it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RawPersonalHistory {
+    pub cur_raw: Option<String>,
+    pub prev_cutoff: Option<String>,
+    pub expected_morning_missing: Option<NaiveDate>,
+}
+
+/// Parsed snapshot-level history shared across all logins for `view.version`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PersonalHistory {
+    pub cur_raw: Option<RawPersonalCurrent>,
+    pub prev_cutoff: Option<RawPersonalPrior>,
+    pub expected_morning_missing: Option<NaiveDate>,
+}
+
+/// Fetch at most two raw snapshot JSON strings (`cur_raw` and prior canonical
+/// UTC morning `prev_cutoff`) while holding the read-only SQLite lock.
+pub(crate) fn fetch_raw_personal_history(
+    reader: &Reader,
+    view: &View,
+) -> anyhow::Result<RawPersonalHistory> {
+    let since = view.generated_at - TimeDelta::days(8);
+    let headers = reader.snapshot_headers_since(view.version, since)?;
+    let cur_raw = reader.snapshot_raw(view.version)?;
+    let cur_date = view.generated_at.date_naive();
+    let (prev_id, expected_morning_missing) =
+        pick_prev_morning_id(&headers, view.version - 1, cur_date);
+    let prev_cutoff = match prev_id {
+        Some((id, _)) => reader.snapshot_raw(id)?,
+        None => None,
+    };
+    Ok(RawPersonalHistory {
+        cur_raw,
+        prev_cutoff,
+        expected_morning_missing,
+    })
+}
+
+/// Parse fetched personal history outside the SQLite reader lock.
+pub(crate) fn parse_raw_personal_history(
+    raw: RawPersonalHistory,
+) -> anyhow::Result<PersonalHistory> {
+    let cur_raw = raw
+        .cur_raw
+        .as_deref()
+        .map(|s| serde_json::from_str::<RawPersonalCurrent>(s).context("current raw snapshot"))
+        .transpose()?;
+    let prev_cutoff = raw
+        .prev_cutoff
+        .as_deref()
+        .map(|s| serde_json::from_str::<RawPersonalPrior>(s).context("prior raw snapshot"))
+        .transpose()?;
+    Ok(PersonalHistory {
+        cur_raw,
+        prev_cutoff,
+        expected_morning_missing: raw.expected_morning_missing,
+    })
+}
+
+fn personal_table(
+    owed_now: usize,
+    owed_delta: Option<isize>,
+    mine_now: usize,
+    mine_delta: Option<isize>,
+    waiting_now: usize,
+    waiting_delta: Option<isize>,
+) -> Value {
+    let rows = [
+        [
+            "Personal queue".to_string(),
+            "Now".to_string(),
+            "Change".to_string(),
+        ],
+        [
+            "Reviews you owe".into(),
+            owed_now.to_string(),
+            format_delta(owed_delta),
+        ],
+        [
+            "Your move".into(),
+            mine_now.to_string(),
+            format_delta(mine_delta),
+        ],
+        [
+            "Waiting on others".into(),
+            waiting_now.to_string(),
+            format_delta(waiting_delta),
+        ],
+    ];
+    json!({
+        "type": "table",
+        "column_settings": [
+            {"is_wrapped": true},
+            {"align": "right"},
+            {"align": "right"}
+        ],
+        "rows": rows
+            .iter()
+            .map(|row| row.iter().map(|c| table_cell(c)).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    })
+}
+
+fn bounded_area_name(area: &str) -> String {
+    if area == "fallback" {
+        "files with no dedicated owner".to_string()
+    } else {
+        format!("`{}`", shorten(area, MAX_AREA_NAME_CHARS))
+    }
+}
+
+fn format_area_list(areas: &[&str]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for &a in areas {
+        if !unique.contains(&a) {
+            unique.push(a);
+        }
+    }
+    match unique.len() {
+        0 => String::new(),
+        1 => bounded_area_name(unique[0]),
+        2 => format!(
+            "{} and {}",
+            bounded_area_name(unique[0]),
+            bounded_area_name(unique[1])
+        ),
+        n => format!(
+            "{}, {} (+{} more)",
+            bounded_area_name(unique[0]),
+            bounded_area_name(unique[1]),
+            n - 2
+        ),
+    }
+}
+
+fn is_self_review_action(next: &str) -> bool {
+    next.starts_with("Author must tick the Self-review box or post /self-reviewed ")
+        || next.starts_with("Author must post /self-reviewed ")
+}
+
+fn self_review_sentence(next: &str) -> &'static str {
+    if next.ends_with(" after bot completion") {
+        "Tick the Self-review checkbox on GitHub after the bots finish."
+    } else {
+        "Tick the Self-review checkbox on GitHub."
+    }
+}
+
+fn is_clean_mergeable(pr: &PrOut) -> bool {
+    pr.stage == Stage::Mergeable
+        && !pr.ci_failing
+        && !pr.merge_conflict
+        && pr.engine_state.as_deref() == Some("ready-to-merge")
+}
+
+/// Confirm stack lower-layer visibility before recommending a PR.
+///
+/// `Stack.closed` counts closures anywhere in the stack (not only lower
+/// layers), so an incomplete stack with `position > 1` can hide an open lower
+/// layer. A PR whose stack metadata was stripped by an `open_lists` overlay
+/// push also has unknown stack order until the next snapshot.
+fn proven_lower_order(
+    pr: &PrOut,
+    stacks: &HashMap<(&str, u32), StackSummary>,
+    overlay_invalidated: &HashSet<&str>,
+) -> bool {
+    if overlay_invalidated.contains(pr.key.as_str()) {
+        return false;
+    }
+    let Some(s) = pr.stack else {
+        return true;
+    };
+    let Some(summary) = stacks.get(&(pr.repo.as_str(), s.number)) else {
+        return false;
+    };
+    summary.is_complete() || s.position == 1
+}
+
+fn stack_context_label(pr: &PrOut, stacks: &HashMap<(&str, u32), StackSummary>) -> Option<String> {
+    let s = pr.stack?;
+    if s.size <= 1 {
+        return None;
+    }
+    let is_first = s.position == 1
+        || stacks
+            .get(&(pr.repo.as_str(), s.number))
+            .is_some_and(|sum| sum.is_complete() && s.position == sum.min_open_position);
+    if is_first {
+        Some(format!("First open layer of stack #{}", s.number))
+    } else {
+        Some(format!(
+            "Layer {} of {} in stack #{}",
+            s.position, s.size, s.number
+        ))
+    }
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+    }
+}
+
+struct BestAction {
+    action_line: String,
+    context_line: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthorAction {
+    Merge,
+    ResolveConflicts,
+    FixCi,
+    AddressFeedback,
+    SelfReview,
+}
+
+fn select_best_next_action(
+    view: &View,
+    owed_items: &[(&Owed, &PrOut)],
+    mine_items: &[&PrOut],
+    closed_keys: &HashSet<&str>,
+    overlay_invalidated: &HashSet<&str>,
+) -> Option<BestAction> {
+    let now = view.generated_at;
+    let stale_repos: HashSet<&str> = view
+        .repos
+        .iter()
+        .filter(|r| r.stale)
+        .map(|r| r.repo.as_str())
+        .collect();
+    let stacks = stack_summaries(view, closed_keys);
+
+    // 1. Eligible owed reviews (preferred).
+    let mut reviews: Vec<(&Owed, &PrOut)> = owed_items
+        .iter()
+        .copied()
+        .filter(|&(owed, pr)| {
+            if stale_repos.contains(pr.repo.as_str()) {
+                return false;
+            }
+            if !awaiting_review(view, pr) || pr.ci_failing || pr.merge_conflict {
+                return false;
+            }
+            if !pr.objectors.is_empty() {
+                if !owed.rereview {
+                    return false;
+                }
+            } else if owed.areas.is_empty() && !owed.rereview {
+                return false;
+            }
+            if !proven_lower_order(pr, &stacks, overlay_invalidated) {
+                return false;
+            }
+            if let Some(s) = pr.stack {
+                let blocked_by_lower = view.prs.iter().any(|other| {
+                    !closed_keys.contains(other.key.as_str())
+                        && other.repo == pr.repo
+                        && other
+                            .stack
+                            .is_some_and(|os| os.number == s.number && os.position < s.position)
+                        && !is_clean_mergeable(other)
+                });
+                if blocked_by_lower {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let is_sole_actor = |o: &Owed| o.rereview || o.areas.iter().any(|a| a.others.is_empty());
+    reviews.sort_by(|&(ao, ap), &(bo, bp)| {
+        let a_rec = recorded_start(ap);
+        let b_rec = recorded_start(bp);
+        is_critical(bp)
+            .cmp(&is_critical(ap))
+            .then_with(|| is_sole_actor(bo).cmp(&is_sole_actor(ao)))
+            .then_with(|| a_rec.is_none().cmp(&b_rec.is_none()))
+            .then_with(|| a_rec.cmp(&b_rec))
+            .then_with(|| ap.since.is_none().cmp(&bp.since.is_none()))
+            .then_with(|| ap.since.cmp(&bp.since))
+            .then_with(|| {
+                is_first_open_multi_layer(bp, &stacks).cmp(&is_first_open_multi_layer(ap, &stacks))
+            })
+            .then_with(|| ap.key.cmp(&bp.key))
+    });
+
+    if let Some((owed, pr)) = reviews.into_iter().next() {
+        let verb = if owed.rereview { "Re-review" } else { "Review" };
+        let action_line = format!("{verb} {} · {}", pr_link(pr), listed_title(pr));
+
+        let mut meta: Vec<String> = Vec::new();
+        if let Some(label) = stack_context_label(pr, &stacks) {
+            meta.push(label);
+        }
+        if let Some(age) = stage_age(pr, now) {
+            meta.push(format!("waiting {age}"));
+        }
+        let meta_sentence = if meta.is_empty() {
+            String::new()
+        } else {
+            format!("{}.", capitalize_first(&meta.join(" · ")))
+        };
+
+        let sole_areas: Vec<&str> = owed
+            .areas
+            .iter()
+            .filter(|a| a.others.is_empty())
+            .map(|a| a.area.as_str())
+            .collect();
+        let eligibility = if owed.rereview {
+            if !sole_areas.is_empty() {
+                format!(
+                    "Your objection needs re-review, and you are the sole approver for {}.",
+                    format_area_list(&sole_areas)
+                )
+            } else {
+                "Your objection needs re-review or resolution.".to_string()
+            }
+        } else if !sole_areas.is_empty() {
+            format!(
+                "You are the sole approver for {}.",
+                format_area_list(&sole_areas)
+            )
+        } else if !owed.areas.is_empty()
+            && owed.areas.iter().all(|a| a.others == owed.areas[0].others)
+        {
+            format!(
+                "You or {} can approve.",
+                review_names(&owed.areas[0].others, " or ")
+            )
+        } else {
+            let all_areas: Vec<&str> = owed.areas.iter().map(|a| a.area.as_str()).collect();
+            format!("You can approve {}.", format_area_list(&all_areas))
+        };
+
+        let context_line = if meta_sentence.is_empty() {
+            eligibility
+        } else {
+            format!("{meta_sentence} {eligibility}")
+        };
+        return Some(BestAction {
+            action_line,
+            context_line,
+        });
+    }
+
+    // 2. Concrete authored fallback when no owed review qualifies.
+    let mut authored_candidates: Vec<(&PrOut, AuthorAction)> = mine_items
+        .iter()
+        .copied()
+        .filter_map(|pr| {
+            if stale_repos.contains(pr.repo.as_str()) {
+                return None;
+            }
+            if !proven_lower_order(pr, &stacks, overlay_invalidated) {
+                return None;
+            }
+            if pr.stage == Stage::Mergeable {
+                if !is_clean_mergeable(pr) {
+                    return None;
+                }
+                if let Some(s) = pr.stack {
+                    let has_lower_open = view.prs.iter().any(|other| {
+                        !closed_keys.contains(other.key.as_str())
+                            && other.repo == pr.repo
+                            && other
+                                .stack
+                                .is_some_and(|os| os.number == s.number && os.position < s.position)
+                    });
+                    if has_lower_open {
+                        return None;
+                    }
+                }
+                return Some((pr, AuthorAction::Merge));
+            }
+            let action = if pr.merge_conflict {
+                AuthorAction::ResolveConflicts
+            } else if pr.ci_failing {
+                AuthorAction::FixCi
+            } else if pr.changes_requested {
+                AuthorAction::AddressFeedback
+            } else if pr.next_action.as_deref().is_some_and(is_self_review_action) {
+                AuthorAction::SelfReview
+            } else {
+                return None;
+            };
+            if let Some(s) = pr.stack {
+                let lower_in_mine = mine_items.iter().any(|other| {
+                    other.repo == pr.repo
+                        && other
+                            .stack
+                            .is_some_and(|os| os.number == s.number && os.position < s.position)
+                });
+                if lower_in_mine {
+                    return None;
+                }
+            }
+            Some((pr, action))
+        })
+        .collect();
+
+    authored_candidates.sort_by(|&(ap, aa), &(bp, ba)| {
+        let a_rec = recorded_start(ap);
+        let b_rec = recorded_start(bp);
+        is_critical(bp)
+            .cmp(&is_critical(ap))
+            .then_with(|| (ba == AuthorAction::Merge).cmp(&(aa == AuthorAction::Merge)))
+            .then_with(|| {
+                is_first_open_multi_layer(bp, &stacks).cmp(&is_first_open_multi_layer(ap, &stacks))
+            })
+            .then_with(|| a_rec.is_none().cmp(&b_rec.is_none()))
+            .then_with(|| a_rec.cmp(&b_rec))
+            .then_with(|| ap.since.is_none().cmp(&bp.since.is_none()))
+            .then_with(|| ap.since.cmp(&bp.since))
+            .then_with(|| ap.key.cmp(&bp.key))
+    });
+
+    let (pr, action) = authored_candidates.into_iter().next()?;
+    let verb = match action {
+        AuthorAction::Merge => "Merge",
+        AuthorAction::ResolveConflicts => "Resolve conflicts on",
+        AuthorAction::FixCi => "Fix CI on",
+        AuthorAction::AddressFeedback => "Address feedback on",
+        AuthorAction::SelfReview => "Self-review",
+    };
+    let action_line = format!("{verb} {} · {}", pr_link(pr), listed_title(pr));
+
+    let mut meta: Vec<String> = Vec::new();
+    if let Some(label) = stack_context_label(pr, &stacks) {
+        meta.push(label);
+    }
+    if let Some(age) = stage_age(pr, now) {
+        meta.push(format!("waiting {age}"));
+    }
+    let meta_sentence = if meta.is_empty() {
+        String::new()
+    } else {
+        format!("{}.", capitalize_first(&meta.join(" · ")))
+    };
+
+    let detail = match action {
+        AuthorAction::Merge => "Ready to merge.".to_string(),
+        AuthorAction::ResolveConflicts => "Resolve the merge conflict to continue.".to_string(),
+        AuthorAction::FixCi => "Failing CI checks need a fix.".to_string(),
+        AuthorAction::AddressFeedback => "Address the requested review feedback.".to_string(),
+        AuthorAction::SelfReview => pr
+            .next_action
+            .as_deref()
+            .map(self_review_sentence)
+            .unwrap_or("Tick the Self-review checkbox on GitHub.")
+            .to_string(),
+    };
+    let context_line = if meta_sentence.is_empty() {
+        detail
+    } else {
+        format!("{meta_sentence} {detail}")
+    };
+    Some(BestAction {
+        action_line,
+        context_line,
+    })
+}
+
+fn stale_context_note(view: &View) -> Option<String> {
+    let stale_parts: Vec<String> = view
+        .repos
+        .iter()
+        .filter(|r| r.stale)
+        .map(|r| match r.data_as_of {
+            Some(at) => format!("{} (data from {})", clean(&r.repo), format_utc_stamp(at)),
+            None => format!("{} (no data yet)", clean(&r.repo)),
+        })
+        .collect();
+    if stale_parts.is_empty() {
+        return None;
+    }
+    let detailed = format!("Stale data: {}.", stale_parts.join("; "));
+    if detailed.chars().count() <= MAX_STALE_NOTE_CHARS {
+        Some(detailed)
+    } else {
+        Some(format!(
+            "Stale data for {} {}.",
+            stale_parts.len(),
+            repo_word(stale_parts.len())
+        ))
+    }
+}
+
+fn window_phrase(
+    cur_date: NaiveDate,
+    prev: &RawPersonalPrior,
+    expected_missing: Option<NaiveDate>,
+) -> String {
+    let prev_date = prev.generated_at.date_naive();
+    if let Some(missing_day) = expected_missing {
+        return format!(
+            "{} morning ({} snapshot unavailable)",
+            prev_date.format("%a %-d %b"),
+            missing_day.format("%a %-d %b")
+        );
+    }
+    if sub_days(cur_date, 1) == Some(prev_date) {
+        "yesterday morning".to_string()
+    } else if cur_date.weekday() == Weekday::Mon && sub_days(cur_date, 3) == Some(prev_date) {
+        "Friday morning".to_string()
+    } else {
+        format!("{} morning", prev_date.format("%a %-d %b"))
+    }
+}
+
+fn changes_and_merges_line(
+    view: &View,
+    person: &PersonOut,
+    history: &PersonalHistory,
+    queue_comparable: bool,
+) -> String {
+    let Some(prev_snap) = history.prev_cutoff.as_ref() else {
+        return "No prior morning snapshot yet — daily changes and merged counts start after the next morning snapshot.".to_string();
+    };
+    let window = window_phrase(
+        view.generated_at.date_naive(),
+        prev_snap,
+        history.expected_morning_missing,
+    );
+    let left = if queue_comparable {
+        format!("Changes since {window}")
+    } else {
+        format!("Queue changes unavailable since {window} (incomplete snapshot coverage)")
+    };
+
+    let right = match history.cur_raw.as_ref() {
+        None => "merged PRs unavailable".to_string(),
+        Some(raw) => {
+            let t_prev = prev_snap.generated_at;
+            let t_cur = raw.generated_at;
+            // Require proven closure horizon: explicit `closed_since <= t_prev`,
+            // or for legacy snapshots without `closed_since`, an actual closed
+            // PR on or before `t_prev` (so empty legacy `closed: []` is never
+            // mistaken for verified zero merges).
+            let horizon_ok = t_prev < t_cur
+                && match raw.closed_since {
+                    Some(s) => s <= t_prev,
+                    None => {
+                        (t_cur - t_prev) <= TimeDelta::days(7)
+                            && raw.closed.iter().any(|c| c.closed_at <= t_prev)
+                    }
+                };
+            let delivery_healthy: HashSet<&str> = if horizon_ok {
+                raw.repos
+                    .iter()
+                    .filter(|r| view::is_good(r) && r.closed_error.is_none())
+                    .map(|r| r.repo.as_str())
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            let cur_repo_names: HashSet<&str> = raw.repos.iter().map(|r| r.repo.as_str()).collect();
+            let removed_repos = prev_snap
+                .repos
+                .iter()
+                .filter(|r| !cur_repo_names.contains(r.repo.as_str()))
+                .count();
+
+            if delivery_healthy.is_empty() {
+                "merged PRs unavailable".to_string()
+            } else {
+                let merged_keys: HashSet<&str> = raw
+                    .closed
+                    .iter()
+                    .filter(|c| {
+                        delivery_healthy.contains(c.repo.as_str())
+                            && c.author
+                                .as_deref()
+                                .is_some_and(|a| a.eq_ignore_ascii_case(&person.login))
+                            && c.merged_at.is_some_and(|m| m > t_prev && m <= t_cur)
+                    })
+                    .map(|c| c.key.as_str())
+                    .collect();
+                let merged = merged_keys.len();
+                let total = raw.repos.len();
+                if delivery_healthy.len() == total && removed_repos == 0 {
+                    format!("{merged} of your PRs merged")
+                } else {
+                    let removed_note = if removed_repos > 0 {
+                        "; removed repositories excluded"
+                    } else {
+                        ""
+                    };
+                    if merged > 0 {
+                        format!(
+                            "{merged} of your PRs merged across {} of {total} {}{removed_note}",
+                            delivery_healthy.len(),
+                            repo_word(total)
+                        )
+                    } else {
+                        format!(
+                            "no merged PRs seen in {} of {total} {} (partial coverage{removed_note})",
+                            delivery_healthy.len(),
+                            repo_word(total)
+                        )
+                    }
+                }
+            }
+        }
+    };
+
+    format!("{left} · {right}.")
+}
+
+/// Build the Stage 1 personal morning digest (`?format=slack-blocks-v2`):
+/// `{ "text": "...", "blocks": [...] }` with zero divider blocks and the
+/// native 4×3 queue table as block 0.
+pub(crate) fn personal_blocks_v2(
+    view: &View,
+    person: &PersonOut,
+    history: &PersonalHistory,
+    dashboard: &str,
+) -> Value {
+    let closed_keys: HashSet<&str> = history
+        .cur_raw
+        .as_ref()
+        .map(|raw| raw.closed.iter().map(|c| c.key.as_str()).collect())
+        .unwrap_or_default();
+
+    let overlay_invalidated: HashSet<&str> = history
+        .cur_raw
+        .as_ref()
+        .map(|raw| {
+            raw.prs
+                .iter()
+                .filter(|rp| {
+                    rp.stack.is_some() && view.pr(&rp.key).is_some_and(|vp| vp.stack.is_none())
+                })
+                .map(|rp| rp.key.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let lists = build_personal_lists(view, person, &closed_keys);
+    let owed_now = lists.owed.len();
+    let mine_now = lists.mine.len();
+    let waiting_now = lists.awaiting.len();
+
+    let cur_repos = view_repo_set(view);
+    let queue_comparable = match (history.prev_cutoff.as_ref(), &cur_repos) {
+        (Some(prev_snap), Some(cur_set)) => repo_set(&prev_snap.repos).as_ref() == Some(cur_set),
+        _ => false,
+    };
+
+    let (owed_delta, mine_delta, waiting_delta) = if let Some(prev_snap) =
+        history.prev_cutoff.as_ref().filter(|_| queue_comparable)
+    {
+        let prev_closed: HashSet<&str> = prev_snap.closed.iter().map(|c| c.key.as_str()).collect();
+        let prev_prs: HashMap<&str, Stage> = prev_snap
+            .prs
+            .iter()
+            .filter(|p| !prev_closed.contains(p.key.as_str()))
+            .map(|p| (p.key.as_str(), p.stage))
+            .collect();
+        let (prev_owed, prev_mine, prev_waiting) = prev_snap
+            .people
+            .iter()
+            .find(|p| p.login.eq_ignore_ascii_case(&person.login))
+            .map_or((0, 0, 0), |pp| {
+                let po = pp
+                    .owes
+                    .iter()
+                    .filter(|o| prev_prs.contains_key(o.pr.as_str()))
+                    .count();
+                let pm = pp
+                    .authored
+                    .iter()
+                    .filter(|k| {
+                        prev_prs.get(k.as_str()).is_some_and(|&st| {
+                            stage_owner(&prev_snap.stages, st) == Some(Owner::Author)
+                        })
+                    })
+                    .count();
+                let pw = pp
+                    .authored
+                    .iter()
+                    .filter(|k| {
+                        prev_prs.get(k.as_str()).is_some_and(|&st| {
+                            stage_owner(&prev_snap.stages, st) == Some(Owner::Reviewers)
+                        })
+                    })
+                    .count();
+                (po, pm, pw)
+            });
+        (
+            Some(owed_now as isize - prev_owed as isize),
+            Some(mine_now as isize - prev_mine as isize),
+            Some(waiting_now as isize - prev_waiting as isize),
+        )
+    } else {
+        (None, None, None)
+    };
+
+    let table = personal_table(
+        owed_now,
+        owed_delta,
+        mine_now,
+        mine_delta,
+        waiting_now,
+        waiting_delta,
+    );
+    let changes_line = changes_and_merges_line(view, person, history, queue_comparable);
+    let stale_note = stale_context_note(view);
+    let changes_block = match stale_note.as_deref() {
+        Some(stale) => context_block(&[&changes_line, stale]),
+        None => context_block(&[&changes_line]),
+    };
+
+    let best_action = select_best_next_action(
+        view,
+        &lists.owed,
+        &lists.mine,
+        &closed_keys,
+        &overlay_invalidated,
+    );
+
+    let mut top_blocks = vec![table, changes_block];
+    if let Some(ref action) = best_action {
+        let section_text = format!("*Best next action*\n{}", action.action_line);
+        if section_text.chars().count() <= SECTION_CHARS
+            && action.context_line.chars().count() <= SECTION_CHARS
+        {
+            top_blocks.push(text_block(&section_text));
+            top_blocks.push(context_block(&[&action.context_line]));
+        }
+    }
+
+    let mut head_text = format!(
+        "*Personal queue*\n\
+         Reviews you owe: {owed_now} ({})\n\
+         Your move: {mine_now} ({})\n\
+         Waiting on others: {waiting_now} ({})\n\
+         {changes_line}\n",
+        format_delta(owed_delta),
+        format_delta(mine_delta),
+        format_delta(waiting_delta),
+    );
+    if let Some(ref stale) = stale_note {
+        head_text.push_str(stale);
+        head_text.push('\n');
+    }
+    if let Some(ref action) = best_action {
+        head_text.push_str(&format!(
+            "\n*Best next action*\n{}\n{}\n",
+            action.action_line, action.context_line
+        ));
+    }
+
+    let page_link = link(
+        &format!("{}/#/people/{}", board(dashboard), person.login),
+        "Open your page →",
+    );
+    let foot_link = format!("\n{page_link}\n");
+    let headings_chars: usize = lists
+        .lists
+        .iter()
+        .map(|l| l.heading.chars().count() + 16)
+        .sum();
+    let mut notes = String::new();
+    for (repo, slots) in &person.review_slots {
+        let limit = view.repo(repo).map_or(5, |r| r.slot_limit);
+        let qualifier = if slots.complete {
+            ""
+        } else {
+            " (observed; partial evidence)"
+        };
+        notes.push_str(&format!(
+            "\n{}: {} of {limit} review slots occupied; {} queued{qualifier}\n",
+            clean(repo),
+            slots.occupied,
+            slots.queued
+        ));
+    }
+    if !notes.is_empty()
+        && (notes.trim().chars().count() > SECTION_CHARS
+            || head_text.chars().count()
+                + headings_chars
+                + notes.chars().count()
+                + foot_link.chars().count()
+                > FALLBACK_CHARS - 300)
+    {
+        notes = format!(
+            "\nReview slot details for {} {} are on your dashboard.\n",
+            person.review_slots.len(),
+            repo_word(person.review_slots.len())
+        );
+    }
+
+    let mut footer_blocks = Vec::new();
+    if !notes.trim().is_empty() {
+        footer_blocks.push(context_block(&[notes.trim()]));
+    }
+    footer_blocks.push(text_block(&page_link));
+
+    let foot_text = format!("{notes}{foot_link}");
+    let has_stacks = lists
+        .lists
+        .iter()
+        .flat_map(|l| &l.items)
+        .any(|e| e.pr.stack.is_some());
+
+    let plain = PersonalDigest {
+        grouped: false,
+        head: head_text.clone(),
+        lists: lists.lists,
+        foot: foot_text.clone(),
+    };
+
+    let (blocks, text) = if !has_stacks {
+        let (text, plain_text) = fallback_texts(&plain, None);
+        plain.layout_with_chrome(top_blocks, footer_blocks, false, &text, &plain_text)
+    } else {
+        let grouped = PersonalDigest {
+            grouped: true,
+            head: head_text,
+            lists: build_personal_lists(view, person, &closed_keys).lists,
+            foot: foot_text,
+        };
+        let (text, plain_text) = fallback_texts(&plain, Some(&grouped));
+        let (blocks, out_text) = grouped.layout_with_chrome(
+            top_blocks.clone(),
+            footer_blocks.clone(),
+            false,
+            &text,
+            &plain_text,
+        );
+        if !blocks.is_empty() {
+            (blocks, out_text)
+        } else {
+            let (text, plain_text) = fallback_texts(&plain, None);
+            plain.layout_with_chrome(top_blocks, footer_blocks, false, &text, &plain_text)
+        }
+    };
+
+    let text = bound_fallback_text(&text, &page_link);
+    json!({"blocks": blocks, "text": text})
+}
+
+fn bound_fallback_text(text: &str, page_link: &str) -> String {
+    if text.chars().count() <= FALLBACK_CHARS {
+        return text.to_string();
+    }
+    let suffix = format!("\n{page_link}\n");
+    let room = FALLBACK_CHARS.saturating_sub(suffix.chars().count());
+    let mut kept = String::new();
+    for line in text.lines() {
+        let add = line.chars().count() + usize::from(!kept.is_empty());
+        if kept.chars().count() + add > room {
+            break;
+        }
+        if !kept.is_empty() {
+            kept.push('\n');
+        }
+        kept.push_str(line);
+    }
+    let out = format!("{kept}{suffix}");
+    if out.chars().count() <= FALLBACK_CHARS {
+        out
+    } else {
+        // Ultimate defensive bound: keep the prefix within FALLBACK_CHARS on a
+        // char boundary (never reachable with valid logins/audience URLs).
+        out.chars().take(FALLBACK_CHARS).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::slack::{block_chars, block_count};
+    use crate::view::{assemble, is_good, repo_part, Kept};
+    use pr_hygiene::dashboard::{AreaPart, ClosedPr, Dashboard, Priority, ReviewSlots, SinceBasis};
+    use std::collections::BTreeMap;
+
+    const BOARD: &str = "https://pr-hygiene.services.dash.org";
+    const PLATFORM: &str = "dashpay/platform";
+
+    fn ts(s: &str) -> DateTime<Utc> {
+        s.parse::<DateTime<Utc>>().unwrap()
+    }
+
+    fn all_good(mut d: Dashboard) -> Dashboard {
+        for r in &mut d.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.stage_times_error = None;
+            r.closed_error = None;
+        }
+        d
+    }
+
+    fn build_view(d: &Dashboard, version: i64) -> View {
+        let kept = d
+            .repos
+            .iter()
+            .filter(|r| is_good(r))
+            .map(|r| {
+                (
+                    r.repo.clone(),
+                    Kept {
+                        good_at: d.generated_at,
+                        data: repo_part(d, r),
+                    },
+                )
+            })
+            .collect();
+        assemble(d, version, d.generated_at, &kept)
+    }
+
+    fn history_from(
+        cur: Option<&Dashboard>,
+        prev: Option<&Dashboard>,
+        missing: Option<NaiveDate>,
+    ) -> PersonalHistory {
+        parse_raw_personal_history(RawPersonalHistory {
+            cur_raw: cur.map(|d| serde_json::to_string(d).unwrap()),
+            prev_cutoff: prev.map(|d| serde_json::to_string(d).unwrap()),
+            expected_morning_missing: missing,
+        })
+        .unwrap()
+    }
+
+    fn assert_v2_invariants(payload: &Value) {
+        let text = payload["text"].as_str().expect("text");
+        assert!(!text.is_empty());
+        assert!(
+            text.chars().count() <= FALLBACK_CHARS,
+            "fallback text too long: {}",
+            text.chars().count()
+        );
+        let blocks = payload["blocks"].as_array().expect("blocks array");
+        assert!(blocks.len() >= 2, "must have table + context: {blocks:?}");
+        assert_eq!(blocks[0]["type"], "table", "first block must be table");
+        assert_eq!(blocks[1]["type"], "context", "second block must be context");
+
+        let rows = blocks[0]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0][0]["text"], "Personal queue");
+        assert_eq!(rows[0][1]["text"], "Now");
+        assert_eq!(rows[0][2]["text"], "Change");
+        assert_eq!(rows[1][0]["text"], "Reviews you owe");
+        assert_eq!(rows[2][0]["text"], "Your move");
+        assert_eq!(rows[3][0]["text"], "Waiting on others");
+
+        fn walk(b: &Value, in_container: bool, tables: &mut usize) {
+            let btype = b["type"].as_str().unwrap();
+            assert_ne!(btype, "divider", "zero divider blocks allowed: {b:?}");
+            if btype == "table" {
+                assert!(!in_container, "table must not be nested");
+                *tables += 1;
+            }
+            if btype == "section" {
+                assert_eq!(b["expand"], true);
+                assert_eq!(b["text"]["verbatim"], true);
+                let s = b["text"]["text"].as_str().unwrap();
+                assert!(s.chars().count() <= SECTION_CHARS, "section too long");
+            }
+            if btype == "context" {
+                let elems = b["elements"].as_array().unwrap();
+                assert!(!elems.is_empty());
+                for e in elems {
+                    assert_eq!(e["verbatim"], true);
+                    let s = e["text"]["text"]
+                        .as_str()
+                        .or_else(|| e["text"].as_str())
+                        .unwrap();
+                    assert!(s.chars().count() <= SECTION_CHARS, "context too long");
+                }
+            }
+            if btype == "container" {
+                assert!(!in_container, "containers must not nest");
+                assert!(b["title"]["text"].as_str().unwrap().chars().count() <= 150);
+                let children = b["child_blocks"].as_array().unwrap();
+                assert!(
+                    children.len() <= 10,
+                    "container has {} children",
+                    children.len()
+                );
+                for c in children {
+                    walk(c, true, tables);
+                }
+            }
+        }
+
+        let mut tables = 0;
+        for b in blocks {
+            walk(b, false, &mut tables);
+        }
+        assert_eq!(tables, 1);
+
+        let total_blocks: usize = blocks.iter().map(block_count).sum();
+        assert!(total_blocks <= 50, "total blocks {total_blocks} > 50");
+        let total_chars: usize =
+            text.chars().count() + blocks.iter().map(block_chars).sum::<usize>();
+        assert!(total_chars <= 40_000, "total chars {total_chars} > 40000");
+    }
+
+    fn sample_pr(template: &PrOut, repo: &str, number: u64) -> PrOut {
+        let mut pr = template.clone();
+        pr.key = format!("{repo}#{number}");
+        pr.repo = repo.into();
+        pr.number = number;
+        pr.title = format!("feat(core): change {number}");
+        pr.stack = None;
+        pr.ci_failing = false;
+        pr.merge_conflict = false;
+        pr.changes_requested = false;
+        pr.objectors.clear();
+        pr.priority = Some(None);
+        pr
+    }
+
+    #[test]
+    fn first_block_table_second_context_zero_dividers_and_exact_deltas() {
+        let mut prev = all_good(crate::testdata::fixture());
+        prev.generated_at = ts("2026-12-15T07:05:00Z");
+        prev.closed_since = Some(prev.generated_at - TimeDelta::days(30));
+
+        let mut cur = prev.clone();
+        cur.generated_at = ts("2026-12-16T07:05:00Z");
+        cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
+
+        // Add one more owed review for alice and 2 distinct authored merges
+        // (with a duplicate key entry to prove deduplication).
+        let template = cur.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+        let mut extra = sample_pr(&template, PLATFORM, 3050);
+        extra.since = Some(ts("2026-12-15T20:00:00Z"));
+        extra.since_basis = Some(SinceBasis::Engine);
+        extra.stage = Stage::Review;
+        extra.asks = vec![pr_hygiene::dashboard::Ask {
+            area: "dpp".into(),
+            approvers: vec!["alice".into(), "bob".into()],
+        }];
+        cur.prs.push(extra);
+        let alice_mut = cur.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice_mut.owes.push(Owed {
+            pr: format!("{PLATFORM}#3050"),
+            areas: vec![AreaPart {
+                area: "dpp".into(),
+                others: vec!["bob".into()],
+            }],
+            rereview: false,
+        });
+        cur.closed = vec![
+            ClosedPr {
+                key: format!("{PLATFORM}#9901"),
+                repo: PLATFORM.into(),
+                number: 9901,
+                author: Some("ALICE".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-14T10:00:00Z"),
+                ready_at: Some(ts("2026-12-14T10:00:00Z")),
+                merged_at: Some(ts("2026-12-15T12:00:00Z")),
+                closed_at: ts("2026-12-15T12:00:00Z"),
+                reviews: vec![],
+            },
+            // Duplicate key must count once.
+            ClosedPr {
+                key: format!("{PLATFORM}#9901"),
+                repo: PLATFORM.into(),
+                number: 9901,
+                author: Some("alice".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-14T10:00:00Z"),
+                ready_at: Some(ts("2026-12-14T10:00:00Z")),
+                merged_at: Some(ts("2026-12-15T12:00:00Z")),
+                closed_at: ts("2026-12-15T12:00:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: format!("{PLATFORM}#9902"),
+                repo: PLATFORM.into(),
+                number: 9902,
+                author: Some("alice".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-14T10:00:00Z"),
+                ready_at: Some(ts("2026-12-14T10:00:00Z")),
+                merged_at: Some(ts("2026-12-16T06:00:00Z")),
+                closed_at: ts("2026-12-16T06:00:00Z"),
+                reviews: vec![],
+            },
+            // Outside window (at T_prev) must not count.
+            ClosedPr {
+                key: format!("{PLATFORM}#9900"),
+                repo: PLATFORM.into(),
+                number: 9900,
+                author: Some("alice".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-13T10:00:00Z"),
+                ready_at: Some(ts("2026-12-13T10:00:00Z")),
+                merged_at: Some(ts("2026-12-15T07:05:00Z")),
+                closed_at: ts("2026-12-15T07:05:00Z"),
+                reviews: vec![],
+            },
+        ];
+
+        let view = build_view(&cur, 2);
+        let person = view.person("alice").unwrap();
+        let history = history_from(Some(&cur), Some(&prev), None);
+        let payload = personal_blocks_v2(&view, person, &history, BOARD);
+        assert_v2_invariants(&payload);
+
+        let blocks = payload["blocks"].as_array().unwrap();
+        assert!(!payload["text"].as_str().unwrap().contains("Good morning"));
+        let rows = blocks[0]["rows"].as_array().unwrap();
+        assert_eq!(rows[1][1]["text"], "2");
+        assert_eq!(rows[1][2]["text"], "+1");
+        assert_eq!(rows[2][1]["text"], "1");
+        assert_eq!(rows[2][2]["text"], "0");
+        assert_eq!(rows[3][1]["text"], "0");
+        assert_eq!(rows[3][2]["text"], "0");
+        assert_eq!(
+            blocks[1]["elements"][0]["text"],
+            "Changes since yesterday morning · 2 of your PRs merged."
+        );
+    }
+
+    #[test]
+    fn closed_keys_are_excluded_from_v2_counts_lists_and_best_action() {
+        let mut cur = all_good(crate::testdata::fixture());
+        cur.generated_at = ts("2026-12-16T07:05:00Z");
+        cur.closed_since = Some(cur.generated_at - TimeDelta::days(30));
+        // Mark #3000 (alice's only owed review) as already closed in cur_raw.closed.
+        cur.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#3000"),
+            repo: PLATFORM.into(),
+            number: 3000,
+            author: Some("carol".into()),
+            author_id: Some(2),
+            created_at: ts("2026-12-10T00:00:00Z"),
+            ready_at: Some(ts("2026-12-10T00:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:04:00Z")),
+            closed_at: ts("2026-12-16T07:04:00Z"),
+            reviews: vec![],
+        });
+
+        let view = build_view(&cur, 1);
+        let alice = view.person("alice").unwrap();
+        let history = history_from(Some(&cur), None, None);
+        let payload = personal_blocks_v2(&view, alice, &history, BOARD);
+        assert_v2_invariants(&payload);
+
+        let rows = payload["blocks"][0]["rows"].as_array().unwrap();
+        assert_eq!(rows[1][1]["text"], "0", "closed PR must not count as owed");
+        assert!(
+            !payload["blocks"].to_string().contains("platform#3000"),
+            "closed PR must not render in v2 lists or Best next action"
+        );
+    }
+
+    #[test]
+    fn incomplete_history_and_coverage_never_fabricate_zeros() {
+        let mut prev = all_good(crate::testdata::fixture());
+        prev.generated_at = ts("2026-12-15T07:05:00Z");
+        let mut cur = prev.clone();
+        cur.generated_at = ts("2026-12-16T07:05:00Z");
+
+        // 1. First run (no prev_cutoff) -> em dashes and honest first-run message.
+        let view = build_view(&cur, 1);
+        let alice = view.person("alice").unwrap();
+        let first = personal_blocks_v2(&view, alice, &history_from(Some(&cur), None, None), BOARD);
+        assert_v2_invariants(&first);
+        let rows = first["blocks"][0]["rows"].as_array().unwrap();
+        assert_eq!(rows[1][2]["text"], "—");
+        assert_eq!(rows[2][2]["text"], "—");
+        assert_eq!(rows[3][2]["text"], "—");
+        assert!(first["blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("No prior morning snapshot yet"));
+
+        // 2. Legacy snapshot without closed_since and empty closed:[] -> merged PRs unavailable (not 0).
+        cur.closed_since = None;
+        cur.closed.clear();
+        let unproven = personal_blocks_v2(
+            &view,
+            alice,
+            &history_from(Some(&cur), Some(&prev), None),
+            BOARD,
+        );
+        assert_v2_invariants(&unproven);
+        assert_eq!(
+            unproven["blocks"][1]["elements"][0]["text"],
+            "Changes since yesterday morning · merged PRs unavailable."
+        );
+
+        // 3. Partial closed_error on 1 of 2 repos with 0 seen merges -> partial coverage, never bare 0.
+        let mut partial_cur = cur.clone();
+        partial_cur.closed_since = Some(ts("2026-12-01T00:00:00Z"));
+        partial_cur.repos[1].closed_error = Some("rate limited".into());
+        let p_view = build_view(&partial_cur, 2);
+        let p_alice = p_view.person("alice").unwrap();
+        let partial = personal_blocks_v2(
+            &p_view,
+            p_alice,
+            &history_from(Some(&partial_cur), Some(&prev), None),
+            BOARD,
+        );
+        assert_v2_invariants(&partial);
+        assert_eq!(
+            partial["blocks"][1]["elements"][0]["text"],
+            "Changes since yesterday morning · no merged PRs seen in 1 of 2 repositories (partial coverage)."
+        );
+
+        // 4. Stale repo in view -> em dashes, stale data folded into Block 1 element 1, and queue changes unavailable.
+        let mut stale_cur = cur.clone();
+        stale_cur.closed_since = Some(ts("2026-12-01T00:00:00Z"));
+        stale_cur.repos[1].fetch_error = Some("timeout".into());
+        let kept: HashMap<String, Kept> = prev
+            .repos
+            .iter()
+            .map(|r| {
+                (
+                    r.repo.clone(),
+                    Kept {
+                        good_at: prev.generated_at,
+                        data: repo_part(&prev, r),
+                    },
+                )
+            })
+            .collect();
+        let s_view = assemble(&stale_cur, 2, stale_cur.generated_at, &kept);
+        let s_alice = s_view.person("alice").unwrap();
+        let stale_payload = personal_blocks_v2(
+            &s_view,
+            s_alice,
+            &history_from(Some(&stale_cur), Some(&prev), None),
+            BOARD,
+        );
+        assert_v2_invariants(&stale_payload);
+        let s_rows = stale_payload["blocks"][0]["rows"].as_array().unwrap();
+        assert_eq!(s_rows[1][2]["text"], "—");
+        let ctx = stale_payload["blocks"][1]["elements"].as_array().unwrap();
+        assert_eq!(ctx.len(), 2, "stale caveat must fold into block 1");
+        assert!(ctx[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Queue changes unavailable since yesterday morning"));
+        assert!(ctx[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("2026-12-15 07:05 UTC"));
+
+        // 5. Removed repository since prev_cutoff -> em dashes + removed repositories excluded.
+        let mut removed_cur = cur.clone();
+        removed_cur.closed_since = Some(ts("2026-12-01T00:00:00Z"));
+        removed_cur.repos.retain(|r| r.repo == PLATFORM);
+        removed_cur.prs.retain(|p| p.repo == PLATFORM);
+        let r_view = build_view(&removed_cur, 2);
+        let r_alice = r_view.person("alice").unwrap();
+        let rem_payload = personal_blocks_v2(
+            &r_view,
+            r_alice,
+            &history_from(Some(&removed_cur), Some(&prev), None),
+            BOARD,
+        );
+        assert_v2_invariants(&rem_payload);
+        assert_eq!(rem_payload["blocks"][0]["rows"][1][2]["text"], "—");
+        assert!(rem_payload["blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("removed repositories excluded"));
+
+        // 6. Monday -> Friday window and missing-morning fallback.
+        let mut fri = prev.clone();
+        fri.generated_at = ts("2026-12-11T07:05:00Z");
+        let mut mon = cur.clone();
+        mon.generated_at = ts("2026-12-14T07:05:00Z");
+        mon.closed_since = Some(ts("2026-12-01T00:00:00Z"));
+        let m_view = build_view(&mon, 2);
+        let m_alice = m_view.person("alice").unwrap();
+        let monday = personal_blocks_v2(
+            &m_view,
+            m_alice,
+            &history_from(Some(&mon), Some(&fri), None),
+            BOARD,
+        );
+        assert_eq!(
+            monday["blocks"][1]["elements"][0]["text"],
+            "Changes since Friday morning · 0 of your PRs merged."
+        );
+        let fallback = personal_blocks_v2(
+            &m_view,
+            m_alice,
+            &history_from(
+                Some(&mon),
+                Some(&fri),
+                Some(NaiveDate::from_ymd_opt(2026, 12, 13).unwrap()),
+            ),
+            BOARD,
+        );
+        assert!(fallback["blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Fri 11 Dec morning (Sun 13 Dec snapshot unavailable)"));
+    }
+
+    #[test]
+    fn best_next_action_filters_conflicts_ci_objections_stacks_and_prefers_sole_approver() {
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        d.closed_since = Some(ts("2026-12-01T00:00:00Z"));
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+        d.prs.clear();
+
+        // 1. Oldest: merge conflict -> ineligible.
+        let mut p1 = sample_pr(&template, PLATFORM, 101);
+        p1.since = Some(ts("2026-12-10T08:00:00Z"));
+        p1.since_basis = Some(SinceBasis::Engine);
+        p1.merge_conflict = true;
+
+        // 2. Failing CI even though sole approver -> ineligible.
+        let mut p2 = sample_pr(&template, PLATFORM, 102);
+        p2.since = Some(ts("2026-12-11T08:00:00Z"));
+        p2.since_basis = Some(SinceBasis::Engine);
+        p2.ci_failing = true;
+
+        // 3. Another person's objection (rereview=false) -> ineligible.
+        let mut p3 = sample_pr(&template, PLATFORM, 103);
+        p3.since = Some(ts("2026-12-12T08:00:00Z"));
+        p3.since_basis = Some(SinceBasis::Engine);
+        p3.objectors = vec!["lklimek".into()];
+
+        // 4. Incomplete stack with position 2 of 3 (closed: 1 could be layer 3!) -> ineligible.
+        let mut p4 = sample_pr(&template, PLATFORM, 104);
+        p4.since = Some(ts("2026-12-13T08:00:00Z"));
+        p4.since_basis = Some(SinceBasis::Engine);
+        p4.stack = Some(Stack {
+            number: 500,
+            position: 2,
+            size: 3,
+            closed: 1,
+        });
+
+        // 5. Complete stack where lower layer is broken Mergeable (ci_failing=true) -> upper ineligible.
+        let mut p5_low = sample_pr(&template, PLATFORM, 105);
+        p5_low.stage = Stage::Mergeable;
+        p5_low.engine_state = Some("ready-to-merge".into());
+        p5_low.ci_failing = true;
+        p5_low.stack = Some(Stack {
+            number: 600,
+            position: 1,
+            size: 2,
+            closed: 0,
+        });
+        let mut p5_hi = sample_pr(&template, PLATFORM, 106);
+        p5_hi.since = Some(ts("2026-12-13T10:00:00Z"));
+        p5_hi.since_basis = Some(SinceBasis::Engine);
+        p5_hi.stack = Some(Stack {
+            number: 600,
+            position: 2,
+            size: 2,
+            closed: 0,
+        });
+
+        // 6. Overlay-invalidated stack (raw had stack, view has stack=None) -> ineligible.
+        let mut p6 = sample_pr(&template, PLATFORM, 107);
+        p6.since = Some(ts("2026-12-13T12:00:00Z"));
+        p6.since_basis = Some(SinceBasis::Engine);
+
+        // 7. Older shared eligible review (waiting 24h).
+        let mut p7 = sample_pr(&template, PLATFORM, 108);
+        p7.since = Some(ts("2026-12-15T08:00:00Z"));
+        p7.since_basis = Some(SinceBasis::Engine);
+
+        // 8. Younger sole-approver eligible review (waiting 10h) with BOTH a sole area and a shared area -> WINS and names ONLY sole area!
+        let mut p8 = sample_pr(&template, PLATFORM, 109);
+        p8.since = Some(ts("2026-12-15T22:00:00Z"));
+        p8.since_basis = Some(SinceBasis::Engine);
+
+        d.prs = vec![p1, p2, p3, p4, p5_low, p5_hi, p6, p7, p8];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.authored.clear();
+        alice.owes = vec![
+            Owed {
+                pr: format!("{PLATFORM}#101"),
+                areas: vec![AreaPart {
+                    area: "dpp".into(),
+                    others: vec!["bob".into()],
+                }],
+                rereview: false,
+            },
+            Owed {
+                pr: format!("{PLATFORM}#102"),
+                areas: vec![AreaPart {
+                    area: "wasm".into(),
+                    others: vec![],
+                }],
+                rereview: false,
+            },
+            Owed {
+                pr: format!("{PLATFORM}#103"),
+                areas: vec![AreaPart {
+                    area: "fallback".into(),
+                    others: vec!["lklimek".into()],
+                }],
+                rereview: false,
+            },
+            Owed {
+                pr: format!("{PLATFORM}#104"),
+                areas: vec![AreaPart {
+                    area: "dpp".into(),
+                    others: vec![],
+                }],
+                rereview: false,
+            },
+            Owed {
+                pr: format!("{PLATFORM}#106"),
+                areas: vec![AreaPart {
+                    area: "dpp".into(),
+                    others: vec![],
+                }],
+                rereview: false,
+            },
+            Owed {
+                pr: format!("{PLATFORM}#107"),
+                areas: vec![AreaPart {
+                    area: "dpp".into(),
+                    others: vec![],
+                }],
+                rereview: false,
+            },
+            Owed {
+                pr: format!("{PLATFORM}#108"),
+                areas: vec![AreaPart {
+                    area: "dpp".into(),
+                    others: vec!["bob".into()],
+                }],
+                rereview: false,
+            },
+            Owed {
+                pr: format!("{PLATFORM}#109"),
+                areas: vec![
+                    AreaPart {
+                        area: "js-wasm-sdk".into(),
+                        others: vec![],
+                    },
+                    AreaPart {
+                        area: "shared-area".into(),
+                        others: vec!["bob".into()],
+                    },
+                ],
+                rereview: false,
+            },
+        ];
+
+        // Mark #107 as having had a stack in cur_raw (simulating overlay invalidation).
+        let mut raw_d = d.clone();
+        raw_d
+            .prs
+            .iter_mut()
+            .find(|p| p.number == 107)
+            .unwrap()
+            .stack = Some(Stack {
+            number: 700,
+            position: 2,
+            size: 2,
+            closed: 0,
+        });
+
+        let view = build_view(&d, 1);
+        let person = view.person("alice").unwrap();
+        let payload = personal_blocks_v2(
+            &view,
+            person,
+            &history_from(Some(&raw_d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&payload);
+
+        let blocks = payload["blocks"].as_array().unwrap();
+        let action_sec = blocks[2]["text"]["text"].as_str().unwrap();
+        let action_ctx = blocks[3]["elements"][0]["text"].as_str().unwrap();
+        assert!(
+            action_sec
+                .contains("Review <https://github.com/dashpay/platform/pull/109|platform#109>"),
+            "{action_sec}"
+        );
+        assert_eq!(
+            action_ctx,
+            "Waiting 10h. You are the sole approver for `js-wasm-sdk`."
+        );
+        assert!(!action_ctx.contains("shared-area"));
+    }
+
+    #[test]
+    fn best_next_action_authored_fallback_and_omits_vague_actions() {
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+
+        // 1. Vague Owner::Author PR with no concrete signal -> Best next action omitted.
+        let mut vague = sample_pr(&template, PLATFORM, 401);
+        vague.author = Some("alice".into());
+        vague.stage = Stage::SelfReview;
+        vague.next_action = Some("Something custom and unrecognized".into());
+        d.prs = vec![vague];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored = vec![format!("{PLATFORM}#401")];
+
+        let view = build_view(&d, 1);
+        let payload = personal_blocks_v2(
+            &view,
+            view.person("alice").unwrap(),
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&payload);
+        assert!(!payload["blocks"].to_string().contains("*Best next action*"));
+
+        // 2. Concrete self-review stack (layers 1 & 2) -> recommends layer 1, not layer 2.
+        let mut l2 = sample_pr(&template, PLATFORM, 402);
+        l2.author = Some("alice".into());
+        l2.stage = Stage::SelfReview;
+        l2.since = Some(ts("2026-12-14T08:00:00Z"));
+        l2.since_basis = Some(SinceBasis::Engine);
+        l2.next_action =
+            Some("Author must tick the Self-review box or post /self-reviewed abc".into());
+        l2.stack = Some(Stack {
+            number: 800,
+            position: 2,
+            size: 2,
+            closed: 0,
+        });
+
+        let mut l1 = sample_pr(&template, PLATFORM, 401);
+        l1.author = Some("alice".into());
+        l1.stage = Stage::SelfReview;
+        l1.since = Some(ts("2026-12-15T08:00:00Z"));
+        l1.since_basis = Some(SinceBasis::Engine);
+        l1.next_action =
+            Some("Author must tick the Self-review box or post /self-reviewed def".into());
+        l1.stack = Some(Stack {
+            number: 800,
+            position: 1,
+            size: 2,
+            closed: 0,
+        });
+
+        d.prs = vec![l2, l1];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.authored = vec![format!("{PLATFORM}#402"), format!("{PLATFORM}#401")];
+
+        let view2 = build_view(&d, 1);
+        let payload2 = personal_blocks_v2(
+            &view2,
+            view2.person("alice").unwrap(),
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&payload2);
+        let sec = payload2["blocks"][2]["text"]["text"].as_str().unwrap();
+        let ctx = payload2["blocks"][3]["elements"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            sec.contains("Self-review <https://github.com/dashpay/platform/pull/401|platform#401>"),
+            "{sec}"
+        );
+        assert_eq!(
+            ctx,
+            "First open layer of stack #800 · waiting 1d. Tick the Self-review checkbox on GitHub."
+        );
+    }
+
+    #[test]
+    fn stress_long_lists_and_zero_row_hostile_metadata_fit_all_slack_limits() {
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+        d.prs.clear();
+
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored.clear();
+
+        // 20 owed reviews, 15 author moves, 15 waiting on others, 10 queued with stacks & hostile strings.
+        for n in 1..=60u64 {
+            let mut pr = sample_pr(&template, PLATFORM, n);
+            pr.title = format!(
+                "Fix <!channel> & <https://evil.example|p> #{n} {}",
+                "x".repeat(80)
+            );
+            pr.since = Some(d.generated_at - TimeDelta::hours(n as i64));
+            pr.since_basis = Some(SinceBasis::Engine);
+            if n <= 20 {
+                pr.stage = Stage::Review;
+                if n <= 6 {
+                    pr.stack = Some(Stack {
+                        number: 9001,
+                        position: n as u32,
+                        size: 6,
+                        closed: 0,
+                    });
+                }
+                if n == 1 || n == 5 {
+                    pr.priority = Some(Some(Priority::Critical));
+                }
+                alice.owes.push(Owed {
+                    pr: pr.key.clone(),
+                    areas: vec![AreaPart {
+                        area: format!("area&<>{}", "a".repeat(120)),
+                        others: vec!["bob".into(), "carol".into(), "dave".into(), "eve".into()],
+                    }],
+                    rereview: false,
+                });
+            } else if n <= 35 {
+                pr.author = Some("alice".into());
+                pr.stage = Stage::SelfReview;
+                pr.next_action =
+                    Some("Author must tick the Self-review box or post /self-reviewed abc".into());
+                alice.authored.push(pr.key.clone());
+            } else if n <= 50 {
+                pr.author = Some("alice".into());
+                pr.stage = Stage::Review;
+                alice.authored.push(pr.key.clone());
+            } else {
+                pr.author = Some("alice".into());
+                pr.stage = Stage::Queued;
+                alice.authored.push(pr.key.clone());
+            }
+            d.prs.push(pr);
+        }
+
+        let view = build_view(&d, 1);
+        let payload = personal_blocks_v2(
+            &view,
+            view.person("alice").unwrap(),
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&payload);
+        assert!(!payload.to_string().contains("<!channel>"));
+
+        // Zero-row hostile metadata: 80 stale repos + 80 review-slot repos.
+        let mut zero_d = all_good(crate::testdata::fixture());
+        zero_d.prs.clear();
+        zero_d.repos.clear();
+        let mut slots = BTreeMap::new();
+        for i in 0..80 {
+            let repo = format!("dashpay/repo-{i}-{}", "r".repeat(40));
+            zero_d.repos.push(RepoOut {
+                repo: repo.clone(),
+                engine_state_available: false,
+                fetch_error: Some("err".into()),
+                stage_times_error: None,
+                slot_limit: 5,
+                closed_error: None,
+            });
+            slots.insert(
+                repo,
+                ReviewSlots {
+                    occupied: 1,
+                    queued: 0,
+                    complete: true,
+                },
+            );
+        }
+        let z_alice = zero_d
+            .people
+            .iter_mut()
+            .find(|p| p.login == "alice")
+            .unwrap();
+        z_alice.owes.clear();
+        z_alice.authored.clear();
+        z_alice.review_slots = slots;
+
+        let z_view = assemble(&zero_d, 1, zero_d.generated_at, &HashMap::new());
+        let z_alice = zero_d.people.iter().find(|p| p.login == "alice").unwrap();
+        let z_payload = personal_blocks_v2(
+            &z_view,
+            z_alice,
+            &history_from(Some(&zero_d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&z_payload);
+        assert!(z_payload["blocks"][1]["elements"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Stale data for 80 repositories."));
+    }
+}
