@@ -365,19 +365,17 @@ impl Store {
         for status in d.repos.iter().filter(|r| view::is_good(r)) {
             let mut data = view::repo_part(d, status);
             if let Some(prev) = kept.get_mut(&status.repo) {
-                let mut pre_upgrade_closed = None;
                 if !prev.data.closures_reconciled {
                     if let Some(&prev_sid) = kept_snapshots.get(&status.repo) {
-                        if let Some(closed) = read_retained_closures(&tx, prev_sid)? {
-                            let _ = view::record_closure_evidence(&mut prev.data, &closed);
-                            pre_upgrade_closed = Some(closed);
-                        }
+                        let _ = recover_pre_upgrade_overlap(
+                            &tx,
+                            prev_sid,
+                            &mut prev.data,
+                            d.generated_at,
+                        )?;
                     }
                 }
-                view::carry_forward_closed_overlap(&mut data, &prev.data);
-                if let Some(closed) = pre_upgrade_closed {
-                    let _ = view::record_closure_evidence(&mut data, &closed);
-                }
+                view::carry_forward_closed_overlap(&mut data, &prev.data, d.generated_at);
             }
             let entries_read = status.stage_times_error.is_none();
             stage_changes +=
@@ -413,7 +411,12 @@ impl Store {
                 let mut changed = false;
                 if !entry.data.closures_reconciled {
                     if let Some(&prev_sid) = kept_snapshots.get(&status.repo) {
-                        changed |= recover_pre_upgrade_overlap(&tx, prev_sid, &mut entry.data)?;
+                        changed |= recover_pre_upgrade_overlap(
+                            &tx,
+                            prev_sid,
+                            &mut entry.data,
+                            d.generated_at,
+                        )?;
                     }
                 }
                 changed |= view::record_closed_overlap(&mut entry.data, d);
@@ -886,11 +889,12 @@ fn recover_pre_upgrade_overlap(
     tx: &Transaction<'_>,
     snapshot_id: i64,
     data: &mut RepoData,
+    as_of: DateTime<Utc>,
 ) -> anyhow::Result<bool> {
     let Some(closed) = read_retained_closures(tx, snapshot_id)? else {
         return Ok(false);
     };
-    Ok(view::record_pre_upgrade_closures(data, &closed))
+    Ok(view::record_closure_evidence(data, &closed, as_of))
 }
 
 fn load_kept(
