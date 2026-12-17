@@ -1289,10 +1289,24 @@ class PersonalBlocksPilot(unittest.TestCase):
                 self.assertEqual(len(slack_posts), expected_posts, case)
                 data = json.loads(artifact.read_text())
                 self.assertFalse(data['sent'])
-                if case in ('stripped_blocks', 'non_dm_channel', 'missing_ts'):
+                if case in ('stripped_blocks', 'non_dm_channel', 'missing_ts', 'timeout', 'slack_incomplete_read', 'ratelimited', 'http_500'):
                     self.assertIn('do not resend', data['error'].lower())
                     self.assertIn('do not resend', self.summary.read_text().lower())
                     self.assertIsNotNone(data['payload'])
+
+        # Pre-send artifact write failure aborts BEFORE calling Slack.
+        pre_posts = []
+
+        def pre_fail_transport(method, url, headers, body=None):
+            if url == SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2':
+                return 200, json.dumps(payload).encode()
+            pre_posts.append(json.loads(body))
+            return 200, b'{"ok": true}'
+
+        with mock.patch.object(digest, 'write_pilot_artifact', side_effect=OSError('disk full')):
+            code, _, _ = self.run_pilot(pre_fail_transport, ['--send'])
+        self.assertEqual(code, 1)
+        self.assertEqual(pre_posts, [], 'pre-send artifact failure must abort before calling Slack')
 
         # Post-send write failure preserves pre-send payload, never resends, warns do not resend.
         real_write = digest.write_pilot_artifact

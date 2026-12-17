@@ -1,4 +1,4 @@
-//! Stage 1 personal morning Slack digest (`?format=slack-blocks-v2`):
+//! Personal morning Slack digest v2 (`?format=slack-blocks-v2`):
 //! native 4×3 personal queue table first, muted interval & authored-merge
 //! summary second (with stale-repository caveats folded into the same context
 //! block), one eligible linked `Best next action` when clear, followed by the
@@ -711,7 +711,7 @@ fn changes_and_merges_line(
     format!("{left} · {right}.")
 }
 
-/// Build the Stage 1 personal morning digest (`?format=slack-blocks-v2`):
+/// Build the personal morning digest v2 (`?format=slack-blocks-v2`):
 /// `{ "text": "...", "blocks": [...] }` with zero divider blocks and the
 /// native 4×3 queue table as block 0.
 pub(crate) fn personal_blocks_v2(
@@ -726,6 +726,8 @@ pub(crate) fn personal_blocks_v2(
         .map(|raw| raw.closed.iter().map(|c| c.key.as_str()).collect())
         .unwrap_or_default();
 
+    let view_prs_by_key: HashMap<&str, &PrOut> =
+        view.prs.iter().map(|p| (p.key.as_str(), p)).collect();
     let overlay_invalidated: HashSet<&str> = history
         .cur_raw
         .as_ref()
@@ -733,7 +735,10 @@ pub(crate) fn personal_blocks_v2(
             raw.prs
                 .iter()
                 .filter(|rp| {
-                    rp.stack.is_some() && view.pr(&rp.key).is_some_and(|vp| vp.stack.is_none())
+                    rp.stack.is_some()
+                        && view_prs_by_key
+                            .get(rp.key.as_str())
+                            .is_some_and(|vp| vp.stack.is_none())
                 })
                 .map(|rp| rp.key.as_str())
                 .collect()
@@ -821,17 +826,18 @@ pub(crate) fn personal_blocks_v2(
         &lists.mine,
         &closed_keys,
         &overlay_invalidated,
-    );
+    )
+    .filter(|action| {
+        let section_text = format!("*Best next action*\n{}", action.action_line);
+        section_text.chars().count() <= SECTION_CHARS
+            && action.context_line.chars().count() <= SECTION_CHARS
+    });
 
     let mut top_blocks = vec![table, changes_block];
     if let Some(ref action) = best_action {
         let section_text = format!("*Best next action*\n{}", action.action_line);
-        if section_text.chars().count() <= SECTION_CHARS
-            && action.context_line.chars().count() <= SECTION_CHARS
-        {
-            top_blocks.push(text_block(&section_text));
-            top_blocks.push(context_block(&[&action.context_line]));
-        }
+        top_blocks.push(text_block(&section_text));
+        top_blocks.push(context_block(&[&action.context_line]));
     }
 
     let mut head_text = format!(
@@ -1292,6 +1298,23 @@ mod tests {
             "Changes since yesterday morning · merged PRs unavailable."
         );
 
+        // 2b. Truncated closed_since (after T_prev) -> merged PRs unavailable (not 0).
+        let mut trunc_cur = cur.clone();
+        trunc_cur.closed_since = Some(prev.generated_at + TimeDelta::hours(1));
+        let t_view = build_view(&trunc_cur, 2);
+        let t_alice = t_view.person("alice").unwrap();
+        let trunc = personal_blocks_v2(
+            &t_view,
+            t_alice,
+            &history_from(Some(&trunc_cur), Some(&prev), None),
+            BOARD,
+        );
+        assert_v2_invariants(&trunc);
+        assert_eq!(
+            trunc["blocks"][1]["elements"][0]["text"],
+            "Changes since yesterday morning · merged PRs unavailable."
+        );
+
         // 3. Partial closed_error on 1 of 2 repos with 0 seen merges -> partial coverage, never bare 0.
         let mut partial_cur = cur.clone();
         partial_cur.closed_since = Some(ts("2026-12-01T00:00:00Z"));
@@ -1368,6 +1391,32 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("removed repositories excluded"));
+
+        // 5b. Added repository since prev_cutoff -> em dashes (repo set changed).
+        let mut added_cur = cur.clone();
+        added_cur.closed_since = Some(ts("2026-12-01T00:00:00Z"));
+        added_cur.repos.push(RepoOut {
+            repo: "dashpay/grovedb".into(),
+            engine_state_available: true,
+            fetch_error: None,
+            stage_times_error: None,
+            slot_limit: 5,
+            closed_error: None,
+        });
+        let a_view = build_view(&added_cur, 2);
+        let a_alice = a_view.person("alice").unwrap();
+        let add_payload = personal_blocks_v2(
+            &a_view,
+            a_alice,
+            &history_from(Some(&added_cur), Some(&prev), None),
+            BOARD,
+        );
+        assert_v2_invariants(&add_payload);
+        assert_eq!(add_payload["blocks"][0]["rows"][1][2]["text"], "—");
+        assert!(add_payload["blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Queue changes unavailable since yesterday morning"));
 
         // 6. Monday -> Friday window and missing-morning fallback.
         let mut fri = prev.clone();
@@ -1589,6 +1638,87 @@ mod tests {
             "Waiting 10h. You are the sole approver for `js-wasm-sdk`."
         );
         assert!(!action_ctx.contains("shared-area"));
+
+        // 9. Own re-review (rereview=true with alice in objectors) is eligible and worded clearly.
+        let mut rr_d = d.clone();
+        rr_d.prs.retain(|p| p.number == 103);
+        rr_d.prs[0].objectors = vec!["alice".into()];
+        let rr_alice = rr_d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        rr_alice.owes = vec![Owed {
+            pr: format!("{PLATFORM}#103"),
+            areas: vec![AreaPart {
+                area: "fallback".into(),
+                others: vec!["lklimek".into()],
+            }],
+            rereview: true,
+        }];
+        let rr_view = build_view(&rr_d, 1);
+        let rr_payload = personal_blocks_v2(
+            &rr_view,
+            rr_view.person("alice").unwrap(),
+            &history_from(Some(&rr_d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&rr_payload);
+        let rr_sec = rr_payload["blocks"][2]["text"]["text"].as_str().unwrap();
+        let rr_ctx = rr_payload["blocks"][3]["elements"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            rr_sec
+                .contains("Re-review <https://github.com/dashpay/platform/pull/103|platform#103>"),
+            "{rr_sec}"
+        );
+        assert!(
+            rr_ctx.ends_with("Your objection needs re-review or resolution."),
+            "{rr_ctx}"
+        );
+
+        // 10. Shared approver wording ("You or bob can approve.") and multi-area wording ("You can approve ...").
+        let mut sh_d = d.clone();
+        sh_d.prs.retain(|p| p.number == 108);
+        let sh_alice = sh_d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        sh_alice.owes = vec![Owed {
+            pr: format!("{PLATFORM}#108"),
+            areas: vec![AreaPart {
+                area: "dpp".into(),
+                others: vec!["bob".into()],
+            }],
+            rereview: false,
+        }];
+        let sh_view = build_view(&sh_d, 1);
+        let sh_payload = personal_blocks_v2(
+            &sh_view,
+            sh_view.person("alice").unwrap(),
+            &history_from(Some(&sh_d), None, None),
+            BOARD,
+        );
+        assert_eq!(
+            sh_payload["blocks"][3]["elements"][0]["text"],
+            "Waiting 1d. You or bob can approve."
+        );
+
+        sh_d.people
+            .iter_mut()
+            .find(|p| p.login == "alice")
+            .unwrap()
+            .owes[0]
+            .areas
+            .push(AreaPart {
+                area: "drive".into(),
+                others: vec!["carol".into()],
+            });
+        let sh_view2 = build_view(&sh_d, 1);
+        let sh_payload2 = personal_blocks_v2(
+            &sh_view2,
+            sh_view2.person("alice").unwrap(),
+            &history_from(Some(&sh_d), None, None),
+            BOARD,
+        );
+        assert_eq!(
+            sh_payload2["blocks"][3]["elements"][0]["text"],
+            "Waiting 1d. You can approve `dpp` and `drive`."
+        );
     }
 
     #[test]
@@ -1670,6 +1800,125 @@ mod tests {
             ctx,
             "First open layer of stack #800 · waiting 1d. Tick the Self-review checkbox on GitHub."
         );
+
+        // 3. Clean Mergeable layer 2 with open lower layer 1 in Review must NOT suggest Merge;
+        // once layer 1 is closed, layer 2 recommends Merge with "Ready to merge.".
+        let mut lower_open = sample_pr(&template, PLATFORM, 501);
+        lower_open.author = Some("alice".into());
+        lower_open.stage = Stage::Review;
+        lower_open.stack = Some(Stack {
+            number: 850,
+            position: 1,
+            size: 2,
+            closed: 0,
+        });
+        let mut upper_merge = sample_pr(&template, PLATFORM, 502);
+        upper_merge.author = Some("alice".into());
+        upper_merge.stage = Stage::Mergeable;
+        upper_merge.engine_state = Some("ready-to-merge".into());
+        upper_merge.since = Some(ts("2026-12-15T20:00:00Z"));
+        upper_merge.since_basis = Some(SinceBasis::Engine);
+        upper_merge.stack = Some(Stack {
+            number: 850,
+            position: 2,
+            size: 2,
+            closed: 0,
+        });
+
+        d.prs = vec![lower_open, upper_merge.clone()];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored = vec![format!("{PLATFORM}#501"), format!("{PLATFORM}#502")];
+
+        let view3 = build_view(&d, 1);
+        let payload3 = personal_blocks_v2(
+            &view3,
+            view3.person("alice").unwrap(),
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&payload3);
+        assert!(
+            !payload3["blocks"]
+                .to_string()
+                .contains("*Best next action*"),
+            "Mergeable upper layer must not be suggested while lower layer is still open"
+        );
+
+        // Close layer 1 -> layer 2 becomes first open layer and recommends Merge.
+        upper_merge.stack = Some(Stack {
+            number: 850,
+            position: 2,
+            size: 2,
+            closed: 1,
+        });
+        d.prs = vec![upper_merge];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.authored = vec![format!("{PLATFORM}#502")];
+        let view4 = build_view(&d, 2);
+        let payload4 = personal_blocks_v2(
+            &view4,
+            view4.person("alice").unwrap(),
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&payload4);
+        let m_sec = payload4["blocks"][2]["text"]["text"].as_str().unwrap();
+        let m_ctx = payload4["blocks"][3]["elements"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            m_sec.contains("Merge <https://github.com/dashpay/platform/pull/502|platform#502>"),
+            "{m_sec}"
+        );
+        assert_eq!(
+            m_ctx,
+            "First open layer of stack #850 · waiting 12h. Ready to merge."
+        );
+
+        // 4. Concrete conflict, CI failure, and changes-requested author verbs.
+        for (kind, expected_verb, expected_detail) in [
+            (
+                "conflict",
+                "Resolve conflicts on",
+                "Resolve the merge conflict to continue.",
+            ),
+            ("ci", "Fix CI on", "Failing CI checks need a fix."),
+            (
+                "feedback",
+                "Address feedback on",
+                "Address the requested review feedback.",
+            ),
+        ] {
+            let mut pr = sample_pr(&template, PLATFORM, 510);
+            pr.author = Some("alice".into());
+            pr.stage = Stage::SelfReview;
+            pr.since = None;
+            pr.since_basis = None;
+            pr.merge_conflict = kind == "conflict";
+            pr.ci_failing = kind == "ci";
+            pr.changes_requested = kind == "feedback";
+            d.prs = vec![pr];
+            let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+            alice.authored = vec![format!("{PLATFORM}#510")];
+            let v = build_view(&d, 3);
+            let p = personal_blocks_v2(
+                &v,
+                v.person("alice").unwrap(),
+                &history_from(Some(&d), None, None),
+                BOARD,
+            );
+            assert_v2_invariants(&p);
+            assert!(
+                p["blocks"][2]["text"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected_verb),
+                "{kind}: {:?}",
+                p["blocks"][2]
+            );
+            assert_eq!(p["blocks"][3]["elements"][0]["text"], expected_detail);
+        }
     }
 
     #[test]

@@ -250,10 +250,13 @@ impl AppState {
         .await
         .map_err(|e| ApiError::internal(anyhow::anyhow!("personal history task: {e}")))?
         .map_err(ApiError::internal)?;
-        *self
+        let mut slot = self
             .personal_history
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some((view.version, history.clone()));
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_none_or(|(ver, _)| *ver < view.version) {
+            *slot = Some((view.version, history.clone()));
+        }
         Ok(history)
     }
 
@@ -271,8 +274,9 @@ impl AppState {
             .map(|(_, history)| history.clone())
     }
 
-    /// Build the Stage 1 personal Blocks payload for `login` on the live
-    /// overlaid view, or `Ok(None)` when `login` is not in the view.
+    /// Build the personal Blocks v2 payload (queue table + best next action)
+    /// for `login` on the live overlaid view, or `Ok(None)` when `login` is
+    /// not in the view.
     pub async fn personal_blocks_v2(
         self: &Arc<Self>,
         login: &str,
@@ -763,6 +767,37 @@ mod tests {
             state.personal_history_builds.load(Ordering::SeqCst),
             1,
             "concurrent personal v2 requests for different logins must share one history load"
+        );
+
+        // An open-list push hiding alice's owed PR updates the v2 payload
+        // immediately without rebuilding snapshot-level personal_history.
+        let latest = state.view().await.unwrap();
+        let push = crate::push::Push {
+            repo: "dashpay/platform".into(),
+            read_at: latest.generated_at + TimeDelta::minutes(5),
+            verdicts: vec![],
+            open: latest
+                .prs
+                .iter()
+                .filter(|p| p.repo == "dashpay/platform" && p.number != 3000)
+                .map(|p| p.number)
+                .collect(),
+        };
+        state
+            .write(move |store| store.push(&push, "tok-overlay-v2", Utc::now()))
+            .await
+            .unwrap();
+        state.pushes.fetch_add(1, Ordering::SeqCst);
+
+        let after_push = state.personal_blocks_v2("alice").await.unwrap().unwrap();
+        assert_eq!(
+            after_push["blocks"][0]["rows"][1][1]["text"], "0",
+            "push overlay must reflect immediately in v2 counts"
+        );
+        assert_eq!(
+            state.personal_history_builds.load(Ordering::SeqCst),
+            1,
+            "overlay push must not rebuild snapshot-level personal_history"
         );
     }
 }

@@ -314,7 +314,7 @@ for mode in (
             if mode == 'slack_incomplete_read':
                 assert 'Slack chat.postMessage could not be reached: IncompleteRead' in summary_text, summary_text
 
-# Exercise the Stage 1 personal-blocks pilot against the real Rust router's
+# Exercise the personal Blocks v2 pilot against the real Rust router's
 # /api/v1/people/shumkov?format=slack-blocks-v2 (both dry run and live send).
 personal_pilot_posts = []
 

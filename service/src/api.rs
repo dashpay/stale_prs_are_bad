@@ -293,7 +293,7 @@ enum Format {
     /// Accessible text plus native Block Kit blocks (personal DM or team digest).
     #[serde(rename = "slack-blocks")]
     SlackBlocks,
-    /// Stage 1 personal morning Blocks digest with queue-movement table and
+    /// Personal morning Blocks digest v2 with queue-movement table and
     /// best next action (`/api/v1/people/{login}` only).
     #[serde(rename = "slack-blocks-v2")]
     SlackBlocksV2,

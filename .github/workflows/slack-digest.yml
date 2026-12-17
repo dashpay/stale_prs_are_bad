@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       personal_blocks_pilot:
-        description: Send only the Stage 1 personal Blocks v2 digest as a single DM to shumkov (no team DM, no channel post)
+        description: Send only the personal Blocks v2 digest as a single DM to shumkov (no team DM, no channel post)
         type: boolean
         default: false
 permissions:

@@ -112,12 +112,15 @@ def scrub_secret(value, secret=''):
 
 def sanitize_service_url(url, secret=''):
     """Remove any embedded URL credentials, query or fragment and scrub secrets."""
-    parts = urllib.parse.urlsplit(url.rstrip('/'))
-    host = parts.hostname or ''
-    if ':' in host and not host.startswith('['):
-        host = f'[{host}]'
-    netloc = f'{host}:{parts.port}' if parts.port is not None else host
-    cleaned = urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip('/'), '', ''))
+    try:
+        parts = urllib.parse.urlsplit(url.rstrip('/'))
+        host = parts.hostname or ''
+        if ':' in host and not host.startswith('['):
+            host = f'[{host}]'
+        netloc = f'{host}:{parts.port}' if parts.port is not None else host
+        cleaned = urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip('/'), '', ''))
+    except ValueError:
+        return '<invalid-service-url>'
     return scrub_secret(cleaned, secret)
 
 
@@ -251,7 +254,7 @@ class Poster:
         return self._parse_team_blocks(body)
 
     def personal_blocks_v2_message(self):
-        """Fetch only the Stage 1 personal Blocks v2 representation for shumkov; never fall back."""
+        """Fetch only the personal Blocks v2 representation (queue table + best next action) for shumkov; never fall back."""
         status, body = self.get(PERSONAL_BLOCKS_V2_ENDPOINT)
         if status != 200:
             raise Failed(f'the service answered {PERSONAL_BLOCKS_V2_ENDPOINT} with HTTP {status}')
@@ -479,7 +482,7 @@ def validate_team_blocks(blocks, text=''):
 
 
 def validate_personal_v2_blocks(blocks, text=''):
-    """Verify the Stage 1 personal Blocks v2 payload starts with the 4x3 table,
+    """Verify the personal Blocks v2 payload starts with the 4x3 table,
     has a muted context second block, zero dividers, and fits all Slack limits."""
     if not (isinstance(text, str) and text):
         raise Failed('personal Blocks v2 payload has empty text')
@@ -519,22 +522,22 @@ def extract_pilot_receipt(answer, secret=''):
     """Extract only allowlisted, non-secret delivery confirmation fields from Slack."""
     ok = answer.get('ok') is True
     channel = (
-        scrub_secret(sanitize_warning(answer.get('channel'), limit=64), secret)
+        sanitize_warning(scrub_secret(answer.get('channel'), secret), limit=64)
         if isinstance(answer.get('channel'), str) and answer['channel']
         else None
     )
     ts = (
-        scrub_secret(sanitize_warning(answer.get('ts'), limit=64), secret)
+        sanitize_warning(scrub_secret(answer.get('ts'), secret), limit=64)
         if isinstance(answer.get('ts'), str) and answer['ts']
         else None
     )
-    warning = scrub_secret(sanitize_warning(answer.get('warning')), secret)
+    warning = sanitize_warning(scrub_secret(answer.get('warning'), secret))
     metadata = answer.get('response_metadata')
     raw_warnings = metadata.get('warnings') if isinstance(metadata, dict) else None
     response_warnings = []
     if isinstance(raw_warnings, list):
         for item in raw_warnings[:20]:
-            cleaned = scrub_secret(sanitize_warning(item), secret)
+            cleaned = sanitize_warning(scrub_secret(item, secret))
             if cleaned:
                 response_warnings.append(cleaned)
     msg = answer.get('message')
@@ -582,14 +585,22 @@ def write_pilot_artifact(path, artifact):
 
 
 def format_receipt_summary(receipt, secret=''):
-    channel = scrub_secret(sanitize_warning(receipt.get('channel'), limit=64), secret) if receipt.get('channel') else None
-    ts = scrub_secret(sanitize_warning(receipt.get('ts'), limit=64), secret) if receipt.get('ts') else None
+    channel = (
+        sanitize_warning(scrub_secret(receipt.get('channel'), secret), limit=64)
+        if receipt.get('channel')
+        else None
+    )
+    ts = (
+        sanitize_warning(scrub_secret(receipt.get('ts'), secret), limit=64)
+        if receipt.get('ts')
+        else None
+    )
     return f"channel={channel}, ts={ts}, confirmed_blocks={receipt.get('confirmed_blocks')}"
 
 
 def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path=None):
-    """Send or preview ONLY the Stage 1 personal Blocks v2 digest as a single DM
-    to configured shumkov (no team digest, no channel, no fallback, no retry)."""
+    """Send or preview ONLY the personal Blocks v2 digest (queue table + best next action)
+    as a single DM to configured shumkov (no team digest, no channel, no fallback, no retry)."""
     if not (isinstance(recipient_uid, str) and USER_ID.fullmatch(recipient_uid)):
         raise Failed(f'{PILOT_RECIPIENT} has no valid Slack user ID in slack.json')
 
@@ -609,6 +620,7 @@ def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path
     outcome = None
     base_error = None
     pre_send_write_failed = False
+    send_attempted = False
     try:
         if poster.send and not artifact_path:
             pre_send_write_failed = True
@@ -625,6 +637,7 @@ def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path
                 pre_send_write_failed = True
                 raise Failed(f'could not persist pilot payload before send ({type(e).__name__})') from None
             # Single send attempt only: never retry or fall back to legacy/text.
+            send_attempted = True
             answer = poster.slack('chat.postMessage', payload)
             receipt = extract_pilot_receipt(answer, secret=secret)
             artifact['receipt'] = receipt
@@ -640,10 +653,12 @@ def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path
             previews.append((f'{PILOT_RECIPIENT} (personal-blocks pilot)', text))
             outcome = 'previewed (personal-blocks pilot)'
     except Exception as e:
-        base_error = scrub_secret(sanitize_warning(failure(e), limit=300) or 'FAILED: unexpected_error', secret)
+        base_error = sanitize_warning(scrub_secret(failure(e), secret), limit=300) or 'FAILED: unexpected_error'
         r = artifact.get('receipt')
         if isinstance(r, dict) and r.get('ok') is True:
             outcome = f'{base_error} ({format_receipt_summary(r, secret)}); do not resend'
+        elif send_attempted and not isinstance(e, BlocksRejected):
+            outcome = f'{base_error}; delivery unknown; do not resend'
         else:
             outcome = base_error
         artifact['error'] = outcome
@@ -843,7 +858,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
     parser.add_argument('--team-blocks-pilot', action='store_true',
                         help='pilot mode: send only the team Blocks digest as a single DM to configured shumkov')
     parser.add_argument('--personal-blocks-pilot', action='store_true',
-                        help='pilot mode: send only the Stage 1 personal Blocks v2 digest as a single DM to configured shumkov')
+                        help='pilot mode: send only the personal Blocks v2 digest as a single DM to configured shumkov')
     parser.add_argument('--pilot-artifact', metavar='PATH',
                         help='write non-secret pilot payload and Slack receipt JSON to PATH')
     parser.add_argument('--service', default=SERVICE)

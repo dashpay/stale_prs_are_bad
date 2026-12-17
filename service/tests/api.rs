@@ -822,11 +822,6 @@ async fn team_blocks_delivery_line_labels_unmerged_closures_as_closed() {
     let mut store = Store::open(&app.db).unwrap();
 
     let mut prev = snapshot(5);
-    for r in &mut prev.repos {
-        r.engine_state_available = true;
-        r.fetch_error = None;
-        r.closed_error = None;
-    }
     prev.generated_at = ts("2026-12-15T07:05:00Z");
     prev.closed_since = Some(prev.generated_at - TimeDelta::days(30));
     prev.prs.clear();
