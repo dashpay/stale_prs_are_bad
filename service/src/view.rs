@@ -67,6 +67,12 @@ pub struct RepoData {
     /// even when no closure existed to clear.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub open_observed_at: BTreeMap<String, DateTime<Utc>>,
+    /// Confirmed merges (`merged_at.is_some()`) recovered from a pre-upgrade
+    /// repository snapshot for keys absent from `prs` (including when `prs` was
+    /// empty), preserved across intervening failed refreshes until consumed by
+    /// the first healthy replacement and cleared on healthy refresh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_merged: Vec<String>,
 }
 
 /// Closure evidence extracted from a snapshot's `closed` list for one PR.
@@ -228,6 +234,7 @@ pub fn repo_part(d: &Dashboard, status: &RepoOut) -> RepoData {
         merged_overlap: vec![],
         closed_overlap_at: BTreeMap::new(),
         open_observed_at: BTreeMap::new(),
+        pending_merged: vec![],
     };
     record_closed_overlap(&mut data, d);
     data
@@ -333,6 +340,30 @@ pub fn record_closure_evidence(data: &mut RepoData, closed: &[ClosureEvidence]) 
     changed
 }
 
+/// Recover pre-upgrade closure evidence into a retained `RepoData`: applies
+/// matching closures to `data.prs` and preserves confirmed merges
+/// (`merged_at.is_some()`) for this repository that are absent from `data.prs`
+/// in `data.pending_merged` so intervening failed refreshes cannot drop them
+/// before the first healthy replacement. Returns `true` when `data` changed.
+pub fn record_pre_upgrade_closures(data: &mut RepoData, closed: &[ClosureEvidence]) -> bool {
+    let mut changed = record_closure_evidence(data, closed);
+    let repo = data.status.repo.as_str();
+    let existing: HashSet<&str> = data.prs.iter().map(|p| p.key.as_str()).collect();
+    let mut next_pending = data.pending_merged.clone();
+    for c in closed {
+        if c.merged_at.is_some() && repo_of(&c.key) == repo && !existing.contains(c.key.as_str()) {
+            next_pending.push(c.key.clone());
+        }
+    }
+    next_pending.sort();
+    next_pending.dedup();
+    if next_pending != data.pending_merged {
+        data.pending_merged = next_pending;
+        changed = true;
+    }
+    changed
+}
+
 /// Carry previously known closure and open-activity evidence forward onto a
 /// refreshed `RepoData` when the replacement row cannot refute it: confirmed
 /// merges are irreversible, engine-only rows (not observed open by GitHub)
@@ -346,12 +377,18 @@ pub fn carry_forward_closed_overlap(data: &mut RepoData, prev: &RepoData) {
         || (prev.prs.is_empty()
             && prev.closed_overlap.is_empty()
             && prev.merged_overlap.is_empty()
+            && prev.pending_merged.is_empty()
             && prev.open_observed_at.is_empty())
     {
         return;
     }
     let prev_closed: HashSet<&str> = prev.closed_overlap.iter().map(String::as_str).collect();
-    let prev_merged: HashSet<&str> = prev.merged_overlap.iter().map(String::as_str).collect();
+    let prev_merged: HashSet<&str> = prev
+        .merged_overlap
+        .iter()
+        .chain(prev.pending_merged.iter())
+        .map(String::as_str)
+        .collect();
     let mut prev_open_by_key: HashMap<&str, DateTime<Utc>> = prev
         .open_observed_at
         .iter()

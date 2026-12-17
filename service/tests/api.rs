@@ -3550,3 +3550,189 @@ async fn personal_blocks_v2_recovers_pre_upgrade_merge_present_only_in_incoming_
         );
     }
 }
+
+#[tokio::test]
+async fn personal_blocks_v2_preserves_pre_upgrade_incoming_only_merge_across_failed_refreshes() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+
+    for (empty_retained_prs, failed_count) in [(false, 1usize), (true, 1usize), (false, 2usize)] {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+
+        // Pre-upgrade Run A (07:00Z): #1234 confirmed merged at 07:04Z and absent from Run A's
+        // `prs`; when !empty_retained_prs, #3000 is in Run A's `prs` with an unmerged closure at
+        // 07:04Z so we also prove a cleared reopen is never replayed.
+        let mut run_a = snapshot(5);
+        for r in &mut run_a.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        run_a.generated_at = ts("2026-12-15T07:00:00Z");
+        run_a.closed_since = Some(run_a.generated_at - TimeDelta::days(30));
+        if empty_retained_prs {
+            run_a.prs.retain(|p| p.repo != PLATFORM);
+            for person in &mut run_a.people {
+                person.authored.retain(|k| !k.starts_with(PLATFORM));
+                person.owes.retain(|o| !o.pr.starts_with(PLATFORM));
+            }
+        } else {
+            run_a.prs.retain(|p| p.key != format!("{PLATFORM}#1234"));
+            for person in &mut run_a.people {
+                person.authored.retain(|k| k != &format!("{PLATFORM}#1234"));
+            }
+            for p in &mut run_a.prs {
+                if p.key == format!("{PLATFORM}#3000") {
+                    p.updated_at = Some(ts("2026-12-15T07:01:00Z"));
+                }
+            }
+        }
+        run_a.closed = vec![
+            ClosedPr {
+                key: format!("{PLATFORM}#1234"),
+                repo: PLATFORM.into(),
+                number: 1234,
+                author: Some("alice".into()),
+                author_id: Some(1001),
+                created_at: ts("2026-04-01T10:00:00Z"),
+                ready_at: Some(ts("2026-04-01T10:00:00Z")),
+                merged_at: Some(ts("2026-12-15T07:04:00Z")),
+                closed_at: ts("2026-12-15T07:04:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: format!("{PLATFORM}#3000"),
+                repo: PLATFORM.into(),
+                number: 3000,
+                author: Some("carol".into()),
+                author_id: Some(2),
+                created_at: ts("2026-04-15T00:00:00Z"),
+                ready_at: Some(ts("2026-04-15T00:00:00Z")),
+                merged_at: None,
+                closed_at: ts("2026-12-15T07:04:00Z"),
+                reviews: vec![],
+            },
+        ];
+        store
+            .import(
+                &run_a,
+                &serde_json::to_string(&run_a).unwrap(),
+                run_a.generated_at,
+            )
+            .unwrap();
+
+        // Simulate a base-writer pre-upgrade `repos` row (closures_reconciled omitted).
+        let conn = rusqlite::Connection::open(&app.db).unwrap();
+        let data_raw: String = conn
+            .query_row("SELECT data FROM repos WHERE repo = ?1", [PLATFORM], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let mut data_val: Value = serde_json::from_str(&data_raw).unwrap();
+        let obj = data_val.as_object_mut().unwrap();
+        for k in [
+            "closures_reconciled",
+            "closed_overlap",
+            "merged_overlap",
+            "closed_overlap_at",
+            "open_observed_at",
+            "pending_merged",
+        ] {
+            obj.remove(k);
+        }
+        conn.execute(
+            "UPDATE repos SET data = ?1 WHERE repo = ?2",
+            rusqlite::params![serde_json::to_string(&data_val).unwrap(), PLATFORM],
+        )
+        .unwrap();
+        drop(conn);
+
+        // Intervening failed/partial refreshes before the healthy replacement arrives.
+        // On F1 (when !empty_retained_prs), a partial GitHub open fetch also observes #3000
+        // reopened at 07:06Z (> 07:04Z), clearing its unmerged closure.
+        for i in 0..failed_count {
+            let mut failed = snapshot(5);
+            for r in &mut failed.repos {
+                r.engine_state_available = true;
+                r.fetch_error = None;
+                r.closed_error = None;
+            }
+            failed.generated_at = ts("2026-12-15T07:01:00Z") + TimeDelta::seconds((i as i64) * 20);
+            failed.closed.clear();
+            failed.repos[0].engine_state_available = false;
+            if i == 0 && !empty_retained_prs {
+                for p in &mut failed.prs {
+                    if p.key == format!("{PLATFORM}#3000") {
+                        p.updated_at = Some(ts("2026-12-15T07:06:00Z"));
+                    }
+                }
+            } else {
+                failed.repos[0].fetch_error = Some("502 Bad Gateway".into());
+                failed.prs.retain(|p| p.repo != PLATFORM);
+            }
+            store
+                .import(
+                    &failed,
+                    &serde_json::to_string(&failed).unwrap(),
+                    failed.generated_at,
+                )
+                .unwrap();
+        }
+
+        // Overlapping healthy Run B (07:02Z, empty `closed`) brings back #1234 (older 07:03Z
+        // read) and #3000 (07:03Z). Confirmed merge #1234 must still be excluded, while #3000's
+        // 07:06Z reopen (when !empty_retained_prs) must NOT be overridden by Run A's old 07:04Z
+        // unmerged closure!
+        let mut run_b = snapshot(5);
+        for r in &mut run_b.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        run_b.generated_at = ts("2026-12-15T07:02:00Z");
+        run_b.closed_since = Some(run_b.generated_at - TimeDelta::days(30));
+        run_b.closed.clear();
+        for p in &mut run_b.prs {
+            if p.key == format!("{PLATFORM}#1234") || p.key == format!("{PLATFORM}#3000") {
+                p.updated_at = Some(ts("2026-12-15T07:03:00Z"));
+            }
+        }
+        store
+            .import(
+                &run_b,
+                &serde_json::to_string(&run_b).unwrap(),
+                run_b.generated_at,
+            )
+            .unwrap();
+        drop(store);
+
+        let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(
+            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            "empty={empty_retained_prs}, failed={failed_count}: incoming-only confirmed merge #1234 must stay excluded after failed refresh(es): {v2_b}"
+        );
+        if !empty_retained_prs {
+            assert_eq!(
+                v2_b["blocks"][0]["rows"][1][1]["text"], "1",
+                "empty={empty_retained_prs}, failed={failed_count}: cleared unmerged closure #3000 must NOT replay: {v2_b}"
+            );
+        }
+
+        // Healthy handoff consumes pending_merged (no leftover field on repos.data).
+        let conn = rusqlite::Connection::open(&app.db).unwrap();
+        let after_data: String = conn
+            .query_row("SELECT data FROM repos WHERE repo = ?1", [PLATFORM], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        drop(conn);
+        assert!(
+            !after_data.contains("pending_merged"),
+            "healthy handoff must consume and clear pending_merged: {after_data}"
+        );
+    }
+}

@@ -580,6 +580,10 @@ def extract_pilot_receipt(answer, secret=''):
     }
 
 
+class _DirSyncError(OSError):
+    """Raised when atomic file replacement succeeded but containing-directory fsync failed."""
+
+
 def _fsync_dir(dir_path):
     """Flush directory entry updates (creates and atomic renames) to storage."""
     flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
@@ -614,7 +618,10 @@ def _write_bytes_atomic(path, raw_bytes):
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
-    _fsync_dir(dest.parent)
+    try:
+        _fsync_dir(dest.parent)
+    except OSError as e:
+        raise _DirSyncError(str(e)) from None
 
 
 def write_pilot_artifact(path, artifact):
@@ -669,12 +676,15 @@ def _artifact_lock(canonical_path):
             pass
 
 
-def _write_diagnostic_pilot_artifact(artifact_path, artifact, *, personal_only=False):
+def _write_diagnostic_pilot_artifact(
+    artifact_path, artifact, *, personal_only=False, require_existing_dir=False
+):
     """Persist an early refusal artifact under the canonical artifact lock only
-    when its directory exists, no pilot operation holds the lock, and no prior
-    send evidence exists."""
+    when no pilot operation holds the lock and no prior send evidence exists."""
     canonical = _canonical_artifact_path(artifact_path)
-    if canonical is None or not canonical.parent.is_dir():
+    if canonical is None:
+        return
+    if require_existing_dir and not canonical.parent.is_dir():
         return
     check = _has_personal_send_evidence if personal_only else _has_prior_send_evidence
     try:
@@ -689,18 +699,24 @@ def _write_diagnostic_pilot_artifact(artifact_path, artifact, *, personal_only=F
 
 
 def _has_personal_send_evidence(path):
-    """True when `path` records a personal-blocks-pilot send attempt, delivery,
-    or receipt that another pilot mode must never overwrite."""
+    """True when `path` exists and either records personal-blocks-pilot send
+    evidence or cannot be read/parsed cleanly to rule it out."""
     if not path:
         return False
     p = Path(path)
-    if not p.exists():
-        return False
     try:
-        data = json.loads(p.read_text(encoding='utf-8'))
-    except (OSError, UnicodeDecodeError, ValueError):
+        raw = p.read_text(encoding='utf-8')
+    except FileNotFoundError:
         return False
-    if not isinstance(data, dict) or data.get('mode') != 'personal-blocks-pilot':
+    except (OSError, UnicodeDecodeError):
+        return True
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return True
+    if not isinstance(data, dict):
+        return True
+    if data.get('mode') != 'personal-blocks-pilot':
         return False
     return bool(
         data.get('sent') is True
@@ -715,11 +731,15 @@ def _has_prior_send_evidence(path):
     if not path:
         return False
     p = Path(path)
-    if not p.exists():
-        return False
     try:
-        data = json.loads(p.read_text(encoding='utf-8'))
-    except (OSError, UnicodeDecodeError, ValueError):
+        raw = p.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError):
+        return True
+    try:
+        data = json.loads(raw)
+    except ValueError:
         return True
     if not isinstance(data, dict):
         return True
@@ -848,10 +868,16 @@ def run_personal_blocks_pilot(
                     write_pilot_artifact(canonical_artifact, artifact)
                 except OSError as e:
                     pre_send_write_failed = True
-                    err_type = type(e).__name__
+                    err_type = 'OSError' if isinstance(e, _DirSyncError) else type(e).__name__
                     if prepared_original_bytes is not None:
                         try:
                             _write_bytes_atomic(canonical_artifact, prepared_original_bytes)
+                        except _DirSyncError:
+                            raise Failed(
+                                f'could not persist pilot payload before send ({err_type}); '
+                                'Slack was not contacted; prepared artifact was restored on disk, '
+                                'but directory sync failed'
+                            ) from None
                         except OSError:
                             raise Failed(
                                 f'could not persist pilot payload before send ({err_type}); '
@@ -871,6 +897,12 @@ def run_personal_blocks_pilot(
                     }
                     try:
                         write_pilot_artifact(canonical_artifact, pre_post_artifact)
+                    except _DirSyncError:
+                        raise Failed(
+                            f'could not persist pilot payload before send ({err_type}); '
+                            'Slack was not contacted; pre-POST failure was written to disk, '
+                            'but directory sync failed'
+                        ) from None
                     except OSError:
                         raise Failed(
                             f'could not persist pilot payload before send ({err_type}); '
@@ -1190,7 +1222,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                     'payload': None,
                     'receipt': None,
                     'error': err,
-                })
+                }, require_existing_dir=True)
             print(f'::error::{err}')
             return 1
         if args.send and not token:
@@ -1205,7 +1237,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                     'payload': None,
                     'receipt': None,
                     'error': err,
-                })
+                }, require_existing_dir=True)
             print(f'::error::{err}')
             return 1
         poster = Poster(http, service_base, token, bool(args.send), dm_blocks=False)

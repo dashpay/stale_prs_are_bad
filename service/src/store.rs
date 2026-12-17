@@ -887,13 +887,10 @@ fn recover_pre_upgrade_overlap(
     snapshot_id: i64,
     data: &mut RepoData,
 ) -> anyhow::Result<bool> {
-    if data.prs.is_empty() {
-        return Ok(false);
-    }
     let Some(closed) = read_retained_closures(tx, snapshot_id)? else {
         return Ok(false);
     };
-    Ok(view::record_closure_evidence(data, &closed))
+    Ok(view::record_pre_upgrade_closures(data, &closed))
 }
 
 fn load_kept(

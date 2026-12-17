@@ -777,6 +777,25 @@ class TeamBlocksPilot(unittest.TestCase):
         self.assertFalse(data['sent'])
         self.assertIn('PR_REVIEW_SLACK_BOT_TOKEN', data['error'])
 
+        # Team missing-token diagnostic must still create a new parent directory and write error JSON.
+        nested_team_artifact = Path(self.dir.name) / 'new-team-dir' / 'pilot.json'
+        fake_nested = Fake({})
+        out_nested = io.StringIO()
+        with mock.patch('sys.stdout', out_nested):
+            code_nested = digest.main(
+                ['--service', SERVICE, '--team-blocks-pilot', '--pilot-artifact', str(nested_team_artifact), '--send'],
+                env={'GITHUB_STEP_SUMMARY': str(self.summary)},
+                http=fake_nested,
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
+        self.assertEqual(code_nested, 1)
+        self.assertEqual(fake_nested.calls, [])
+        self.assertTrue(nested_team_artifact.exists(), 'team missing-token diagnostic must create missing parent dir')
+        nested_data = json.loads(nested_team_artifact.read_text())
+        self.assertFalse(nested_data['sent'])
+        self.assertIn('PR_REVIEW_SLACK_BOT_TOKEN', nested_data['error'])
+
     def test_pilot_never_falls_back_or_sends_twice_on_errors_or_stripped_blocks(self):
         payload = valid_team_blocks_payload()
         cases = (
@@ -1964,6 +1983,34 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertIn('could not restore', persist_out.getvalue().lower())
         self.assertTrue(json.loads(dirsync_persist.read_text()).get('send_attempted'))
 
+        # Pre-POST dir-fsync failure where recovery replace succeeds but recovery dir-fsync also
+        # fails: Slack was never contacted, restored bytes are on disk, and output accurately
+        # reports directory sync failure rather than claiming replacement failed.
+        dirsync_unsynced = Path(self.dir.name) / 'prepared-dirsync-unsynced.json'
+        dirsync_unsynced.write_text(dirsync_original)
+        unsynced_calls, unsynced_transport = make_forbid_transport('dir fsync failure must abort before Slack')
+        unsynced_out = io.StringIO()
+        with mock.patch.object(digest, '_fsync_dir', side_effect=OSError('persistent dir EIO')):
+            with mock.patch('sys.stdout', unsynced_out):
+                code_unsynced = digest.main(
+                    [
+                        '--service', SERVICE,
+                        '--personal-blocks-pilot',
+                        '--prepared-payload', str(dirsync_unsynced),
+                        '--pilot-artifact', str(dirsync_unsynced),
+                        '--send',
+                    ],
+                    env=env_live,
+                    http=unsynced_transport,
+                    now=utc(5, 15),
+                    config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+                )
+        self.assertEqual(code_unsynced, 1)
+        self.assertEqual(unsynced_calls, [])
+        self.assertIn('slack was not contacted', unsynced_out.getvalue().lower())
+        self.assertIn('directory sync failed', unsynced_out.getvalue().lower())
+        self.assertEqual(dirsync_unsynced.read_text(), dirsync_original)
+
         # Live personal pilot --send requires an existing destination directory (never auto-creates).
         missing_dir_artifact = Path(self.dir.name) / 'nonexistent-subdir' / 'pilot.json'
         missing_dir_calls = []
@@ -2024,6 +2071,66 @@ class PersonalBlocksPilot(unittest.TestCase):
                 final_bytes,
                 f'team pilot {team_argv} must preserve personal receipt byte-for-byte',
             )
+
+        # Unreadable or corrupt existing artifact must also be treated as protected by team pilot
+        # (preview, live send, and missing-token diagnostic) so unreadable personal evidence is
+        # never overwritten.
+        corrupt_path = Path(self.dir.name) / 'corrupt-personal-receipt.json'
+        corrupt_bytes = '{truncated-personal-receipt'
+        corrupt_path.write_text(corrupt_bytes)
+        for team_argv, team_env in (
+            ([], {'GITHUB_STEP_SUMMARY': str(self.summary)}),
+            (['--send'], env_live),
+            (['--send'], {'GITHUB_STEP_SUMMARY': str(self.summary)}),
+        ):
+            corrupt_calls, corrupt_transport = make_forbid_transport('team pilot must not overwrite corrupt artifact')
+            with mock.patch('sys.stdout', io.StringIO()):
+                rc_corrupt = digest.main(
+                    [
+                        '--service', SERVICE,
+                        '--team-blocks-pilot',
+                        '--pilot-artifact', str(corrupt_path),
+                        *team_argv,
+                    ],
+                    env=team_env,
+                    http=corrupt_transport,
+                    now=utc(5, 15),
+                    config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+                )
+            self.assertEqual(rc_corrupt, 1)
+            self.assertEqual(corrupt_calls, [])
+            self.assertEqual(corrupt_path.read_text(), corrupt_bytes)
+
+        unreadable_path = Path(self.dir.name) / 'unreadable-personal-receipt.json'
+        unreadable_path.write_text(final_bytes)
+        unreadable_path.chmod(0o000)
+        try:
+            for team_argv, team_env in (
+                ([], {'GITHUB_STEP_SUMMARY': str(self.summary)}),
+                (['--send'], env_live),
+                (['--send'], {'GITHUB_STEP_SUMMARY': str(self.summary)}),
+            ):
+                unreadable_calls, unreadable_transport = make_forbid_transport(
+                    'team pilot must not overwrite unreadable artifact'
+                )
+                with mock.patch('sys.stdout', io.StringIO()):
+                    rc_unreadable = digest.main(
+                        [
+                            '--service', SERVICE,
+                            '--team-blocks-pilot',
+                            '--pilot-artifact', str(unreadable_path),
+                            *team_argv,
+                        ],
+                        env=team_env,
+                        http=unreadable_transport,
+                        now=utc(5, 15),
+                        config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+                    )
+                self.assertEqual(rc_unreadable, 1)
+                self.assertEqual(unreadable_calls, [])
+        finally:
+            unreadable_path.chmod(0o600)
+        self.assertEqual(unreadable_path.read_text(), final_bytes)
 
         # Symlink alias pointing to real.json must lock AND replace real.json in place,
         # so real.json carries the receipt and cannot be resent.
