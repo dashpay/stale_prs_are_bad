@@ -97,7 +97,7 @@ jobs:
           PERSONAL_PILOT: ${{ inputs.personal_blocks_pilot }}
         run: |
           set -euo pipefail
-          if [[ "$FORCE" == true || "$BLOCKS" == true || "$PERSONAL_PILOT" == true || ( -n "$ONLY" && "$ONLY" != shumkov ) ]]; then
+          if [[ "$FORCE" == true || "$BLOCKS" == true || "$PERSONAL_PILOT" == true || ( -n "$ONLY" && "$ONLY" != [Ss][Hh][Uu][Mm][Kk][Oo][Vv] ) ]]; then
             echo "::error::team_blocks_pilot cannot be combined with force, blocks, personal_blocks_pilot, or another only recipient"
             exit 1
           fi
@@ -124,7 +124,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          if [[ "$FORCE" == true || "$BLOCKS" == true || "$TEAM_PILOT" == true || ( -n "$ONLY" && "$ONLY" != shumkov ) ]]; then
+          if [[ "$FORCE" == true || "$BLOCKS" == true || "$TEAM_PILOT" == true || ( -n "$ONLY" && "$ONLY" != [Ss][Hh][Uu][Mm][Kk][Oo][Vv] ) ]]; then
             echo "::error::personal_blocks_pilot cannot be combined with force, blocks, team_blocks_pilot, or another only recipient"
             exit 1
           fi

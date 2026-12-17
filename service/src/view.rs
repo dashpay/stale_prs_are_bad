@@ -36,6 +36,10 @@ pub struct RepoData {
     pub prs: Vec<PrOut>,
     /// Each person's part in this repository only.
     pub people: Vec<PersonOut>,
+    /// Keys present in both `prs` and `d.closed` when this repository part was
+    /// captured, retained across failed fetches until the next healthy refresh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_overlap: Vec<String>,
 }
 
 /// The repository named by a PR key, `owner/name#n`.
@@ -45,14 +49,24 @@ pub fn repo_of(key: &str) -> &str {
 
 pub fn repo_part(d: &Dashboard, status: &RepoOut) -> RepoData {
     let repo = status.repo.as_str();
+    let prs: Vec<PrOut> = d.prs.iter().filter(|p| p.repo == repo).cloned().collect();
+    let closed_in_snapshot: HashSet<&str> = d.closed.iter().map(|c| c.key.as_str()).collect();
+    let mut closed_overlap: Vec<String> = prs
+        .iter()
+        .filter(|p| closed_in_snapshot.contains(p.key.as_str()))
+        .map(|p| p.key.clone())
+        .collect();
+    closed_overlap.sort();
+    closed_overlap.dedup();
     RepoData {
         status: status.clone(),
-        prs: d.prs.iter().filter(|p| p.repo == repo).cloned().collect(),
+        prs,
         people: d
             .people
             .iter()
             .filter_map(|p| person_part(p, repo))
             .collect(),
+        closed_overlap,
     }
 }
 
@@ -252,6 +266,7 @@ pub fn assemble(
     let mut prs = vec![];
     let mut parts = vec![];
     let mut repos = vec![];
+    let mut retained_closed: HashSet<&str> = HashSet::new();
     for status in &d.repos {
         let shown = kept.get(&status.repo);
         repos.push(RepoView {
@@ -273,13 +288,24 @@ pub fn assemble(
                 p
             }));
             parts.extend(k.data.people.iter().cloned());
+            if !is_good(status) {
+                retained_closed.extend(
+                    k.data
+                        .closed_overlap
+                        .iter()
+                        .filter(|key| repo_of(key) == status.repo)
+                        .map(String::as_str),
+                );
+            }
         }
     }
     prs.sort_by(|a, b| a.repo.cmp(&b.repo).then(a.number.cmp(&b.number)));
     let closed_in_snapshot: HashSet<&str> = d.closed.iter().map(|c| c.key.as_str()).collect();
     let mut closed_overlap: Vec<String> = prs
         .iter()
-        .filter(|p| closed_in_snapshot.contains(p.key.as_str()))
+        .filter(|p| {
+            closed_in_snapshot.contains(p.key.as_str()) || retained_closed.contains(p.key.as_str())
+        })
         .map(|p| p.key.clone())
         .collect();
     closed_overlap.dedup();
@@ -388,5 +414,63 @@ mod tests {
         assert_eq!(merged[0].roles, vec![Role::ReviewBot]);
         let merged = merge_people(&[], vec![bot(vec!["dashpay/platform#1"])]);
         assert_eq!(merged[0].roles, vec![Role::AuthorBot, Role::ReviewBot]);
+    }
+
+    #[test]
+    fn repo_data_closed_overlap_is_serde_compatible_and_retained_only_while_stale() {
+        use pr_hygiene::dashboard::ClosedPr;
+
+        let mut d = all_good(fixture());
+        let first_pr = d.prs[0].clone();
+        let repo = first_pr.repo.clone();
+        let status = d.repos.iter().find(|r| r.repo == repo).unwrap().clone();
+
+        // Empty overlap omits the field from JSON, and persisted JSON without it deserializes cleanly.
+        let clean_part = repo_part(&d, &status);
+        assert!(clean_part.closed_overlap.is_empty());
+        let clean_json = serde_json::to_string(&clean_part).unwrap();
+        assert!(
+            !clean_json.contains("closed_overlap"),
+            "empty closed_overlap should be omitted for compatibility: {clean_json}"
+        );
+        let decoded: RepoData = serde_json::from_str(&clean_json).unwrap();
+        assert_eq!(decoded, clean_part);
+
+        // With an overlapping closed entry, repo_part captures it and stale assemble retains it.
+        d.closed.push(ClosedPr {
+            key: first_pr.key.clone(),
+            repo: repo.clone(),
+            number: first_pr.number,
+            author: first_pr.author.clone(),
+            author_id: None,
+            created_at: d.generated_at,
+            ready_at: Some(d.generated_at),
+            merged_at: Some(d.generated_at),
+            closed_at: d.generated_at,
+            reviews: vec![],
+        });
+        let kept = kept_from(&d);
+        assert_eq!(kept[&repo].data.closed_overlap, vec![first_pr.key.clone()]);
+
+        let mut failed = d.clone();
+        failed.closed.clear();
+        failed.prs.retain(|p| p.repo != repo);
+        for r in &mut failed.repos {
+            if r.repo == repo {
+                r.fetch_error = Some("timeout".into());
+                r.engine_state_available = false;
+            }
+        }
+        let stale_view = assemble(&failed, 2, failed.generated_at, &kept);
+        assert_eq!(stale_view.closed_overlap, vec![first_pr.key.clone()]);
+        assert!(stale_view.prs.iter().any(|p| p.key == first_pr.key));
+
+        // Once the repository refreshes cleanly without the overlap, closed_overlap clears.
+        let mut refreshed = d.clone();
+        refreshed.closed.clear();
+        let refreshed_kept = kept_from(&refreshed);
+        assert!(refreshed_kept[&repo].data.closed_overlap.is_empty());
+        let fresh_view = assemble(&refreshed, 3, refreshed.generated_at, &refreshed_kept);
+        assert!(fresh_view.closed_overlap.is_empty());
     }
 }

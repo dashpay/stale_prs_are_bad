@@ -1158,3 +1158,204 @@ async fn personal_blocks_v2_keeps_closed_overlap_excluded_when_raw_snapshot_is_p
         .unwrap()
         .starts_with("*Good morning, alice!*"));
 }
+
+#[tokio::test]
+async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_clears_on_refresh() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    // Snapshot A: healthy across all repos; platform#3000 is in both `prs` (alice owes review)
+    // and `closed` (merged during the analyzer run).
+    let mut snap_a = snapshot(5);
+    for r in &mut snap_a.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    snap_a.generated_at = ts("2026-12-16T07:05:00Z");
+    snap_a.closed_since = Some(snap_a.generated_at - TimeDelta::days(30));
+    snap_a.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#3000"),
+        repo: PLATFORM.into(),
+        number: 3000,
+        author: Some("carol".into()),
+        author_id: Some(2),
+        created_at: ts("2026-12-10T00:00:00Z"),
+        ready_at: Some(ts("2026-12-10T00:00:00Z")),
+        merged_at: Some(ts("2026-12-16T07:04:00Z")),
+        closed_at: ts("2026-12-16T07:04:00Z"),
+        reviews: vec![],
+    });
+    store
+        .import(
+            &snap_a,
+            &serde_json::to_string(&snap_a).unwrap(),
+            snap_a.generated_at,
+        )
+        .unwrap();
+
+    let (status_a, v2_a) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_a, StatusCode::OK, "{v2_a}");
+    assert_eq!(v2_a["blocks"][0]["rows"][1][1]["text"], "0");
+    assert!(!v2_a["blocks"].to_string().contains("platform#3000"));
+    assert!(!v2_a["text"].as_str().unwrap().contains("platform#3000"));
+
+    // Snapshot B: platform fetch fails; ingest retains Snapshot A's platform data while B.closed
+    // has no platform entries. Closed overlap must remain excluded in v2.
+    let mut snap_b = snap_a.clone();
+    snap_b.generated_at = ts("2026-12-16T08:05:00Z");
+    snap_b.closed.clear();
+    snap_b.prs.retain(|p| p.repo != PLATFORM);
+    for r in &mut snap_b.repos {
+        if r.repo == PLATFORM {
+            r.fetch_error = Some("502 Bad Gateway".into());
+            r.engine_state_available = false;
+        }
+    }
+    store
+        .import(
+            &snap_b,
+            &serde_json::to_string(&snap_b).unwrap(),
+            snap_b.generated_at,
+        )
+        .unwrap();
+
+    let (status_b, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_b, StatusCode::OK, "{v2_b}");
+    assert_eq!(
+        v2_b["blocks"][0]["rows"][1][1]["text"], "0",
+        "failed fetch must not reintroduce closed overlap PR into v2 counts: {v2_b}"
+    );
+    assert!(
+        !v2_b["blocks"].to_string().contains("platform#3000"),
+        "failed fetch must not reintroduce closed overlap PR into v2 lists: {v2_b}"
+    );
+    assert!(
+        !v2_b["text"].as_str().unwrap().contains("platform#3000"),
+        "failed fetch must not reintroduce closed overlap PR into v2 fallback text: {v2_b}"
+    );
+    let ctx_b = v2_b["blocks"][1]["elements"].as_array().unwrap();
+    assert!(
+        ctx_b.len() == 2 && ctx_b[1]["text"].as_str().unwrap().contains("platform"),
+        "stale caveat must remain folded into Block 1: {ctx_b:?}"
+    );
+    assert!(
+        !v2_b["blocks"].to_string().contains("*Best next action*"),
+        "stale-repository guard must prevent Best next action from stale platform: {v2_b}"
+    );
+
+    // Legacy JSON and ?format=slack-blocks still expose retained platform#3000 unchanged.
+    let (_, legacy_json) = get_json(&app, "/api/v1/people/alice").await;
+    assert!(
+        legacy_json["owes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["pr"]["key"] == format!("{PLATFORM}#3000")),
+        "legacy JSON owed list must remain unchanged: {legacy_json}"
+    );
+    let (_, legacy_blocks) = get_json(&app, "/api/v1/people/alice?format=slack-blocks").await;
+    assert!(
+        legacy_blocks["text"]
+            .as_str()
+            .unwrap()
+            .contains("platform#3000"),
+        "legacy slack-blocks must remain unchanged: {legacy_blocks}"
+    );
+
+    // Snapshot C: second consecutive failed fetch (engine_state_available = false) plus purged raw.
+    let mut snap_c = snap_b.clone();
+    snap_c.generated_at = ts("2026-12-16T09:05:00Z");
+    for r in &mut snap_c.repos {
+        if r.repo == PLATFORM {
+            r.fetch_error = None;
+            r.engine_state_available = false;
+        }
+    }
+    store
+        .import(
+            &snap_c,
+            &serde_json::to_string(&snap_c).unwrap(),
+            snap_c.generated_at,
+        )
+        .unwrap();
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    conn.execute("UPDATE snapshots SET raw = NULL", []).unwrap();
+    drop(conn);
+
+    let (status_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_c, StatusCode::OK, "{v2_c}");
+    assert_eq!(
+        v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+        "repeated failure + raw purge must preserve closed overlap exclusion: {v2_c}"
+    );
+    assert!(!v2_c["blocks"].to_string().contains("platform#3000"));
+    assert!(!v2_c["text"].as_str().unwrap().contains("platform#3000"));
+
+    // Snapshot D: healthy refresh for platform where platform#3000 is open and NOT in `closed`.
+    // Retained closed-overlap evidence must be cleared on refresh.
+    let mut snap_d = snap_a.clone();
+    snap_d.generated_at = ts("2026-12-16T10:05:00Z");
+    snap_d.closed.clear();
+    let mut store = Store::open(&app.db).unwrap();
+    store
+        .import(
+            &snap_d,
+            &serde_json::to_string(&snap_d).unwrap(),
+            snap_d.generated_at,
+        )
+        .unwrap();
+
+    let (status_d, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_d, StatusCode::OK, "{v2_d}");
+    assert_eq!(
+        v2_d["blocks"][0]["rows"][1][1]["text"], "1",
+        "healthy refresh must clear retained closed overlap: {v2_d}"
+    );
+    assert!(
+        v2_d["blocks"].to_string().contains("platform#3000"),
+        "healthy refresh must restore genuinely open PR into v2 lists: {v2_d}"
+    );
+    assert_eq!(
+        v2_d["blocks"][1]["elements"].as_array().unwrap().len(),
+        1,
+        "stale caveat must clear after healthy refresh: {v2_d}"
+    );
+    drop(store);
+
+    // Healthy refresh without overlap omits `closed_overlap` from persisted `repos.data`,
+    // matching pre-existing rows on disk, and a subsequent failed fetch loads it cleanly.
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    let persisted_repo_json: String = conn
+        .query_row(
+            "SELECT data FROM repos WHERE repo = ?1",
+            [PLATFORM],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    assert!(
+        !persisted_repo_json.contains("closed_overlap"),
+        "empty closed_overlap should be omitted from persisted repos.data: {persisted_repo_json}"
+    );
+    let mut snap_e = snap_b.clone();
+    snap_e.generated_at = ts("2026-12-16T11:05:00Z");
+    let mut store = Store::open(&app.db).unwrap();
+    store
+        .import(
+            &snap_e,
+            &serde_json::to_string(&snap_e).unwrap(),
+            snap_e.generated_at,
+        )
+        .unwrap();
+    let (status_e, v2_e) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_e, StatusCode::OK, "{v2_e}");
+    assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "1");
+}

@@ -1,11 +1,16 @@
 """The Slack poster: what is due when, who is skipped, and how it fails."""
 
+import ast
 from datetime import datetime, timezone
 from http.client import IncompleteRead
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -1448,14 +1453,56 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertIn("'slack-digest-pilot'", inner)
         self.assertIn("'slack-digest'", inner)
 
-        # Evaluate the GitHub Actions boolean/string expression directly in Python
-        # by translating `&&`, `||`, `!`, and `format(...)`.
-        import re as _re
+        # Evaluate the GitHub Actions expression using Actions' case-insensitive
+        # string equality (`==` / `!=`) semantics via AST (no raw eval).
+        def _actions_eq(left, right):
+            if isinstance(left, str) and isinstance(right, str):
+                return left.lower() == right.lower()
+            return left == right
+
+        def _eval_ast(node, env):
+            if isinstance(node, ast.Expression):
+                return _eval_ast(node.body, env)
+            if isinstance(node, ast.Constant):
+                return node.value
+            if isinstance(node, ast.Name):
+                return env[node.id]
+            if isinstance(node, ast.Attribute):
+                return getattr(_eval_ast(node.value, env), node.attr)
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+                return not _eval_ast(node.operand, env)
+            if isinstance(node, ast.BoolOp):
+                if isinstance(node.op, ast.And):
+                    val = True
+                    for item in node.values:
+                        val = _eval_ast(item, env)
+                        if not val:
+                            return val
+                    return val
+                if isinstance(node.op, ast.Or):
+                    val = False
+                    for item in node.values:
+                        val = _eval_ast(item, env)
+                        if val:
+                            return val
+                    return val
+            if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+                left = _eval_ast(node.left, env)
+                right = _eval_ast(node.comparators[0], env)
+                if isinstance(node.ops[0], ast.Eq):
+                    return _actions_eq(left, right)
+                if isinstance(node.ops[0], ast.NotEq):
+                    return not _actions_eq(left, right)
+            if isinstance(node, ast.Call):
+                fn = _eval_ast(node.func, env)
+                return fn(*(_eval_ast(arg, env) for arg in node.args))
+            raise AssertionError(f'unsupported AST node in workflow expression: {ast.dump(node)}')
+
+        py_expr = inner.replace('&&', ' and ').replace('||', ' or ')
+        py_expr = re.sub(r'!(?!=)', ' not ', py_expr)
+        expr_tree = ast.parse(py_expr, mode='eval')
 
         def eval_group(event_name, *, team=False, personal=False, send=False, force=False, blocks=False, only='', run_id='42', run_attempt='1'):
-            py_expr = inner
-            py_expr = py_expr.replace('&&', ' and ').replace('||', ' or ')
-            py_expr = _re.sub(r'!(?!=)', ' not ', py_expr)
             env = {
                 'github': type('GH', (), {'event_name': event_name, 'run_id': run_id, 'run_attempt': run_attempt})(),
                 'inputs': type('IN', (), {
@@ -1468,14 +1515,114 @@ class PersonalBlocksPilot(unittest.TestCase):
                 })(),
                 'format': lambda tmpl, *vals: tmpl.format(*vals),
             }
-            return eval(py_expr, {'__builtins__': {}}, env)
+            return _eval_ast(expr_tree, env)
+
+        def extract_step_run(step_name):
+            marker = f'- name: {step_name}'
+            idx = next((i for i, l in enumerate(lines) if l.strip() == marker), None)
+            self.assertIsNotNone(idx, f'missing workflow step {step_name!r}')
+            run_idx = next(
+                (i for i in range(idx + 1, len(lines)) if lines[i].strip() == 'run: |'),
+                None,
+            )
+            self.assertIsNotNone(run_idx, f'missing run block for {step_name!r}')
+            indent = len(lines[run_idx]) - len(lines[run_idx].lstrip(' '))
+            body = []
+            for l in lines[run_idx + 1:]:
+                if l.strip() and (len(l) - len(l.lstrip(' '))) <= indent:
+                    break
+                body.append(l[indent + 2:] if len(l) >= indent + 2 else '')
+            return '\n'.join(body)
+
+        team_step_run = extract_step_run('Post team Blocks pilot DM to shumkov')
+        personal_step_run = extract_step_run('Post personal Blocks pilot DM to shumkov')
+
+        # Create a stub python3 in a temporary bin dir to capture exact CLI args without
+        # touching Slack or the network.
+        stub_dir = Path(self.dir.name) / 'bin'
+        stub_dir.mkdir(exist_ok=True)
+        argv_log = Path(self.dir.name) / 'python3_argv.json'
+        stub_py = stub_dir / 'python3'
+        stub_py.write_text(
+            f'#!{sys.executable}\n'
+            'import json, os, sys\n'
+            'with open(os.environ["ARGV_LOG"], "w") as f:\n'
+            '    json.dump(sys.argv[1:], f)\n'
+        )
+        stub_py.chmod(0o755)
+
+        def run_pilot_guard(step_run, *, send=False, force=False, blocks=False, only='', other_pilot=False, run_attempt='1'):
+            if argv_log.exists():
+                argv_log.unlink()
+            env = {
+                'PATH': f'{stub_dir}:{os.environ.get("PATH", "")}',
+                'ARGV_LOG': str(argv_log),
+                'SEND': 'true' if send else 'false',
+                'FORCE': 'true' if force else 'false',
+                'ONLY': only,
+                'BLOCKS': 'true' if blocks else 'false',
+                'PERSONAL_PILOT': 'true' if other_pilot else 'false',
+                'TEAM_PILOT': 'true' if other_pilot else 'false',
+                'RUN_ATTEMPT': run_attempt,
+            }
+            proc = subprocess.run(
+                ['bash', '-c', step_run],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            invoked = json.loads(argv_log.read_text()) if argv_log.exists() else None
+            return proc.returncode, proc.stdout + proc.stderr, invoked
 
         self.assertEqual(eval_group('schedule'), 'slack-digest')
         self.assertEqual(eval_group('workflow_dispatch', send=True, force=True), 'slack-digest')
         self.assertEqual(eval_group('workflow_dispatch', team=True, send=True), 'slack-digest-pilot')
         self.assertEqual(eval_group('workflow_dispatch', personal=True, send=True, run_attempt='1'), 'slack-digest-personal-pilot')
         self.assertEqual(eval_group('workflow_dispatch', personal=True, send=False, run_attempt='2'), 'slack-digest-personal-pilot')
-        # Rejected combinations and live personal reruns must never enter any valid queue.
+
+        # Mixed-case 'Shumkov' / 'SHUMKOV' / 'shumkov' / '' must be admitted to the pilot
+        # queue AND accepted by both Bash guards, always invoking the hardcoded canonical
+        # shumkov pilot command (never forwarding --only).
+        for only_val in ('', 'shumkov', 'Shumkov', 'SHUMKOV'):
+            with self.subTest(admitted_only=only_val):
+                self.assertEqual(
+                    eval_group('workflow_dispatch', personal=True, send=True, only=only_val, run_attempt='1'),
+                    'slack-digest-personal-pilot',
+                )
+                rc, out, invoked = run_pilot_guard(personal_step_run, send=True, only=only_val, run_attempt='1')
+                self.assertEqual(rc, 0, f'personal guard rejected {only_val!r}: {out}')
+                self.assertEqual(
+                    invoked,
+                    [
+                        '.github/scripts/slack_digest.py',
+                        '--personal-blocks-pilot',
+                        '--pilot-artifact', 'pilot-personal-blocks.json',
+                        '--run-attempt', '1',
+                        '--send',
+                    ],
+                )
+                self.assertNotIn('--only', invoked)
+
+                self.assertEqual(
+                    eval_group('workflow_dispatch', team=True, send=True, only=only_val),
+                    'slack-digest-pilot',
+                )
+                rc_t, out_t, invoked_t = run_pilot_guard(team_step_run, send=True, only=only_val)
+                self.assertEqual(rc_t, 0, f'team guard rejected {only_val!r}: {out_t}')
+                self.assertEqual(
+                    invoked_t,
+                    [
+                        '.github/scripts/slack_digest.py',
+                        '--team-blocks-pilot',
+                        '--pilot-artifact', 'pilot-team-blocks.json',
+                        '--send',
+                    ],
+                )
+                self.assertNotIn('--only', invoked_t)
+
+        # Rejected combinations and live personal reruns must never enter any valid queue,
+        # and non-rerun rejected combinations must also be refused by the Bash guard before python3.
         valid_queues = {'slack-digest', 'slack-digest-pilot', 'slack-digest-personal-pilot'}
         for label, kwargs in (
             ('both_pilots', dict(team=True, personal=True)),
@@ -1483,12 +1630,30 @@ class PersonalBlocksPilot(unittest.TestCase):
             ('personal_with_force', dict(personal=True, force=True)),
             ('personal_with_blocks', dict(personal=True, blocks=True)),
             ('personal_with_other_only', dict(personal=True, only='alice')),
+            ('personal_with_padded_only', dict(personal=True, only=' shumkov')),
+            ('personal_with_newline_only', dict(personal=True, only='shumkov\n')),
             ('team_with_force', dict(team=True, force=True)),
+            ('team_with_other_only', dict(team=True, only='alice')),
+            ('team_with_padded_only', dict(team=True, only='shumkov ')),
         ):
             with self.subTest(label=label):
                 got = eval_group('workflow_dispatch', **kwargs)
                 self.assertNotIn(got, valid_queues, f'{label} must not displace a valid queue: {got}')
                 self.assertTrue(got.startswith('slack-digest-rejected-'), got)
+                if label != 'live_personal_rerun':
+                    step_run = personal_step_run if kwargs.get('personal') else team_step_run
+                    other_pilot = bool(kwargs.get('team') and kwargs.get('personal'))
+                    rc, _, invoked = run_pilot_guard(
+                        step_run,
+                        send=kwargs.get('send', False),
+                        force=kwargs.get('force', False),
+                        blocks=kwargs.get('blocks', False),
+                        only=kwargs.get('only', ''),
+                        other_pilot=other_pilot,
+                        run_attempt=kwargs.get('run_attempt', '1'),
+                    )
+                    self.assertEqual(rc, 1, f'{label}: Bash guard must reject')
+                    self.assertIsNone(invoked, f'{label}: Bash guard must not invoke python3')
 
 
 if __name__ == '__main__':
