@@ -29,6 +29,10 @@ pub fn is_good(r: &RepoOut) -> bool {
     r.fetch_error.is_none() && r.engine_state_available
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// One repository's part of a snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepoData {
@@ -36,6 +40,11 @@ pub struct RepoData {
     pub prs: Vec<PrOut>,
     /// Each person's part in this repository only.
     pub people: Vec<PersonOut>,
+    /// True once closure evidence has been reconciled by the current store
+    /// writer, distinguishing a reconciled empty `closed_overlap` from a
+    /// pre-upgrade row that predates closure tracking.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closures_reconciled: bool,
     /// Keys in `prs` known to be closed when this repository part was captured
     /// or while retained across stale snapshots, until superseded by a fresh
     /// GitHub open observation or the PR's disappearance from `prs`.
@@ -52,6 +61,12 @@ pub struct RepoData {
     /// clear an unmerged closure.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub closed_overlap_at: BTreeMap<String, DateTime<Utc>>,
+    /// Newest GitHub-open activity timestamp observed in partial snapshots for
+    /// retained keys in `prs` when strictly newer than the retained `PrOut`
+    /// itself, so older unmerged closures cannot override an accepted reopen
+    /// even when no closure existed to clear.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub open_observed_at: BTreeMap<String, DateTime<Utc>>,
 }
 
 /// Closure evidence extracted from a snapshot's `closed` list for one PR.
@@ -83,22 +98,42 @@ pub fn open_activity_at(pr: &PrOut) -> Option<DateTime<Utc>> {
         .max()
 }
 
-/// Whether a closed-PR observation (`merged_at`, `closed_at`) supersedes `pr`.
+/// Newest GitHub activity timestamp known for an open `PrOut`, combining the
+/// row's own GitHub fields with any newer partial-snapshot open observation.
+pub fn effective_open_activity_at(
+    pr: &PrOut,
+    observed_open: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    open_activity_at(pr).into_iter().chain(observed_open).max()
+}
+
+/// Whether a closed-PR observation (`merged_at`, `closed_at`) supersedes `pr`,
+/// accounting for an optional newer partial-snapshot `observed_open` timestamp.
 ///
 /// A merge is irreversible on GitHub and always supersedes an open row. An
-/// unmerged closure does not supersede a GitHub-observed open row whose
-/// recorded GitHub activity is strictly newer than `closed_at` (confirmed
-/// reopen). An engine-only row was not observed open by GitHub, so any
-/// closure supersedes it.
+/// unmerged closure does not supersede a GitHub-observed open row (or a row
+/// with a newer GitHub-open observation) whose recorded GitHub activity is
+/// strictly newer than `closed_at` (confirmed reopen). An engine-only row with
+/// no GitHub-open observation is superseded by any closure.
+pub fn closure_supersedes_open_at(
+    pr: &PrOut,
+    observed_open: Option<DateTime<Utc>>,
+    merged_at: Option<DateTime<Utc>>,
+    closed_at: DateTime<Utc>,
+) -> bool {
+    if merged_at.is_some() || (!github_open_observed(pr) && observed_open.is_none()) {
+        return true;
+    }
+    !effective_open_activity_at(pr, observed_open).is_some_and(|open_at| open_at > closed_at)
+}
+
+/// Whether a closed-PR observation (`merged_at`, `closed_at`) supersedes `pr`.
 pub fn closure_supersedes_open(
     pr: &PrOut,
     merged_at: Option<DateTime<Utc>>,
     closed_at: DateTime<Utc>,
 ) -> bool {
-    if merged_at.is_some() || !github_open_observed(pr) {
-        return true;
-    }
-    !open_activity_at(pr).is_some_and(|open_at| open_at > closed_at)
+    closure_supersedes_open_at(pr, None, merged_at, closed_at)
 }
 
 fn index_closures<'a>(
@@ -137,7 +172,8 @@ fn merge_closures_into<'a>(
     let mut next_closed_at = data.closed_overlap_at.clone();
     for pr in &data.prs {
         if let Some(&(merged_at, closed_at)) = by_key.get(pr.key.as_str()) {
-            if closure_supersedes_open(pr, merged_at, closed_at) {
+            let observed_open = data.open_observed_at.get(&pr.key).copied();
+            if closure_supersedes_open_at(pr, observed_open, merged_at, closed_at) {
                 next_closed.push(pr.key.clone());
                 if merged_at.is_some() {
                     next_merged.push(pr.key.clone());
@@ -187,33 +223,66 @@ pub fn repo_part(d: &Dashboard, status: &RepoOut) -> RepoData {
             .iter()
             .filter_map(|p| person_part(p, repo))
             .collect(),
+        closures_reconciled: true,
         closed_overlap: vec![],
         merged_overlap: vec![],
         closed_overlap_at: BTreeMap::new(),
+        open_observed_at: BTreeMap::new(),
     };
     record_closed_overlap(&mut data, d);
     data
 }
 
-/// Record any PRs retained in `data.prs` that `d.closed` reports as closed
-/// under the closure-vs-open precedence rule, and clear any unmerged closure
-/// when `d` fetched GitHub open PRs for this repository and observed a
-/// strictly newer reopen (`open_activity_at(pr) > closed_at`) with no
-/// superseding closure in `d.closed`. Confirmed merges are never cleared.
+/// Reconcile retained `data` against an incoming snapshot `d` without
+/// replacing `data`'s last-good PR/person payloads or advancing `good_at`:
+/// 1. When `d` fetched GitHub open PRs for this repository (`fetch_error.is_none()`),
+///    record any strictly newer GitHub-open activity for retained PRs in
+///    `data.open_observed_at` (even when no closure exists to clear).
+/// 2. Apply any closures in `d.closed` under `closure_supersedes_open_at`
+///    against that latest open activity.
+/// 3. Clear any unmerged closure in `data.closed_overlap` superseded by that
+///    newer GitHub-open activity (never clearing confirmed merges).
+///
 /// Returns `true` when `data` changed.
 pub fn record_closed_overlap(data: &mut RepoData, d: &Dashboard) -> bool {
-    let mut changed = merge_closures_into(
-        data,
-        d.closed
-            .iter()
-            .map(|c| (c.key.as_str(), c.merged_at, c.closed_at)),
-    );
+    let mut changed = !data.closures_reconciled;
+    data.closures_reconciled = true;
+
     let repo = data.status.repo.as_str();
     let open_fetched = d
         .repos
         .iter()
         .find(|r| r.repo == repo)
         .is_some_and(|r| r.fetch_error.is_none());
+    let retained_by_key: HashMap<&str, &PrOut> =
+        data.prs.iter().map(|p| (p.key.as_str(), p)).collect();
+    if open_fetched {
+        for pr in d.prs.iter().filter(|p| p.repo == repo) {
+            if !github_open_observed(pr) {
+                continue;
+            }
+            let Some(&retained) = retained_by_key.get(pr.key.as_str()) else {
+                continue;
+            };
+            let Some(incoming_open) = open_activity_at(pr) else {
+                continue;
+            };
+            let current_open =
+                effective_open_activity_at(retained, data.open_observed_at.get(&pr.key).copied());
+            if current_open.is_none_or(|cur| incoming_open > cur) {
+                data.open_observed_at.insert(pr.key.clone(), incoming_open);
+                changed = true;
+            }
+        }
+    }
+
+    changed |= merge_closures_into(
+        data,
+        d.closed
+            .iter()
+            .map(|c| (c.key.as_str(), c.merged_at, c.closed_at)),
+    );
+
     if open_fetched && !data.closed_overlap_at.is_empty() {
         let closed_in_d = index_closures(
             d.closed
@@ -222,17 +291,20 @@ pub fn record_closed_overlap(data: &mut RepoData, d: &Dashboard) -> bool {
         );
         let merged: HashSet<&str> = data.merged_overlap.iter().map(String::as_str).collect();
         let mut cleared: HashSet<String> = HashSet::new();
-        for pr in d.prs.iter().filter(|p| p.repo == repo) {
-            if merged.contains(pr.key.as_str()) || !github_open_observed(pr) {
+        for pr in &data.prs {
+            if merged.contains(pr.key.as_str()) {
                 continue;
             }
             let Some(&prev_closed_at) = data.closed_overlap_at.get(&pr.key) else {
                 continue;
             };
+            let observed_open = data.open_observed_at.get(&pr.key).copied();
             let superseded_by_d = closed_in_d
                 .get(pr.key.as_str())
-                .is_some_and(|&(m, c)| closure_supersedes_open(pr, m, c));
-            if !superseded_by_d && !closure_supersedes_open(pr, None, prev_closed_at) {
+                .is_some_and(|&(m, c)| closure_supersedes_open_at(pr, observed_open, m, c));
+            if !superseded_by_d
+                && !closure_supersedes_open_at(pr, observed_open, None, prev_closed_at)
+            {
                 cleared.insert(pr.key.clone());
             }
         }
@@ -247,38 +319,61 @@ pub fn record_closed_overlap(data: &mut RepoData, d: &Dashboard) -> bool {
     changed
 }
 
-/// Record closure evidence parsed from a retained raw snapshot into `data`.
-/// Returns `true` when `data` changed.
+/// Record closure evidence parsed from a retained raw snapshot into `data` and
+/// mark `data.closures_reconciled = true`. Returns `true` when `data` changed.
 pub fn record_closure_evidence(data: &mut RepoData, closed: &[ClosureEvidence]) -> bool {
-    merge_closures_into(
+    let mut changed = !data.closures_reconciled;
+    data.closures_reconciled = true;
+    changed |= merge_closures_into(
         data,
         closed
             .iter()
             .map(|c| (c.key.as_str(), c.merged_at, c.closed_at)),
-    )
+    );
+    changed
 }
 
-/// Carry previously known closures forward onto a refreshed `RepoData` when
-/// the replacement row cannot refute them: confirmed merges are irreversible,
-/// engine-only rows (not observed open by GitHub) never clear a known closure,
-/// and an unmerged closure with a recorded `closed_at` stays excluded until
-/// superseded by a strictly newer GitHub open observation.
+/// Carry previously known closure and open-activity evidence forward onto a
+/// refreshed `RepoData` when the replacement row cannot refute it: confirmed
+/// merges are irreversible, engine-only rows (not observed open by GitHub)
+/// never clear a known closure, an unmerged closure with a recorded `closed_at`
+/// stays excluded until superseded by a strictly newer GitHub open observation,
+/// and any strictly newer `open_observed_at` is retained on matching PRs.
 pub fn carry_forward_closed_overlap(data: &mut RepoData, prev: &RepoData) {
-    if (prev.closed_overlap.is_empty() && prev.merged_overlap.is_empty()) || data.prs.is_empty() {
+    if (prev.closed_overlap.is_empty()
+        && prev.merged_overlap.is_empty()
+        && prev.open_observed_at.is_empty())
+        || data.prs.is_empty()
+    {
         return;
     }
     let prev_closed: HashSet<&str> = prev.closed_overlap.iter().map(String::as_str).collect();
     let prev_merged: HashSet<&str> = prev.merged_overlap.iter().map(String::as_str).collect();
     for pr in &data.prs {
+        let prev_open = prev.open_observed_at.get(&pr.key).copied();
+        if let Some(po) = prev_open {
+            if open_activity_at(pr).is_none_or(|cur| po > cur) {
+                data.open_observed_at.insert(pr.key.clone(), po);
+            }
+        }
+        let observed_open = data.open_observed_at.get(&pr.key).copied();
+        if !data.merged_overlap.contains(&pr.key) {
+            if let Some(&new_closed_at) = data.closed_overlap_at.get(&pr.key) {
+                if !closure_supersedes_open_at(pr, observed_open, None, new_closed_at) {
+                    data.closed_overlap.retain(|k| k != &pr.key);
+                    data.closed_overlap_at.remove(&pr.key);
+                }
+            }
+        }
         if prev_merged.contains(pr.key.as_str()) {
             data.closed_overlap.push(pr.key.clone());
             data.merged_overlap.push(pr.key.clone());
             data.closed_overlap_at.remove(&pr.key);
         } else if prev_closed.contains(pr.key.as_str()) {
-            let keep = if !github_open_observed(pr) {
+            let keep = if !github_open_observed(pr) && observed_open.is_none() {
                 true
             } else if let Some(&prev_closed_at) = prev.closed_overlap_at.get(&pr.key) {
-                closure_supersedes_open(pr, None, prev_closed_at)
+                closure_supersedes_open_at(pr, observed_open, None, prev_closed_at)
             } else {
                 false
             };
@@ -448,6 +543,12 @@ pub struct View {
     pub repos: Vec<RepoView>,
     pub prs: Vec<PrOut>,
     pub people: Vec<PersonOut>,
+    /// True once `closed_overlap` was reconciled by `view::assemble`, so
+    /// readers do not re-apply pre-upgrade raw-snapshot closure recovery over
+    /// an already-reconciled view (e.g. after a partial reopen cleared the
+    /// last unmerged closure).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closures_reconciled: bool,
     /// Keys in `prs` excluded under the closure-vs-open precedence rule from
     /// `d.closed`, retained stale-repository overlap, or carried-forward
     /// healthy-repository overlap when this view was assembled, persisted so
@@ -504,6 +605,7 @@ pub fn assemble(
     let mut parts = vec![];
     let mut repos = vec![];
     let mut retained_closed: HashSet<&str> = HashSet::new();
+    let mut observed_open_by_key: HashMap<&str, DateTime<Utc>> = HashMap::new();
     for status in &d.repos {
         let shown = kept.get(&status.repo);
         repos.push(RepoView {
@@ -533,6 +635,18 @@ pub fn assemble(
                     .filter(|key| repo_of(key) == status.repo)
                     .map(String::as_str),
             );
+            for (key, &at) in &k.data.open_observed_at {
+                if repo_of(key) == status.repo {
+                    observed_open_by_key
+                        .entry(key.as_str())
+                        .and_modify(|cur| {
+                            if at > *cur {
+                                *cur = at;
+                            }
+                        })
+                        .or_insert(at);
+                }
+            }
         }
     }
     prs.sort_by(|a, b| a.repo.cmp(&b.repo).then(a.number.cmp(&b.number)));
@@ -541,16 +655,23 @@ pub fn assemble(
             .iter()
             .map(|c| (c.key.as_str(), c.merged_at, c.closed_at)),
     );
-    let mut closed_overlap: Vec<String> =
-        prs.iter()
-            .filter(|p| {
-                retained_closed.contains(p.key.as_str())
-                    || closed_in_snapshot.get(p.key.as_str()).is_some_and(
-                        |&(merged_at, closed_at)| closure_supersedes_open(p, merged_at, closed_at),
-                    )
-            })
-            .map(|p| p.key.clone())
-            .collect();
+    let mut closed_overlap: Vec<String> = prs
+        .iter()
+        .filter(|p| {
+            retained_closed.contains(p.key.as_str())
+                || closed_in_snapshot
+                    .get(p.key.as_str())
+                    .is_some_and(|&(merged_at, closed_at)| {
+                        closure_supersedes_open_at(
+                            p,
+                            observed_open_by_key.get(p.key.as_str()).copied(),
+                            merged_at,
+                            closed_at,
+                        )
+                    })
+        })
+        .map(|p| p.key.clone())
+        .collect();
     closed_overlap.dedup();
     View {
         version,
@@ -562,6 +683,7 @@ pub fn assemble(
         repos,
         prs,
         people: merge_people(&d.people, parts),
+        closures_reconciled: true,
         closed_overlap,
         stack_invalidated: HashSet::new(),
         verdict_overlaid: HashSet::new(),

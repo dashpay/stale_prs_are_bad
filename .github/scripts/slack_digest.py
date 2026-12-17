@@ -619,8 +619,12 @@ def format_receipt_summary(receipt, secret=''):
     return f"channel={channel}, ts={ts}, confirmed_blocks={receipt.get('confirmed_blocks')}"
 
 
+def _same_file(path_a, path_b):
+    return bool(path_a and path_b) and os.path.realpath(path_a) == os.path.realpath(path_b)
+
+
 def load_prepared_personal_payload(path, recipient_uid):
-    """Load and verify a previously prepared personal-blocks-pilot artifact
+    """Load and verify an untouched dry-run personal-blocks-pilot artifact
     so live send posts the exact immutable payload uploaded before send."""
     try:
         raw = Path(path).read_text(encoding='utf-8')
@@ -633,6 +637,8 @@ def load_prepared_personal_payload(path, recipient_uid):
         raise Failed('prepared pilot payload has wrong mode')
     if data.get('sent') is not False:
         raise Failed('prepared pilot payload was already sent or lacks sent=false')
+    if data.get('error') is not None or data.get('receipt') is not None:
+        raise Failed('prepared pilot payload records a prior error or receipt; do not resend')
     if data.get('recipient_login') != PILOT_RECIPIENT:
         raise Failed('prepared pilot payload has wrong recipient_login')
     if data.get('endpoint') != PERSONAL_BLOCKS_V2_ENDPOINT:
@@ -679,7 +685,12 @@ def run_personal_blocks_pilot(
             pre_send_write_failed = True
             raise Failed('--personal-blocks-pilot --send requires --pilot-artifact')
         if prepared_payload_path is not None:
-            payload = load_prepared_personal_payload(prepared_payload_path, recipient_uid)
+            try:
+                payload = load_prepared_personal_payload(prepared_payload_path, recipient_uid)
+            except Exception:
+                if _same_file(prepared_payload_path, artifact_path):
+                    pre_send_write_failed = True
+                raise
             text = payload['text']
         else:
             text, blocks = poster.personal_blocks_v2_message()
@@ -963,36 +974,38 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                 f'FAILED: refusing to resend on workflow rerun (run_attempt={args.run_attempt} > 1); '
                 'inspect attempt 1 and Slack DM before a fresh dispatch; do not resend'
             )
-            try:
-                write_pilot_artifact(args.pilot_artifact, {
-                    'mode': 'personal-blocks-pilot',
-                    'sent': False,
-                    'service': sanitize_service_url(service_base, token),
-                    'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
-                    'recipient_login': PILOT_RECIPIENT,
-                    'payload': None,
-                    'receipt': None,
-                    'error': err,
-                })
-            except OSError as e:
-                print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            if not _same_file(args.prepared_payload, args.pilot_artifact):
+                try:
+                    write_pilot_artifact(args.pilot_artifact, {
+                        'mode': 'personal-blocks-pilot',
+                        'sent': False,
+                        'service': sanitize_service_url(service_base, token),
+                        'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
+                        'recipient_login': PILOT_RECIPIENT,
+                        'payload': None,
+                        'receipt': None,
+                        'error': err,
+                    })
+                except OSError as e:
+                    print(f'::error::could not write pilot artifact: {type(e).__name__}')
             print(f'::error::{err}')
             return 1
         if args.send and not token:
             err = 'FAILED: --personal-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'
-            try:
-                write_pilot_artifact(args.pilot_artifact, {
-                    'mode': 'personal-blocks-pilot',
-                    'sent': False,
-                    'service': sanitize_service_url(service_base),
-                    'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
-                    'recipient_login': PILOT_RECIPIENT,
-                    'payload': None,
-                    'receipt': None,
-                    'error': err,
-                })
-            except OSError as e:
-                print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            if not _same_file(args.prepared_payload, args.pilot_artifact):
+                try:
+                    write_pilot_artifact(args.pilot_artifact, {
+                        'mode': 'personal-blocks-pilot',
+                        'sent': False,
+                        'service': sanitize_service_url(service_base),
+                        'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
+                        'recipient_login': PILOT_RECIPIENT,
+                        'payload': None,
+                        'receipt': None,
+                        'error': err,
+                    })
+                except OSError as e:
+                    print(f'::error::could not write pilot artifact: {type(e).__name__}')
             print(f'::error::{err}')
             return 1
         poster = Poster(http, service_base, token, bool(args.send), dm_blocks=False)

@@ -366,7 +366,7 @@ impl Store {
             let mut data = view::repo_part(d, status);
             if let Some(prev) = kept.get_mut(&status.repo) {
                 if let Some(&prev_sid) = kept_snapshots.get(&status.repo) {
-                    if prev.data.closed_overlap.is_empty()
+                    if !prev.data.closures_reconciled
                         && (status.closed_error.is_some()
                             || data.prs.iter().any(|pr| !view::github_open_observed(pr)))
                     {
@@ -407,7 +407,7 @@ impl Store {
         for status in d.repos.iter().filter(|r| !view::is_good(r)) {
             if let Some(entry) = kept.get_mut(&status.repo) {
                 let mut changed = false;
-                if entry.data.closed_overlap.is_empty() {
+                if !entry.data.closures_reconciled {
                     if let Some(&prev_sid) = kept_snapshots.get(&status.repo) {
                         changed |= recover_pre_upgrade_overlap(&tx, prev_sid, &mut entry.data)?;
                     }

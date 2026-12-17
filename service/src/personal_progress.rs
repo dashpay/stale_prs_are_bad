@@ -77,10 +77,40 @@ pub(crate) struct RawPersonalPrior {
     pub closed: Vec<RawClosedKey>,
 }
 
+fn present_json<'de, D>(d: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawPersonalPriorPr {
     pub key: String,
     pub stage: Stage,
+    #[serde(default)]
+    pub tracked: bool,
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub author_id: Option<u64>,
+    #[serde(default, deserialize_with = "present_json")]
+    pub milestone: Option<Value>,
+    #[serde(default, deserialize_with = "present_json")]
+    pub priority: Option<Value>,
+}
+
+impl RawPersonalPriorPr {
+    fn github_open_observed(&self) -> bool {
+        self.tracked
+            || self.created_at.is_some()
+            || self.updated_at.is_some()
+            || self.author_id.is_some()
+            || self.milestone.is_some()
+            || self.priority.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -137,13 +167,17 @@ pub(crate) fn fetch_raw_personal_history(
         Some((id, _)) => reader.snapshot_raw(id)?,
         None => None,
     };
-    let stale_as_of: Vec<DateTime<Utc>> = view
-        .repos
-        .iter()
-        .filter(|r| r.stale)
-        .filter_map(|r| r.data_as_of)
-        .collect();
-    let stale_repo_raws = reader.stale_repo_raw_snapshots(&stale_as_of, view.version)?;
+    let stale_repo_raws = if view.closures_reconciled {
+        vec![]
+    } else {
+        let stale_as_of: Vec<DateTime<Utc>> = view
+            .repos
+            .iter()
+            .filter(|r| r.stale)
+            .filter_map(|r| r.data_as_of)
+            .collect();
+        reader.stale_repo_raw_snapshots(&stale_as_of, view.version)?
+    };
     Ok(RawPersonalHistory {
         cur_raw,
         prev_cutoff,
@@ -757,26 +791,29 @@ pub(crate) fn personal_blocks_v2(
     let view_prs_by_key: HashMap<&str, &PrOut> =
         view.prs.iter().map(|p| (p.key.as_str(), p)).collect();
     let mut closed_keys: HashSet<&str> = view.closed_overlap.iter().map(String::as_str).collect();
-    if let Some(raw) = history.cur_raw.as_ref() {
-        for c in &raw.closed {
-            if view_prs_by_key
-                .get(c.key.as_str())
-                .is_some_and(|pr| view::closure_supersedes_open(pr, c.merged_at, c.closed_at))
-            {
-                closed_keys.insert(c.key.as_str());
+    if !view.closures_reconciled {
+        if let Some(raw) = history.cur_raw.as_ref() {
+            for c in &raw.closed {
+                if view_prs_by_key
+                    .get(c.key.as_str())
+                    .is_some_and(|pr| view::closure_supersedes_open(pr, c.merged_at, c.closed_at))
+                {
+                    closed_keys.insert(c.key.as_str());
+                }
             }
         }
-    }
-    for r in view.repos.iter().filter(|r| r.stale) {
-        if let Some(closed_list) = r
-            .data_as_of
-            .and_then(|as_of| history.stale_closed_by_as_of.get(&as_of))
-        {
-            for c in closed_list {
-                if view_prs_by_key.get(c.key.as_str()).is_some_and(|pr| {
-                    pr.repo == r.repo && view::closure_supersedes_open(pr, c.merged_at, c.closed_at)
-                }) {
-                    closed_keys.insert(c.key.as_str());
+        for r in view.repos.iter().filter(|r| r.stale) {
+            if let Some(closed_list) = r
+                .data_as_of
+                .and_then(|as_of| history.stale_closed_by_as_of.get(&as_of))
+            {
+                for c in closed_list {
+                    if view_prs_by_key.get(c.key.as_str()).is_some_and(|pr| {
+                        pr.repo == r.repo
+                            && view::closure_supersedes_open(pr, c.merged_at, c.closed_at)
+                    }) {
+                        closed_keys.insert(c.key.as_str());
+                    }
                 }
             }
         }
@@ -801,61 +838,76 @@ pub(crate) fn personal_blocks_v2(
     let waiting_now = lists.awaiting.len();
 
     let cur_repos = view_repo_set(view);
-    let queue_comparable = match (history.prev_cutoff.as_ref(), &cur_repos) {
-        (Some(prev_snap), Some(cur_set)) => {
-            prev_snap.repos.iter().all(|r| r.closed_error.is_none())
-                && repo_set(&prev_snap.repos).as_ref() == Some(cur_set)
+    let prior_baseline = history.prev_cutoff.as_ref().and_then(|prev_snap| {
+        let cur_set = cur_repos.as_ref()?;
+        if !prev_snap.repos.iter().all(|r| r.closed_error.is_none())
+            || repo_set(&prev_snap.repos).as_ref() != Some(cur_set)
+        {
+            return None;
         }
-        _ => false,
-    };
-
-    let (owed_delta, mine_delta, waiting_delta) = if let Some(prev_snap) =
-        history.prev_cutoff.as_ref().filter(|_| queue_comparable)
-    {
         let prev_closed: HashSet<&str> = prev_snap.closed.iter().map(|c| c.key.as_str()).collect();
-        let prev_prs: HashMap<&str, Stage> = prev_snap
+        let prev_prs: HashMap<&str, &RawPersonalPriorPr> = prev_snap
             .prs
             .iter()
             .filter(|p| !prev_closed.contains(p.key.as_str()))
-            .map(|p| (p.key.as_str(), p.stage))
+            .map(|p| (p.key.as_str(), p))
             .collect();
-        let (prev_owed, prev_mine, prev_waiting) = prev_snap
+        let pp = prev_snap
             .people
             .iter()
-            .find(|p| p.login.eq_ignore_ascii_case(&person.login))
-            .map_or((0, 0, 0), |pp| {
-                let po = pp
-                    .owes
-                    .iter()
-                    .filter(|o| prev_prs.contains_key(o.pr.as_str()))
-                    .count();
-                let pm = pp
-                    .authored
-                    .iter()
-                    .filter(|k| {
-                        prev_prs.get(k.as_str()).is_some_and(|&st| {
-                            stage_owner(&prev_snap.stages, st) == Some(Owner::Author)
-                        })
+            .find(|p| p.login.eq_ignore_ascii_case(&person.login));
+        if let Some(pp) = pp {
+            // An unclosed engine-only PR in the prior morning snapshot may have
+            // been excluded in that morning's live View by carried-forward merge
+            // evidence outside the raw `closed` window; without equivalent
+            // provenance, mark Change unavailable rather than inventing movement.
+            let has_unverified_engine_only = pp
+                .owes
+                .iter()
+                .map(|o| o.pr.as_str())
+                .chain(pp.authored.iter().map(String::as_str))
+                .any(|k| prev_prs.get(k).is_some_and(|pr| !pr.github_open_observed()));
+            if has_unverified_engine_only {
+                return None;
+            }
+        }
+        let counts = pp.map_or((0, 0, 0), |pp| {
+            let po = pp
+                .owes
+                .iter()
+                .filter(|o| prev_prs.contains_key(o.pr.as_str()))
+                .count();
+            let pm = pp
+                .authored
+                .iter()
+                .filter(|k| {
+                    prev_prs.get(k.as_str()).is_some_and(|pr| {
+                        stage_owner(&prev_snap.stages, pr.stage) == Some(Owner::Author)
                     })
-                    .count();
-                let pw = pp
-                    .authored
-                    .iter()
-                    .filter(|k| {
-                        prev_prs.get(k.as_str()).is_some_and(|&st| {
-                            stage_owner(&prev_snap.stages, st) == Some(Owner::Reviewers)
-                        })
+                })
+                .count();
+            let pw = pp
+                .authored
+                .iter()
+                .filter(|k| {
+                    prev_prs.get(k.as_str()).is_some_and(|pr| {
+                        stage_owner(&prev_snap.stages, pr.stage) == Some(Owner::Reviewers)
                     })
-                    .count();
-                (po, pm, pw)
-            });
-        (
+                })
+                .count();
+            (po, pm, pw)
+        });
+        Some(counts)
+    });
+    let queue_comparable = prior_baseline.is_some();
+
+    let (owed_delta, mine_delta, waiting_delta) = match prior_baseline {
+        Some((prev_owed, prev_mine, prev_waiting)) => (
             Some(owed_now as isize - prev_owed as isize),
             Some(mine_now as isize - prev_mine as isize),
             Some(waiting_now as isize - prev_waiting as isize),
-        )
-    } else {
-        (None, None, None)
+        ),
+        None => (None, None, None),
     };
 
     let table = personal_table(

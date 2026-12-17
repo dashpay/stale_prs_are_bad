@@ -1743,11 +1743,14 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertTrue(final_data['sent'])
         self.assertEqual(final_data['payload'], prepared_data['payload'])
 
-        # Refuses tampered recipient, already-sent artifact, invalid blocks, and live rerun
-        # BEFORE calling Slack.
+        # Refuses tampered recipient, already-sent artifact, prior error/receipt, invalid blocks,
+        # and live rerun BEFORE calling Slack, and preserves the input file byte-for-byte even when
+        # --prepared-payload and --pilot-artifact point to the exact same path.
         for label, mutate, extra_argv in (
             ('wrong_channel', lambda d: d['payload'].update(channel='U0ALICE'), []),
-            ('already_sent', lambda d: d.update(sent=True), []),
+            ('already_sent', lambda d: d.update(sent=True, receipt={'ok': True, 'channel': 'D8S925DM', 'ts': '1.2', 'confirmed_blocks': True}), []),
+            ('prior_error', lambda d: d.update(error='FAILED: ambiguous; do not resend'), []),
+            ('prior_receipt', lambda d: d.update(receipt={'ok': True, 'channel': 'D8S925DM', 'ts': None, 'confirmed_blocks': True}), []),
             ('extra_field', lambda d: d['payload'].update(username='spoof'), []),
             ('bad_blocks', lambda d: d['payload']['blocks'].append({'type': 'divider'}), []),
             ('live_rerun', lambda d: None, ['--run-attempt', '2']),
@@ -1756,18 +1759,42 @@ class PersonalBlocksPilot(unittest.TestCase):
                 tampered = Path(self.dir.name) / f'tampered-{label}.json'
                 obj = json.loads(saved_copy.read_text())
                 mutate(obj)
-                tampered.write_text(json.dumps(obj))
+                original_bytes = json.dumps(obj, indent=2) + '\n'
+                tampered.write_text(original_bytes)
                 bad_calls = []
 
                 def never_call(method, url, headers, body=None):
                     bad_calls.append((method, url))
                     raise AssertionError(f'{label}: must never call service or Slack')
 
-                code, _, _ = self.run_pilot(
-                    never_call, ['--prepared-payload', str(tampered), '--send', *extra_argv]
-                )
-                self.assertEqual(code, 1)
+                # Pass the SAME path for both --prepared-payload and --pilot-artifact.
+                env = {
+                    'GITHUB_STEP_SUMMARY': str(self.summary),
+                    'PR_REVIEW_SLACK_BOT_TOKEN': TOKEN,
+                }
+                out = io.StringIO()
+                with mock.patch('sys.stdout', out):
+                    code = digest.main(
+                        [
+                            '--service', SERVICE,
+                            '--personal-blocks-pilot',
+                            '--prepared-payload', str(tampered),
+                            '--pilot-artifact', str(tampered),
+                            '--send',
+                            *extra_argv,
+                        ],
+                        env=env,
+                        http=never_call,
+                        now=utc(5, 15),
+                        config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+                    )
+                self.assertEqual(code, 1, f'{label}: must fail closed')
                 self.assertEqual(bad_calls, [])
+                self.assertEqual(
+                    tampered.read_text(),
+                    original_bytes,
+                    f'{label}: failed validation must preserve input artifact even when output is same path',
+                )
 
         # Workflow must upload the durable pre-send payload BEFORE the live Slack send step.
         workflow_text = (Path(__file__).resolve().parents[2] / '.github/workflows/slack-digest.yml').read_text()
