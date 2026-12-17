@@ -1684,7 +1684,7 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closed_overlap_before_and_after
     drop(store);
 
     // Rewrite SQLite `repos.data` and `view.body` to exact pre-upgrade shape (no `closed_overlap`
-    // or `merged_overlap`), while keeping `snapshots[A].raw` retained on disk.
+    // or `pr_evidence`), while keeping `snapshots[A].raw` retained on disk.
     let conn = rusqlite::Connection::open(&app.db).unwrap();
     let (sid_a, good_a, repo_raw): (i64, String, String) = conn
         .query_row(
@@ -1699,13 +1699,7 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closed_overlap_before_and_after
         .unwrap()
         .remove("closures_reconciled");
     repo_val.as_object_mut().unwrap().remove("closed_overlap");
-    repo_val.as_object_mut().unwrap().remove("merged_overlap");
-    repo_val
-        .as_object_mut()
-        .unwrap()
-        .remove("closed_overlap_at");
-    repo_val.as_object_mut().unwrap().remove("open_observed_at");
-    repo_val.as_object_mut().unwrap().remove("recent_closures");
+    repo_val.as_object_mut().unwrap().remove("pr_evidence");
     conn.execute(
         "UPDATE repos SET data = ?1 WHERE repo = ?2",
         rusqlite::params![serde_json::to_string(&repo_val).unwrap(), PLATFORM],
@@ -1768,8 +1762,8 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closed_overlap_before_and_after
         serde_json::json!([format!("{PLATFORM}#3000")])
     );
     assert_eq!(
-        repo_val_c["merged_overlap"],
-        serde_json::json!([format!("{PLATFORM}#3000")])
+        repo_val_c["pr_evidence"][format!("{PLATFORM}#3000")]["closed"]["merged"],
+        serde_json::json!(true)
     );
     conn.execute("UPDATE snapshots SET raw = NULL", []).unwrap();
     drop(conn);
@@ -2107,7 +2101,8 @@ async fn personal_blocks_v2_preserves_known_closure_on_engine_only_refresh_with_
     );
     assert!(!v2_c2["blocks"].to_string().contains("platform#1234"));
 
-    // Snapshot D: once #1234 is gone from a normal healthy refresh, both overlap fields clear.
+    // Snapshot D: once #1234 is gone from a normal healthy refresh, closed_overlap clears
+    // while pr_evidence retains the bounded merge record for 30 days.
     let mut snap_d = snap_a.clone();
     snap_d.generated_at = ts("2026-12-16T10:20:00Z");
     snap_d.closed.clear();
@@ -2134,7 +2129,11 @@ async fn personal_blocks_v2_preserves_known_closure_on_engine_only_refresh_with_
         .unwrap();
     drop(conn);
     assert!(!persisted.contains("closed_overlap"));
-    assert!(!persisted.contains("merged_overlap"));
+    let persisted_val: Value = serde_json::from_str(&persisted).unwrap();
+    assert_eq!(
+        persisted_val["pr_evidence"][format!("{PLATFORM}#1234")]["closed"]["merged"],
+        serde_json::json!(true)
+    );
 }
 
 #[tokio::test]
@@ -3210,14 +3209,7 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closures_on_healthy_tracked_rep
             .unwrap();
         let mut data_val: Value = serde_json::from_str(&data_raw).unwrap();
         let obj = data_val.as_object_mut().unwrap();
-        for k in [
-            "closures_reconciled",
-            "closed_overlap",
-            "merged_overlap",
-            "closed_overlap_at",
-            "open_observed_at",
-            "recent_closures",
-        ] {
+        for k in ["closures_reconciled", "closed_overlap", "pr_evidence"] {
             obj.remove(k);
         }
         conn.execute(
@@ -3474,14 +3466,7 @@ async fn personal_blocks_v2_recovers_pre_upgrade_merge_present_only_in_incoming_
             .unwrap();
         let mut data_val: Value = serde_json::from_str(&data_raw).unwrap();
         let obj = data_val.as_object_mut().unwrap();
-        for k in [
-            "closures_reconciled",
-            "closed_overlap",
-            "merged_overlap",
-            "closed_overlap_at",
-            "open_observed_at",
-            "recent_closures",
-        ] {
+        for k in ["closures_reconciled", "closed_overlap", "pr_evidence"] {
             obj.remove(k);
         }
         conn.execute(
@@ -3637,14 +3622,7 @@ async fn personal_blocks_v2_preserves_pre_upgrade_incoming_only_merge_across_fai
             .unwrap();
         let mut data_val: Value = serde_json::from_str(&data_raw).unwrap();
         let obj = data_val.as_object_mut().unwrap();
-        for k in [
-            "closures_reconciled",
-            "closed_overlap",
-            "merged_overlap",
-            "closed_overlap_at",
-            "open_observed_at",
-            "recent_closures",
-        ] {
+        for k in ["closures_reconciled", "closed_overlap", "pr_evidence"] {
             obj.remove(k);
         }
         conn.execute(
@@ -3730,7 +3708,7 @@ async fn personal_blocks_v2_preserves_pre_upgrade_incoming_only_merge_across_fai
             );
         }
 
-        // Healthy handoff moves matched keys out of recent_closures into merged_overlap/closed_overlap.
+        // Healthy handoff keeps #1234 confirmed merged in pr_evidence and derived in closed_overlap.
         let conn = rusqlite::Connection::open(&app.db).unwrap();
         let after_data: String = conn
             .query_row("SELECT data FROM repos WHERE repo = ?1", [PLATFORM], |r| {
@@ -3739,9 +3717,16 @@ async fn personal_blocks_v2_preserves_pre_upgrade_incoming_only_merge_across_fai
             .unwrap();
         drop(conn);
         let after_val: Value = serde_json::from_str(&after_data).unwrap();
+        assert_eq!(
+            after_val["pr_evidence"][format!("{PLATFORM}#1234")]["closed"]["merged"],
+            serde_json::json!(true),
+            "confirmed merge #1234 must remain in pr_evidence after healthy handoff: {after_data}"
+        );
         assert!(
-            after_val.get("recent_closures").is_none(),
-            "matched keys must move out of recent_closures on healthy handoff: {after_data}"
+            after_val["closed_overlap"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == &format!("{PLATFORM}#1234"))),
+            "derived closed_overlap must include #1234 after healthy handoff: {after_data}"
         );
     }
 }
@@ -4019,7 +4004,8 @@ async fn personal_blocks_v2_retains_unmatched_current_writer_closures_and_open_e
         );
     }
 
-    // Part C: Bounded lifetime pruning — unmatched recent_closures expire past 30 days.
+    // Part C: Bounded lifetime pruning — unmatched evidence survives healthy refreshes
+    // within and at the 30-day window and expires past 30 days.
     {
         let app = app();
         let mut store = Store::open(&app.db).unwrap();
@@ -4052,6 +4038,35 @@ async fn personal_blocks_v2_retains_unmatched_current_writer_closures_and_open_e
             )
             .unwrap();
 
+        // Within-window healthy refresh (day 15) and exact 30-day boundary refresh with #1234
+        // absent from both prs and closed must retain #1234 in pr_evidence.
+        for within_ts in ["2026-12-16T07:00:00Z", "2026-12-31T06:55:00Z"] {
+            let mut within = day0.clone();
+            within.generated_at = ts(within_ts);
+            within.closed.clear();
+            store
+                .import(
+                    &within,
+                    &serde_json::to_string(&within).unwrap(),
+                    within.generated_at,
+                )
+                .unwrap();
+
+            let conn = rusqlite::Connection::open(&app.db).unwrap();
+            let mid_raw: String = conn
+                .query_row("SELECT data FROM repos WHERE repo = ?1", [PLATFORM], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            drop(conn);
+            let mid_val: Value = serde_json::from_str(&mid_raw).unwrap();
+            assert_eq!(
+                mid_val["pr_evidence"][format!("{PLATFORM}#1234")]["closed"]["merged"],
+                serde_json::json!(true),
+                "unmatched evidence must survive healthy refresh at {within_ts}: {mid_raw}"
+            );
+        }
+
         let mut day31 = day0.clone();
         day31.generated_at = ts("2027-01-01T07:00:00Z");
         day31.closed.clear();
@@ -4072,8 +4087,476 @@ async fn personal_blocks_v2_retains_unmatched_current_writer_closures_and_open_e
             .unwrap();
         drop(conn);
         assert!(
-            !persisted.contains("recent_closures"),
-            "unmatched closures older than 30 days must be pruned: {persisted}"
+            !persisted.contains("pr_evidence"),
+            "unmatched evidence older than 30 days must be pruned: {persisted}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions_and_cutoff() {
+    use chrono::{DateTime, Utc};
+    use pr_hygiene::dashboard::{ClosedPr, Stage};
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+
+    let make_healthy = |generated_at: &str| {
+        let mut d = snapshot(5);
+        for r in &mut d.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        d.generated_at = ts(generated_at);
+        d.closed.clear();
+        d
+    };
+
+    let make_engine_only = |pr: &mut pr_hygiene::dashboard::PrOut| {
+        pr.tracked = false;
+        pr.created_at = None;
+        pr.updated_at = None;
+        pr.milestone = None;
+        pr.priority = None;
+        pr.author_id = None;
+    };
+
+    // 1. Present -> Absent (with closed_error) -> Present:
+    //    both confirmed merges and unmerged closures survive an inconclusive disappearance,
+    //    while a strictly newer reopen clears only the unmerged closure (never a merge),
+    //    and foreign-repo entries stay isolated.
+    {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+
+        let mut snap_a = make_healthy("2026-12-16T10:00:00Z");
+        for p in &mut snap_a.prs {
+            if p.key == format!("{PLATFORM}#3000") {
+                p.updated_at = Some(ts("2026-12-16T09:50:00Z"));
+            }
+        }
+        snap_a.closed = vec![
+            ClosedPr {
+                key: format!("{PLATFORM}#1234"),
+                repo: PLATFORM.into(),
+                number: 1234,
+                author: Some("alice".into()),
+                author_id: Some(1001),
+                created_at: ts("2026-04-01T10:00:00Z"),
+                ready_at: Some(ts("2026-04-01T10:00:00Z")),
+                merged_at: Some(ts("2026-12-16T09:55:00Z")),
+                closed_at: ts("2026-12-16T09:55:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: format!("{PLATFORM}#3000"),
+                repo: PLATFORM.into(),
+                number: 3000,
+                author: Some("bob".into()),
+                author_id: Some(1002),
+                created_at: ts("2026-04-01T10:00:00Z"),
+                ready_at: Some(ts("2026-04-01T10:00:00Z")),
+                merged_at: None,
+                closed_at: ts("2026-12-16T09:55:00Z"),
+                reviews: vec![],
+            },
+            // Foreign-repo closure must not leak into platform.
+            ClosedPr {
+                key: format!("{DASHCORE}#9999"),
+                repo: DASHCORE.into(),
+                number: 9999,
+                author: Some("alice".into()),
+                author_id: Some(1001),
+                created_at: ts("2026-04-01T10:00:00Z"),
+                ready_at: Some(ts("2026-04-01T10:00:00Z")),
+                merged_at: Some(ts("2026-12-16T09:55:00Z")),
+                closed_at: ts("2026-12-16T09:55:00Z"),
+                reviews: vec![],
+            },
+        ];
+        store
+            .import(
+                &snap_a,
+                &serde_json::to_string(&snap_a).unwrap(),
+                snap_a.generated_at,
+            )
+            .unwrap();
+
+        // Snapshot B: healthy replacement omitting both #1234 and #3000 while closed-PR fetch failed.
+        let mut snap_b = make_healthy("2026-12-16T10:10:00Z");
+        snap_b.prs.retain(|p| p.repo != PLATFORM);
+        for p in &mut snap_b.people {
+            p.authored.retain(|k| !k.starts_with(PLATFORM));
+            p.owes.retain(|o| !o.pr.starts_with(PLATFORM));
+        }
+        for r in &mut snap_b.repos {
+            if r.repo == PLATFORM {
+                r.closed_error = Some("rate limit".into());
+            }
+        }
+        store
+            .import(
+                &snap_b,
+                &serde_json::to_string(&snap_b).unwrap(),
+                snap_b.generated_at,
+            )
+            .unwrap();
+
+        // Snapshot C: later healthy snapshot re-introducing #1234 (engine-only) and #3000
+        // (older 09:52Z open read <= 09:55Z close) with closed_error.
+        let mut snap_c = make_healthy("2026-12-16T10:20:00Z");
+        for p in &mut snap_c.prs {
+            if p.key == format!("{PLATFORM}#1234") {
+                p.stage = Stage::Mergeable;
+                make_engine_only(p);
+            } else if p.key == format!("{PLATFORM}#3000") {
+                p.updated_at = Some(ts("2026-12-16T09:52:00Z"));
+            }
+        }
+        for r in &mut snap_c.repos {
+            if r.repo == PLATFORM {
+                r.closed_error = Some("rate limit".into());
+            }
+        }
+        store
+            .import(
+                &snap_c,
+                &serde_json::to_string(&snap_c).unwrap(),
+                snap_c.generated_at,
+            )
+            .unwrap();
+
+        let (st_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(st_c, StatusCode::OK, "{v2_c}");
+        assert_eq!(
+            v2_c["blocks"][0]["rows"][2][1]["text"], "0",
+            "confirmed merge #1234 must survive present->absent(closed_error)->present: {v2_c}"
+        );
+        assert_eq!(
+            v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+            "unmerged closure #3000 must survive present->absent(closed_error)->present against older open read: {v2_c}"
+        );
+
+        // Snapshot D: strictly newer 10:25Z GitHub reopen clears unmerged #3000, while
+        // confirmed merge #1234 stays excluded even with a newer timestamp.
+        let mut snap_d = make_healthy("2026-12-16T10:30:00Z");
+        for p in &mut snap_d.prs {
+            if p.key == format!("{PLATFORM}#1234") || p.key == format!("{PLATFORM}#3000") {
+                p.updated_at = Some(ts("2026-12-16T10:25:00Z"));
+            }
+        }
+        for r in &mut snap_d.repos {
+            if r.repo == PLATFORM {
+                r.closed_error = Some("rate limit".into());
+            }
+        }
+        store
+            .import(
+                &snap_d,
+                &serde_json::to_string(&snap_d).unwrap(),
+                snap_d.generated_at,
+            )
+            .unwrap();
+        drop(store);
+
+        let (st_d, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(st_d, StatusCode::OK, "{v2_d}");
+        assert_eq!(
+            v2_d["blocks"][0]["rows"][2][1]["text"], "0",
+            "confirmed merge #1234 must never be cleared by a newer open timestamp: {v2_d}"
+        );
+        assert_eq!(
+            v2_d["blocks"][0]["rows"][1][1]["text"], "1",
+            "strictly newer 10:25Z reopen must clear unmerged 09:55Z closure of #3000: {v2_d}"
+        );
+
+        // Cross-repository isolation: foreign DASHCORE#9999 must never enter PLATFORM's persisted evidence.
+        let conn = rusqlite::Connection::open(&app.db).unwrap();
+        let platform_raw: String = conn
+            .query_row("SELECT data FROM repos WHERE repo = ?1", [PLATFORM], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        drop(conn);
+        assert!(
+            !platform_raw.contains(&format!("{DASHCORE}#9999")),
+            "foreign repository closure must never leak into platform repos.data: {platform_raw}"
+        );
+    }
+
+    // 2. Present (healthy open OR partial open) -> Absent (closed_error) -> Present
+    //    (older 07:03Z open + 07:04Z unmerged close vs newer 07:08Z close vs 07:04Z merge).
+    for use_partial_open in [false, true] {
+        for mode in ["older_unmerged", "newer_unmerged", "confirmed_merge"] {
+            let app = app();
+            let mut store = Store::open(&app.db).unwrap();
+
+            let mut snap_a = make_healthy("2026-12-16T07:10:00Z");
+            for p in &mut snap_a.prs {
+                if p.key == format!("{PLATFORM}#3000") {
+                    p.updated_at = Some(if use_partial_open {
+                        ts("2026-12-16T07:02:00Z")
+                    } else {
+                        ts("2026-12-16T07:06:00Z")
+                    });
+                }
+            }
+            store
+                .import(
+                    &snap_a,
+                    &serde_json::to_string(&snap_a).unwrap(),
+                    snap_a.generated_at,
+                )
+                .unwrap();
+
+            if use_partial_open {
+                let mut snap_p = make_healthy("2026-12-16T07:12:00Z");
+                for r in &mut snap_p.repos {
+                    if r.repo == PLATFORM {
+                        r.engine_state_available = false;
+                        r.closed_error = Some("rate limit".into());
+                    }
+                }
+                for p in &mut snap_p.prs {
+                    if p.key == format!("{PLATFORM}#3000") {
+                        p.updated_at = Some(ts("2026-12-16T07:06:00Z"));
+                    }
+                }
+                store
+                    .import(
+                        &snap_p,
+                        &serde_json::to_string(&snap_p).unwrap(),
+                        snap_p.generated_at,
+                    )
+                    .unwrap();
+            }
+
+            // Snapshot B: healthy snapshot omitting #3000 with closed_error.
+            let mut snap_b = make_healthy("2026-12-16T07:15:00Z");
+            snap_b.prs.retain(|p| p.key != format!("{PLATFORM}#3000"));
+            for p in &mut snap_b.people {
+                p.owes.retain(|o| o.pr != format!("{PLATFORM}#3000"));
+            }
+            for r in &mut snap_b.repos {
+                if r.repo == PLATFORM {
+                    r.closed_error = Some("rate limit".into());
+                }
+            }
+            store
+                .import(
+                    &snap_b,
+                    &serde_json::to_string(&snap_b).unwrap(),
+                    snap_b.generated_at,
+                )
+                .unwrap();
+
+            // Snapshot C: lists #3000 open at 07:03Z with a closure depending on `mode`.
+            let mut snap_c = make_healthy("2026-12-16T07:20:00Z");
+            for p in &mut snap_c.prs {
+                if p.key == format!("{PLATFORM}#3000") {
+                    p.updated_at = Some(ts("2026-12-16T07:03:00Z"));
+                }
+            }
+            let (merged_at, closed_at) = match mode {
+                "older_unmerged" => (None, ts("2026-12-16T07:04:00Z")),
+                "newer_unmerged" => (None, ts("2026-12-16T07:08:00Z")),
+                "confirmed_merge" => (Some(ts("2026-12-16T07:04:00Z")), ts("2026-12-16T07:04:00Z")),
+                _ => unreachable!(),
+            };
+            snap_c.closed = vec![ClosedPr {
+                key: format!("{PLATFORM}#3000"),
+                repo: PLATFORM.into(),
+                number: 3000,
+                author: Some("bob".into()),
+                author_id: Some(1002),
+                created_at: ts("2026-04-01T10:00:00Z"),
+                ready_at: Some(ts("2026-04-01T10:00:00Z")),
+                merged_at,
+                closed_at,
+                reviews: vec![],
+            }];
+            store
+                .import(
+                    &snap_c,
+                    &serde_json::to_string(&snap_c).unwrap(),
+                    snap_c.generated_at,
+                )
+                .unwrap();
+            drop(store);
+
+            let (st_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+            assert_eq!(st_c, StatusCode::OK, "{v2_c}");
+            let expected = if mode == "older_unmerged" { "1" } else { "0" };
+            assert_eq!(
+                v2_c["blocks"][0]["rows"][1][1]["text"], expected,
+                "partial={use_partial_open} mode={mode}: unexpected owed count: {v2_c}"
+            );
+        }
+    }
+
+    // 3. Cutoff boundaries: Absent->Present at exact day 30 still excludes,
+    //    Absent->Present after day 30 (day 31) does NOT promote expired absent closure,
+    //    and Present->Present past day 30 keeps matched closure until disappearance.
+    for (at_day_30_exact, expected_move) in [(true, "0"), (false, "1")] {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+
+        let mut day0 = make_healthy("2026-12-01T07:00:00Z");
+        day0.prs.retain(|p| p.key != format!("{PLATFORM}#1234"));
+        for p in &mut day0.people {
+            p.authored.retain(|k| k != &format!("{PLATFORM}#1234"));
+        }
+        day0.closed = vec![ClosedPr {
+            key: format!("{PLATFORM}#1234"),
+            repo: PLATFORM.into(),
+            number: 1234,
+            author: Some("alice".into()),
+            author_id: Some(1001),
+            created_at: ts("2026-04-01T10:00:00Z"),
+            ready_at: Some(ts("2026-04-01T10:00:00Z")),
+            merged_at: Some(ts("2026-12-01T06:55:00Z")),
+            closed_at: ts("2026-12-01T06:55:00Z"),
+            reviews: vec![],
+        }];
+        store
+            .import(
+                &day0,
+                &serde_json::to_string(&day0).unwrap(),
+                day0.generated_at,
+            )
+            .unwrap();
+
+        // Day 29 healthy refresh with #1234 still absent from both prs and closed.
+        let mut day29 = day0.clone();
+        day29.generated_at = ts("2026-12-30T06:55:00Z");
+        day29.closed.clear();
+        store
+            .import(
+                &day29,
+                &serde_json::to_string(&day29).unwrap(),
+                day29.generated_at,
+            )
+            .unwrap();
+
+        // Healthy replacement re-introducing #1234 as engine-only with closed_error,
+        // either at exact day 30 (closed_at == cutoff) or after day 30 (closed_at < cutoff).
+        let mut snap_target = make_healthy(if at_day_30_exact {
+            "2026-12-31T06:55:00Z"
+        } else {
+            "2027-01-01T07:00:00Z"
+        });
+        for p in &mut snap_target.prs {
+            if p.key == format!("{PLATFORM}#1234") {
+                p.stage = Stage::Mergeable;
+                make_engine_only(p);
+            }
+        }
+        for r in &mut snap_target.repos {
+            if r.repo == PLATFORM {
+                r.closed_error = Some("rate limit".into());
+            }
+        }
+        store
+            .import(
+                &snap_target,
+                &serde_json::to_string(&snap_target).unwrap(),
+                snap_target.generated_at,
+            )
+            .unwrap();
+        drop(store);
+
+        let (st, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(st, StatusCode::OK, "{v2}");
+        assert_eq!(
+            v2["blocks"][0]["rows"][2][1]["text"], expected_move,
+            "at_day_30_exact={at_day_30_exact}: unexpected move count for absent->present cutoff: {v2}"
+        );
+    }
+
+    // Present -> Present past day 30 keeps matched closure until disappearance.
+    {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+
+        let mut day0 = make_healthy("2026-12-01T07:00:00Z");
+        day0.closed = vec![ClosedPr {
+            key: format!("{PLATFORM}#1234"),
+            repo: PLATFORM.into(),
+            number: 1234,
+            author: Some("alice".into()),
+            author_id: Some(1001),
+            created_at: ts("2026-04-01T10:00:00Z"),
+            ready_at: Some(ts("2026-04-01T10:00:00Z")),
+            merged_at: Some(ts("2026-12-01T06:55:00Z")),
+            closed_at: ts("2026-12-01T06:55:00Z"),
+            reviews: vec![],
+        }];
+        store
+            .import(
+                &day0,
+                &serde_json::to_string(&day0).unwrap(),
+                day0.generated_at,
+            )
+            .unwrap();
+
+        let mut day31 = make_healthy("2027-01-01T07:00:00Z");
+        for p in &mut day31.prs {
+            if p.key == format!("{PLATFORM}#1234") {
+                p.stage = Stage::Mergeable;
+                make_engine_only(p);
+            }
+        }
+        for r in &mut day31.repos {
+            if r.repo == PLATFORM {
+                r.closed_error = Some("rate limit".into());
+            }
+        }
+        store
+            .import(
+                &day31,
+                &serde_json::to_string(&day31).unwrap(),
+                day31.generated_at,
+            )
+            .unwrap();
+        drop(store);
+
+        let (st, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(st, StatusCode::OK, "{v2}");
+        assert_eq!(
+            v2["blocks"][0]["rows"][2][1]["text"], "0",
+            "matched closure staying continuously present in prs past 30 days must stay excluded: {v2}"
+        );
+
+        // Day 32: once #1234 leaves prs cleanly past 30 days, its expired evidence is pruned.
+        let mut day32 = make_healthy("2027-01-02T07:00:00Z");
+        day32.prs.retain(|p| p.key != format!("{PLATFORM}#1234"));
+        for p in &mut day32.people {
+            p.authored.retain(|k| k != &format!("{PLATFORM}#1234"));
+        }
+        let mut store = Store::open(&app.db).unwrap();
+        store
+            .import(
+                &day32,
+                &serde_json::to_string(&day32).unwrap(),
+                day32.generated_at,
+            )
+            .unwrap();
+        drop(store);
+
+        let conn = rusqlite::Connection::open(&app.db).unwrap();
+        let day32_raw: String = conn
+            .query_row("SELECT data FROM repos WHERE repo = ?1", [PLATFORM], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        drop(conn);
+        let day32_val: Value = serde_json::from_str(&day32_raw).unwrap();
+        assert!(
+            day32_val["pr_evidence"]
+                .get(format!("{PLATFORM}#1234"))
+                .is_none(),
+            "expired closure must be pruned once PR leaves prs past 30 days: {day32_raw}"
         );
     }
 }

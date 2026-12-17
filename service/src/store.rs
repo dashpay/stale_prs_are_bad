@@ -402,10 +402,13 @@ impl Store {
             );
         }
         // A partial snapshot (e.g. GitHub data fetched without engine verdicts)
-        // keeps the repository's last-good data and `good_at`, but records any
-        // newly observed closures for those retained PRs (and recovers any
-        // pre-upgrade overlap from the retained row's raw snapshot while still
-        // retained) until a healthy refresh supersedes them.
+        // keeps the repository's last-good data and `good_at`, but reconciles
+        // newly observed closures and confirmed GitHub-open activity into
+        // `RepoData.pr_evidence` (recovering any pre-upgrade overlap from the
+        // retained row's raw snapshot once while still retained) until a healthy
+        // refresh supersedes them. Repositories without a last-good `repos` row
+        // yet (fresh onboarding before their first healthy snapshot) are skipped
+        // here so `repos` never holds synthetic rows without `data_as_of`.
         for status in d.repos.iter().filter(|r| !view::is_good(r)) {
             if let Some(entry) = kept.get_mut(&status.repo) {
                 let mut changed = false;
