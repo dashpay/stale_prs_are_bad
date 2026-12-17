@@ -256,7 +256,6 @@ pub(crate) struct List<'a> {
 pub(crate) struct PersonalLists<'a> {
     pub(crate) owed: Vec<(&'a Owed, &'a PrOut)>,
     pub(crate) mine: Vec<&'a PrOut>,
-    pub(crate) awaiting: Vec<&'a PrOut>,
     pub(crate) lists: Vec<List<'a>>,
 }
 
@@ -434,7 +433,6 @@ pub(crate) fn build_personal_lists<'a>(
     PersonalLists {
         owed: owed_raw,
         mine: mine_raw,
-        awaiting: awaiting_raw,
         lists: sections,
     }
 }

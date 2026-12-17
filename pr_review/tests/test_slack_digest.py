@@ -995,10 +995,10 @@ class TeamBlocksPilot(unittest.TestCase):
 def valid_personal_v2_payload():
     return {
         'text': (
-            '*Personal queue*\n'
-            'Reviews you owe: 2 (+1)\n'
-            'Your move: 1 (0)\n'
-            'Waiting on others: 0 (0)\n'
+            '*Your PRs*\n'
+            'Open on board: 4 (+1)\n'
+            'Awaiting review: 1 (0)\n'
+            'Overdue PRs: 1 (+1)\n'
             'Changes since yesterday morning · 3 of your PRs merged.\n\n'
             '*Best next action*\n'
             'Review <https://github.com/dashpay/tenderdash/pull/1705|tenderdash#1705> · pass witnesses\n'
@@ -1010,10 +1010,10 @@ def valid_personal_v2_payload():
                 'type': 'table',
                 'column_settings': [{'is_wrapped': True}, {'align': 'right'}, {'align': 'right'}],
                 'rows': [
-                    [{'type': 'raw_text', 'text': 'Personal queue'}, {'type': 'raw_text', 'text': 'Now'}, {'type': 'raw_text', 'text': 'Change'}],
-                    [{'type': 'raw_text', 'text': 'Reviews you owe'}, {'type': 'raw_text', 'text': '2'}, {'type': 'raw_text', 'text': '+1'}],
-                    [{'type': 'raw_text', 'text': 'Your move'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
-                    [{'type': 'raw_text', 'text': 'Waiting on others'}, {'type': 'raw_text', 'text': '0'}, {'type': 'raw_text', 'text': '0'}],
+                    [{'type': 'raw_text', 'text': 'Your PRs'}, {'type': 'raw_text', 'text': 'Now'}, {'type': 'raw_text', 'text': 'Change'}],
+                    [{'type': 'raw_text', 'text': 'Open on board'}, {'type': 'raw_text', 'text': '4'}, {'type': 'raw_text', 'text': '+1'}],
+                    [{'type': 'raw_text', 'text': 'Awaiting review'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '0'}],
+                    [{'type': 'raw_text', 'text': 'Overdue PRs'}, {'type': 'raw_text', 'text': '1'}, {'type': 'raw_text', 'text': '+1'}],
                 ],
             },
             {
@@ -1296,6 +1296,11 @@ class PersonalBlocksPilot(unittest.TestCase):
                 p['blocks'][1] = {'type': 'section', 'text': {'type': 'mrkdwn', 'text': 'Not context'}}
             elif kind == 'wrong_table_header':
                 p['blocks'][0]['rows'][0][0]['text'] = 'Team queue'
+            elif kind == 'legacy_table_labels':
+                p['blocks'][0]['rows'][0][0]['text'] = 'Personal queue'
+                p['blocks'][0]['rows'][1][0]['text'] = 'Reviews you owe'
+                p['blocks'][0]['rows'][2][0]['text'] = 'Your move'
+                p['blocks'][0]['rows'][3][0]['text'] = 'Waiting on others'
             elif kind == 'over_50_blocks':
                 p['blocks'].extend(
                     {'type': 'section', 'text': {'type': 'mrkdwn', 'text': f'row {i}'}}
@@ -1324,6 +1329,7 @@ class PersonalBlocksPilot(unittest.TestCase):
             'first_not_table',
             'second_not_context',
             'wrong_table_header',
+            'legacy_table_labels',
             'over_50_blocks',
             'over_10_children',
             'section_over_3000',

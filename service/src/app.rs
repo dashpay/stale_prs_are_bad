@@ -782,8 +782,9 @@ mod tests {
             "concurrent personal v2 requests for different logins must share one history load"
         );
 
-        // An open-list push hiding alice's owed PR updates the v2 payload
-        // immediately without rebuilding snapshot-level personal_history.
+        // An open-list push hiding alice's owed PR (#3000) and authored PR (#1234)
+        // updates both v2 lists and the Your PRs scorecard immediately without
+        // rebuilding snapshot-level personal_history.
         let latest = state.view().await.unwrap();
         let push = crate::push::Push {
             repo: "dashpay/platform".into(),
@@ -792,7 +793,7 @@ mod tests {
             open: latest
                 .prs
                 .iter()
-                .filter(|p| p.repo == "dashpay/platform" && p.number != 3000)
+                .filter(|p| p.repo == "dashpay/platform" && p.number != 3000 && p.number != 1234)
                 .map(|p| p.number)
                 .collect(),
         };
@@ -804,8 +805,19 @@ mod tests {
 
         let after_push = state.personal_blocks_v2("alice").await.unwrap().unwrap();
         assert_eq!(
-            after_push["blocks"][0]["rows"][1][1]["text"], "0",
-            "push overlay must reflect immediately in v2 counts"
+            after_push["blocks"][0]["rows"][1][1]["text"], "2",
+            "push overlay must reflect immediately in Your PRs Open on board count: {after_push}"
+        );
+        assert!(
+            after_push["blocks"]
+                .to_string()
+                .contains("*Reviews you owe (0)*"),
+            "push overlay must reflect immediately in Reviews you owe list: {after_push}"
+        );
+        assert!(
+            !after_push["blocks"].to_string().contains("platform#3000")
+                && !after_push["blocks"].to_string().contains("platform#1234"),
+            "hidden PRs must disappear immediately from v2 blocks: {after_push}"
         );
         assert_eq!(
             state.personal_history_builds.load(Ordering::SeqCst),

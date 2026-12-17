@@ -355,10 +355,15 @@ with tempfile.TemporaryDirectory() as tmp:
     sent_dm = personal_pilot_posts[0]
     assert sent_dm['channel'] == 'U8S925N3E'
     assert sent_dm['blocks'][0]['type'] == 'table'
+    assert [cell['text'] for cell in sent_dm['blocks'][0]['rows'][0]] == ['Your PRs', 'Now', 'Change']
+    assert [row[0]['text'] for row in sent_dm['blocks'][0]['rows'][1:]] == [
+        'Open on board', 'Awaiting review', 'Overdue PRs',
+    ]
     assert sent_dm['blocks'][1]['type'] == 'context'
     assert all(b['type'] != 'divider' for b in walk(sent_dm['blocks']))
     assert sum(b['type'] == 'table' for b in walk(sent_dm['blocks'])) == 1
     assert len(sent_dm['text']) <= 3900
+    assert sent_dm['text'].startswith('*Your PRs*\nOpen on board: ')
     assert 'Good morning' not in sent_dm['text']
     raw_artifact = artifact_path.read_text()
     assert 'synthetic-personal-secret' not in raw_artifact

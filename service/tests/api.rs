@@ -17,6 +17,21 @@ fn keys(prs: &Value) -> Vec<String> {
         .collect()
 }
 
+fn v2_list_count(v2: &Value, title: &str) -> usize {
+    let prefix = format!("*{title} (");
+    v2["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|b| {
+            let text = b.get("text")?.get("text")?.as_str()?;
+            let rest = text.strip_prefix(&prefix)?;
+            let count_str = rest.split_once(")*")?.0;
+            count_str.parse::<usize>().ok()
+        })
+        .unwrap_or_else(|| panic!("missing *{title} (N)* heading in v2 blocks: {v2}"))
+}
+
 async fn ingested() -> TestApp {
     let app = app();
     ingest(&app, &snapshot(5)).await;
@@ -1133,12 +1148,12 @@ async fn personal_blocks_v2_keeps_closed_overlap_excluded_when_raw_snapshot_is_p
     conn.execute("UPDATE snapshots SET raw = NULL", []).unwrap();
     drop(conn);
 
-    // Public v2 HTTP route must still exclude #3000 from counts, lists, and Best next action.
+    // Public v2 HTTP route must still exclude #3000 from lists and Best next action.
     let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status, StatusCode::OK, "{v2}");
-    let rows = v2["blocks"][0]["rows"].as_array().unwrap();
     assert_eq!(
-        rows[1][1]["text"], "0",
+        v2_list_count(&v2, "Reviews you owe"),
+        0,
         "purged raw must not restore closed overlap PR into Reviews you owe count: {v2}"
     );
     assert!(
@@ -1176,6 +1191,7 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
         r.engine_state_available = true;
         r.fetch_error = None;
         r.closed_error = None;
+        r.stage_times_error = None;
     }
     snap_a.generated_at = ts("2026-12-16T07:05:00Z");
     snap_a.closed_since = Some(snap_a.generated_at - TimeDelta::days(30));
@@ -1201,7 +1217,7 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
 
     let (status_a, v2_a) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_a, StatusCode::OK, "{v2_a}");
-    assert_eq!(v2_a["blocks"][0]["rows"][1][1]["text"], "0");
+    assert_eq!(v2_list_count(&v2_a, "Reviews you owe"), 0);
     assert!(!v2_a["blocks"].to_string().contains("platform#3000"));
     assert!(!v2_a["text"].as_str().unwrap().contains("platform#3000"));
 
@@ -1228,7 +1244,8 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
     let (status_b, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_b, StatusCode::OK, "{v2_b}");
     assert_eq!(
-        v2_b["blocks"][0]["rows"][1][1]["text"], "0",
+        v2_list_count(&v2_b, "Reviews you owe"),
+        0,
         "failed fetch must not reintroduce closed overlap PR into v2 counts: {v2_b}"
     );
     assert!(
@@ -1293,7 +1310,8 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
     let (status_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_c, StatusCode::OK, "{v2_c}");
     assert_eq!(
-        v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+        v2_list_count(&v2_c, "Reviews you owe"),
+        0,
         "repeated failure + raw purge must preserve closed overlap exclusion: {v2_c}"
     );
     assert!(!v2_c["blocks"].to_string().contains("platform#3000"));
@@ -1321,7 +1339,8 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
     let (status_d, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_d, StatusCode::OK, "{v2_d}");
     assert_eq!(
-        v2_d["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_d, "Reviews you owe"),
+        1,
         "healthy refresh must clear retained closed overlap: {v2_d}"
     );
     assert!(
@@ -1362,7 +1381,7 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
         .unwrap();
     let (status_e, v2_e) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_e, StatusCode::OK, "{v2_e}");
-    assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "1");
+    assert_eq!(v2_list_count(&v2_e, "Reviews you owe"), 1);
 }
 
 #[tokio::test]
@@ -1411,8 +1430,9 @@ async fn personal_blocks_v2_retains_closures_observed_during_partial_stale_snaps
     let (sid_a, good_at_a, data_a) = repo_row(&app.db, PLATFORM).unwrap();
     let (status_a, v2_a) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_a, StatusCode::OK, "{v2_a}");
-    assert_eq!(v2_a["blocks"][0]["rows"][1][1]["text"], "1");
-    assert_eq!(v2_a["blocks"][0]["rows"][2][1]["text"], "1");
+    assert_eq!(v2_list_count(&v2_a, "Reviews you owe"), 1);
+    assert_eq!(v2_list_count(&v2_a, "Your move"), 1);
+    assert_eq!(v2_a["blocks"][0]["rows"][1][1]["text"], "4");
 
     // Snapshot B: partial success on platform (GitHub data + closed PR #3000, no engine export),
     // rust-dashcore stays healthy, and a new repo fails on its very first run.
@@ -1468,8 +1488,9 @@ async fn personal_blocks_v2_retains_closures_observed_during_partial_stale_snaps
 
     let (status_b, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_b, StatusCode::OK, "{v2_b}");
-    assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "0");
-    assert_eq!(v2_b["blocks"][0]["rows"][2][1]["text"], "1");
+    assert_eq!(v2_list_count(&v2_b, "Reviews you owe"), 0);
+    assert_eq!(v2_list_count(&v2_b, "Your move"), 1);
+    assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "4");
     assert!(!v2_b["blocks"].to_string().contains("platform#3000"));
 
     // Retained platform row must keep Snapshot A's snapshot_id, good_at, prs, people, and status,
@@ -1558,12 +1579,18 @@ async fn personal_blocks_v2_retains_closures_observed_during_partial_stale_snaps
     let (status_d, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_d, StatusCode::OK, "{v2_d}");
     assert_eq!(
-        v2_d["blocks"][0]["rows"][1][1]["text"], "0",
+        v2_list_count(&v2_d, "Reviews you owe"),
+        0,
         "stale fetch without closed list must not restore PR closed during earlier partial snapshot: {v2_d}"
     );
     assert_eq!(
-        v2_d["blocks"][0]["rows"][2][1]["text"], "0",
+        v2_list_count(&v2_d, "Your move"),
+        0,
         "stale fetch without closed list must preserve accumulated partial closures: {v2_d}"
+    );
+    assert_eq!(
+        v2_d["blocks"][0]["rows"][1][1]["text"], "3",
+        "closed #1234 must stay excluded from Open on board: {v2_d}"
     );
     assert!(!v2_d["blocks"].to_string().contains("platform#3000"));
     assert!(!v2_d["blocks"].to_string().contains("platform#1234"));
@@ -1617,11 +1644,19 @@ async fn personal_blocks_v2_retains_closures_observed_during_partial_stale_snaps
 
     let (status_e, v2_e) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_e, StatusCode::OK, "{v2_e}");
-    assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "1");
-    assert_eq!(v2_e["blocks"][0]["rows"][2][1]["text"], "0");
+    assert_eq!(v2_list_count(&v2_e, "Reviews you owe"), 1);
+    assert_eq!(v2_list_count(&v2_e, "Your move"), 0);
+    assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "3");
     assert!(v2_e["blocks"].to_string().contains("platform#3000"));
     assert!(!v2_e["blocks"].to_string().contains("platform#1234"));
-    assert_eq!(v2_e["blocks"][1]["elements"].as_array().unwrap().len(), 1);
+    assert!(
+        !v2_e["blocks"][1]["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["text"].as_str().unwrap_or("").contains("Stale data")),
+        "stale caveat must clear after healthy refresh: {v2_e}"
+    );
 }
 
 #[tokio::test]
@@ -1726,7 +1761,8 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closed_overlap_before_and_after
     let (status_pre, v2_pre) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_pre, StatusCode::OK, "{v2_pre}");
     assert_eq!(
-        v2_pre["blocks"][0]["rows"][1][1]["text"], "0",
+        v2_list_count(&v2_pre, "Reviews you owe"),
+        0,
         "pre-upgrade stale View must recover known closure from retained snapshot_id raw: {v2_pre}"
     );
     assert!(!v2_pre["blocks"].to_string().contains("platform#3000"));
@@ -1771,7 +1807,8 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closed_overlap_before_and_after
     let (status_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_c, StatusCode::OK, "{v2_c}");
     assert_eq!(
-        v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+        v2_list_count(&v2_c, "Reviews you owe"),
+        0,
         "recovered overlap must survive raw purge: {v2_c}"
     );
     assert!(!v2_c["blocks"].to_string().contains("platform#3000"));
@@ -1797,7 +1834,7 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closed_overlap_before_and_after
         .unwrap();
     let (status_d, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_d, StatusCode::OK, "{v2_d}");
-    assert_eq!(v2_d["blocks"][0]["rows"][1][1]["text"], "1");
+    assert_eq!(v2_list_count(&v2_d, "Reviews you owe"), 1);
 }
 
 #[tokio::test]
@@ -1869,7 +1906,8 @@ async fn personal_blocks_v2_prefers_confirmed_reopen_over_older_unmerged_closure
     let (status_b, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_b, StatusCode::OK, "{v2_b}");
     assert_eq!(
-        v2_b["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_b, "Reviews you owe"),
+        1,
         "older unmerged closure must not hide a confirmed reopen: {v2_b}"
     );
     assert!(v2_b["blocks"].to_string().contains("platform#3000"));
@@ -1894,7 +1932,8 @@ async fn personal_blocks_v2_prefers_confirmed_reopen_over_older_unmerged_closure
         .unwrap();
     let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(
-        v2_c["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_c, "Reviews you owe"),
+        1,
         "subsequent fetch failure must not inherit rejected older unmerged closure: {v2_c}"
     );
 
@@ -1948,8 +1987,9 @@ async fn personal_blocks_v2_prefers_confirmed_reopen_over_older_unmerged_closure
         )
         .unwrap();
     let (_, v2_e) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
-    assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "0", "{v2_e}");
-    assert_eq!(v2_e["blocks"][0]["rows"][2][1]["text"], "0", "{v2_e}");
+    assert_eq!(v2_list_count(&v2_e, "Reviews you owe"), 0, "{v2_e}");
+    assert_eq!(v2_list_count(&v2_e, "Your move"), 0, "{v2_e}");
+    assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "3", "{v2_e}");
 }
 
 #[tokio::test]
@@ -2064,15 +2104,21 @@ async fn personal_blocks_v2_preserves_known_closure_on_engine_only_refresh_with_
     let (status_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_c, StatusCode::OK, "{v2_c}");
     assert_eq!(
-        v2_c["blocks"][0]["rows"][2][1]["text"], "0",
+        v2_list_count(&v2_c, "Your move"),
+        0,
         "engine-only row with failed closed fetch must not clear known merge #1234: {v2_c}"
+    );
+    assert_eq!(
+        v2_c["blocks"][0]["rows"][1][1]["text"], "3",
+        "known merged engine-only #1234 must stay out of Open on board: {v2_c}"
     );
     assert!(
         !v2_c["blocks"].to_string().contains("platform#1234"),
         "known merged engine-only #1234 must stay out of v2 lists and Best next action: {v2_c}"
     );
     assert_eq!(
-        v2_c["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_c, "Reviews you owe"),
+        1,
         "fresh GitHub open observation of unmerged #3000 must clear its exclusion: {v2_c}"
     );
     assert!(v2_c["blocks"].to_string().contains("platform#3000"));
@@ -2096,9 +2142,11 @@ async fn personal_blocks_v2_preserves_known_closure_on_engine_only_refresh_with_
         .unwrap();
     let (_, v2_c2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(
-        v2_c2["blocks"][0]["rows"][2][1]["text"], "0",
+        v2_list_count(&v2_c2, "Your move"),
+        0,
         "irreversible merge #1234 must stay excluded even on tracked row with closed_error: {v2_c2}"
     );
+    assert_eq!(v2_c2["blocks"][0]["rows"][1][1]["text"], "3", "{v2_c2}");
     assert!(!v2_c2["blocks"].to_string().contains("platform#1234"));
 
     // Snapshot D: once #1234 is gone from a normal healthy refresh, closed_overlap clears
@@ -2231,11 +2279,12 @@ async fn personal_blocks_v2_marks_change_unavailable_when_prior_morning_had_clos
     let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status, StatusCode::OK, "{v2}");
     let rows = v2["blocks"][0]["rows"].as_array().unwrap();
-    assert_eq!(rows[2][1]["text"], "0");
+    assert_eq!(rows[1][1]["text"], "3");
     assert_eq!(
-        rows[2][2]["text"], "—",
+        rows[1][2]["text"], "—",
         "incomplete prior morning closed_error must render em-dash instead of fake -1 movement: {v2}"
     );
+    assert_eq!(v2_list_count(&v2, "Your move"), 0);
     assert!(
         v2["blocks"][1]["elements"][0]["text"]
             .as_str()
@@ -2338,13 +2387,16 @@ async fn personal_blocks_v2_keeps_unmerged_closure_on_older_open_read_and_clears
 
     let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(
-        v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+        v2_list_count(&v2_c, "Reviews you owe"),
+        0,
         "open read at 10:02Z predating 10:04Z unmerged closure must NOT clear exclusion: {v2_c}"
     );
     assert_eq!(
-        v2_c["blocks"][0]["rows"][2][1]["text"], "0",
+        v2_list_count(&v2_c, "Your move"),
+        0,
         "confirmed merge #1234 must stay excluded: {v2_c}"
     );
+    assert_eq!(v2_c["blocks"][0]["rows"][1][1]["text"], "3", "{v2_c}");
 
     let conn = rusqlite::Connection::open(&app.db).unwrap();
     let (sid_c, good_c): (i64, String) = conn
@@ -2378,13 +2430,16 @@ async fn personal_blocks_v2_keeps_unmerged_closure_on_older_open_read_and_clears
 
     let (_, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(
-        v2_d["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_d, "Reviews you owe"),
+        1,
         "partial run with newer 10:06Z GitHub reopen must clear 10:04Z unmerged closure: {v2_d}"
     );
     assert_eq!(
-        v2_d["blocks"][0]["rows"][2][1]["text"], "0",
+        v2_list_count(&v2_d, "Your move"),
+        0,
         "partial run reopen observation must NEVER clear confirmed merge #1234: {v2_d}"
     );
+    assert_eq!(v2_d["blocks"][0]["rows"][1][1]["text"], "3", "{v2_d}");
     let conn = rusqlite::Connection::open(&app.db).unwrap();
     let (sid_d, good_d): (i64, String) = conn
         .query_row(
@@ -2555,7 +2610,7 @@ async fn personal_blocks_v2_partial_reopen_clearing_last_good_closure_stays_open
         .unwrap();
 
     let (_, v2_a) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
-    assert_eq!(v2_a["blocks"][0]["rows"][1][1]["text"], "0");
+    assert_eq!(v2_list_count(&v2_a, "Reviews you owe"), 0);
 
     // Snapshot B (10:07Z): partial run (fetch_error = None, engine_state_available = false)
     // observes #3000 reopened at 10:06Z (> 10:01Z). Must clear #3000 AND show it immediately in v2!
@@ -2578,7 +2633,8 @@ async fn personal_blocks_v2_partial_reopen_clearing_last_good_closure_stays_open
 
     let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(
-        v2_b["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_b, "Reviews you owe"),
+        1,
         "partial reopen clearing last-good closure must immediately restore PR in v2 response: {v2_b}"
     );
     assert!(v2_b["blocks"].to_string().contains("platform#3000"));
@@ -2605,7 +2661,8 @@ async fn personal_blocks_v2_partial_reopen_clearing_last_good_closure_stays_open
 
     let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(
-        v2_c["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_c, "Reviews you owe"),
+        1,
         "subsequent failed ingest must NOT replay cleared closure from Snapshot A raw: {v2_c}"
     );
     assert!(v2_c["blocks"].to_string().contains("platform#3000"));
@@ -2699,13 +2756,16 @@ async fn personal_blocks_v2_retains_newer_partial_open_activity_even_without_exi
 
     let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(
-        v2_c["blocks"][0]["rows"][1][1]["text"], "1",
+        v2_list_count(&v2_c, "Reviews you owe"),
+        1,
         "retained 10:06Z partial open activity must reject older 10:04Z unmerged closure: {v2_c}"
     );
     assert_eq!(
-        v2_c["blocks"][0]["rows"][2][1]["text"], "0",
+        v2_list_count(&v2_c, "Your move"),
+        0,
         "irreversible merge #1234 must still win over 10:06Z open activity: {v2_c}"
     );
+    assert_eq!(v2_c["blocks"][0]["rows"][1][1]["text"], "3", "{v2_c}");
 
     // Partial Run D (10:08Z): strictly newer 10:07Z unmerged closure for #3000 (> 10:06Z) takes effect.
     let mut snap_d = snap_a.clone();
@@ -2731,7 +2791,7 @@ async fn personal_blocks_v2_retains_newer_partial_open_activity_even_without_exi
         )
         .unwrap();
     let (_, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
-    assert_eq!(v2_d["blocks"][0]["rows"][1][1]["text"], "0", "{v2_d}");
+    assert_eq!(v2_list_count(&v2_d, "Reviews you owe"), 0, "{v2_d}");
 }
 
 #[tokio::test]
@@ -2828,15 +2888,16 @@ async fn personal_blocks_v2_marks_change_unavailable_when_prior_morning_has_unve
         .unwrap();
     drop(store);
 
-    // With recorded effective exclusions for Dec 15, Change matches the real 0 -> 0 baseline.
+    // With recorded effective exclusions for Dec 15, Change matches the real 3 -> 3 Open on board baseline.
     let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status, StatusCode::OK, "{v2}");
     let rows = v2["blocks"][0]["rows"].as_array().unwrap();
-    assert_eq!(rows[2][1]["text"], "0");
+    assert_eq!(rows[1][1]["text"], "3");
     assert_eq!(
-        rows[2][2]["text"], "0",
+        rows[1][2]["text"], "0",
         "recorded effective prior exclusions must keep carried-forward merge baseline at 0: {v2}"
     );
+    assert_eq!(v2_list_count(&v2, "Your move"), 0);
 
     // Simulate a pre-upgrade prior morning (no snapshot_closed_overlap): without recorded
     // effective exclusions, the unverified engine-only PR must degrade honestly to em-dash.
@@ -2861,9 +2922,9 @@ async fn personal_blocks_v2_marks_change_unavailable_when_prior_morning_has_unve
         get_json(&fresh, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status_pre, StatusCode::OK, "{v2_pre}");
     let rows_pre = v2_pre["blocks"][0]["rows"].as_array().unwrap();
-    assert_eq!(rows_pre[2][1]["text"], "0");
+    assert_eq!(rows_pre[1][1]["text"], "3");
     assert_eq!(
-        rows_pre[2][2]["text"], "—",
+        rows_pre[1][2]["text"], "—",
         "unverified engine-only PR without recorded effective exclusions must render em-dash: {v2_pre}"
     );
     assert!(
@@ -2971,13 +3032,16 @@ async fn personal_blocks_v2_healthy_to_healthy_and_partial_to_healthy_reopen_pre
 
         let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(
-            v2_b["blocks"][0]["rows"][1][1]["text"], "1",
+            v2_list_count(&v2_b, "Reviews you owe"),
+            1,
             "first_run_is_healthy={first_run_is_healthy}: 07:06Z reopen must beat 07:04Z unmerged closure: {v2_b}"
         );
         assert_eq!(
-            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_b, "Your move"),
+            0,
             "first_run_is_healthy={first_run_is_healthy}: confirmed merge #1234 must win over 07:06Z open activity: {v2_b}"
         );
+        assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "3", "{v2_b}");
 
         // Run C (07:08Z, healthy): strictly newer 07:07Z unmerged closure for #3000 (> 07:06Z)
         // must take effect identically in both branches.
@@ -3004,7 +3068,8 @@ async fn personal_blocks_v2_healthy_to_healthy_and_partial_to_healthy_reopen_pre
             .unwrap();
         let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(
-            v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+            v2_list_count(&v2_c, "Reviews you owe"),
+            0,
             "first_run_is_healthy={first_run_is_healthy}: newer 07:07Z closure must exclude #3000: {v2_c}"
         );
     }
@@ -3038,12 +3103,12 @@ async fn personal_blocks_v2_change_uses_effective_prior_morning_exclusions_and_d
         )
         .unwrap();
 
-    // Dec 15 07:00Z partial run records #3000 reopened at 07:06Z.
+    // Dec 15 07:00Z partial run records alice's authored PR #1234 reopened at 07:06Z.
     let mut run_a = base.clone();
     run_a.generated_at = ts("2026-12-15T07:00:00Z");
     run_a.repos[0].engine_state_available = false;
     for p in &mut run_a.prs {
-        if p.key == format!("{PLATFORM}#3000") {
+        if p.key == format!("{PLATFORM}#1234") {
             p.updated_at = Some(ts("2026-12-15T07:06:00Z"));
         }
     }
@@ -3056,23 +3121,23 @@ async fn personal_blocks_v2_change_uses_effective_prior_morning_exclusions_and_d
         .unwrap();
 
     // Dec 15 07:02Z healthy run (selected as Dec 15 canonical morning!): raw `closed` has
-    // older 07:04Z unmerged closure for #3000, which carry-forward rejects so Dec 15's
-    // effective Reviews you owe count is 1.
+    // older 07:04Z unmerged closure for alice's #1234, which carry-forward rejects so Dec 15's
+    // effective Open on board count is 4.
     let mut run_b = base.clone();
     run_b.generated_at = ts("2026-12-15T07:02:00Z");
     for p in &mut run_b.prs {
-        if p.key == format!("{PLATFORM}#3000") {
+        if p.key == format!("{PLATFORM}#1234") {
             p.updated_at = Some(ts("2026-12-15T07:03:00Z"));
         }
     }
     run_b.closed = vec![ClosedPr {
-        key: format!("{PLATFORM}#3000"),
+        key: format!("{PLATFORM}#1234"),
         repo: PLATFORM.into(),
-        number: 3000,
-        author: Some("carol".into()),
-        author_id: Some(2),
-        created_at: ts("2026-04-15T00:00:00Z"),
-        ready_at: Some(ts("2026-04-15T00:00:00Z")),
+        number: 1234,
+        author: Some("alice".into()),
+        author_id: Some(1001),
+        created_at: ts("2026-04-01T10:00:00Z"),
+        ready_at: Some(ts("2026-04-01T10:00:00Z")),
         merged_at: None,
         closed_at: ts("2026-12-15T07:04:00Z"),
         reviews: vec![],
@@ -3085,7 +3150,7 @@ async fn personal_blocks_v2_change_uses_effective_prior_morning_exclusions_and_d
         )
         .unwrap();
 
-    // Dec 16 07:05Z healthy run: queue is unchanged (Reviews you owe is still 1).
+    // Dec 16 07:05Z healthy run: alice's authored queue is unchanged (Open on board is still 4).
     let mut today = base.clone();
     today.generated_at = ts("2026-12-16T07:05:00Z");
     today.closed_since = Some(today.generated_at - TimeDelta::days(30));
@@ -3101,10 +3166,10 @@ async fn personal_blocks_v2_change_uses_effective_prior_morning_exclusions_and_d
     let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status, StatusCode::OK, "{v2}");
     let rows = v2["blocks"][0]["rows"].as_array().unwrap();
-    assert_eq!(rows[1][1]["text"], "1");
+    assert_eq!(rows[1][1]["text"], "4");
     assert_eq!(
         rows[1][2]["text"], "0",
-        "unchanged queue after rejected raw unmerged closure must show 0, not +1: {v2}"
+        "unchanged authored queue after rejected raw unmerged closure must show 0, not +1: {v2}"
     );
     assert_eq!(
         v2["blocks"][1]["elements"][0]["text"],
@@ -3245,12 +3310,15 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closures_on_healthy_tracked_rep
 
         let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(
-            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_b, "Your move"),
+            0,
             "reopen_3000={reopen_3000}: pre-upgrade confirmed merge #1234 must stay excluded on healthy tracked replacement: {v2_b}"
         );
-        let expected_owed = if reopen_3000 { "1" } else { "0" };
+        assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "3", "{v2_b}");
+        let expected_owed = if reopen_3000 { 1 } else { 0 };
         assert_eq!(
-            v2_b["blocks"][0]["rows"][1][1]["text"], expected_owed,
+            v2_list_count(&v2_b, "Reviews you owe"),
+            expected_owed,
             "reopen_3000={reopen_3000}: pre-upgrade unmerged closure #3000 precedence on healthy tracked replacement: {v2_b}"
         );
 
@@ -3268,9 +3336,11 @@ async fn personal_blocks_v2_recovers_pre_upgrade_closures_on_healthy_tracked_rep
             )
             .unwrap();
         let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
-        assert_eq!(v2_c["blocks"][0]["rows"][2][1]["text"], "0", "{v2_c}");
+        assert_eq!(v2_list_count(&v2_c, "Your move"), 0, "{v2_c}");
+        assert_eq!(v2_c["blocks"][0]["rows"][1][1]["text"], "3", "{v2_c}");
         assert_eq!(
-            v2_c["blocks"][0]["rows"][1][1]["text"], expected_owed,
+            v2_list_count(&v2_c, "Reviews you owe"),
+            expected_owed,
             "{v2_c}"
         );
     }
@@ -3378,11 +3448,12 @@ async fn personal_blocks_v2_marks_change_unavailable_when_rollback_erases_snapsh
     let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status, StatusCode::OK, "{v2}");
     let rows = v2["blocks"][0]["rows"].as_array().unwrap();
-    assert_eq!(rows[2][1]["text"], "0");
+    assert_eq!(rows[1][1]["text"], "3");
     assert_eq!(
-        rows[2][2]["text"], "—",
+        rows[1][2]["text"], "—",
         "rollback erasing snapshot_closed_overlap must render em-dash rather than fake -1: {v2}"
     );
+    assert_eq!(v2_list_count(&v2, "Your move"), 0);
     assert!(
         v2["blocks"][1]["elements"][0]["text"]
             .as_str()
@@ -3508,12 +3579,15 @@ async fn personal_blocks_v2_recovers_pre_upgrade_merge_present_only_in_incoming_
 
         let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(
-            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_b, "Your move"),
+            0,
             "reopen_3000={reopen_3000}: pre-upgrade confirmed merge #1234 absent from prev.prs must still be excluded from incoming prs: {v2_b}"
         );
-        let expected_owed = if reopen_3000 { "1" } else { "0" };
+        assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "3", "{v2_b}");
+        let expected_owed = if reopen_3000 { 1 } else { 0 };
         assert_eq!(
-            v2_b["blocks"][0]["rows"][1][1]["text"], expected_owed,
+            v2_list_count(&v2_b, "Reviews you owe"),
+            expected_owed,
             "reopen_3000={reopen_3000}: pre-upgrade unmerged closure #3000 absent from prev.prs must respect reopen precedence: {v2_b}"
         );
 
@@ -3531,9 +3605,11 @@ async fn personal_blocks_v2_recovers_pre_upgrade_merge_present_only_in_incoming_
             )
             .unwrap();
         let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
-        assert_eq!(v2_c["blocks"][0]["rows"][2][1]["text"], "0", "{v2_c}");
+        assert_eq!(v2_list_count(&v2_c, "Your move"), 0, "{v2_c}");
+        assert_eq!(v2_c["blocks"][0]["rows"][1][1]["text"], "3", "{v2_c}");
         assert_eq!(
-            v2_c["blocks"][0]["rows"][1][1]["text"], expected_owed,
+            v2_list_count(&v2_c, "Reviews you owe"),
+            expected_owed,
             "{v2_c}"
         );
     }
@@ -3693,17 +3769,21 @@ async fn personal_blocks_v2_preserves_pre_upgrade_incoming_only_merge_across_fai
 
         let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(
-            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_b, "Your move"),
+            0,
             "empty={empty_retained_prs}, failed={failed_count}: incoming-only confirmed merge #1234 must stay excluded after failed refresh(es): {v2_b}"
         );
+        assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "3", "{v2_b}");
         if !empty_retained_prs {
             assert_eq!(
-                v2_b["blocks"][0]["rows"][1][1]["text"], "1",
+                v2_list_count(&v2_b, "Reviews you owe"),
+                1,
                 "empty={empty_retained_prs}, failed={failed_count}: cleared unmerged closure #3000 must NOT replay: {v2_b}"
             );
         } else {
             assert_eq!(
-                v2_b["blocks"][0]["rows"][1][1]["text"], "0",
+                v2_list_count(&v2_b, "Reviews you owe"),
+                0,
                 "empty={empty_retained_prs}, failed={failed_count}: unmerged 07:04Z closure of absent #3000 must survive failed fetch and beat 07:03Z open read: {v2_b}"
             );
         }
@@ -3868,12 +3948,15 @@ async fn personal_blocks_v2_retains_unmatched_current_writer_closures_and_open_e
 
         let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(
-            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_b, "Your move"),
+            0,
             "fail={intervening_fail}, reopen={reopen_3000}: unmatched current-writer merge #1234 must beat older open row: {v2_b}"
         );
-        let expected_owed = if reopen_3000 { "1" } else { "0" };
+        assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "2", "{v2_b}");
+        let expected_owed = if reopen_3000 { 1 } else { 0 };
         assert_eq!(
-            v2_b["blocks"][0]["rows"][1][1]["text"], expected_owed,
+            v2_list_count(&v2_b, "Reviews you owe"),
+            expected_owed,
             "fail={intervening_fail}, reopen={reopen_3000}: unmatched current-writer unmerged closure #3000 precedence: {v2_b}"
         );
     }
@@ -3995,11 +4078,14 @@ async fn personal_blocks_v2_retains_unmatched_current_writer_closures_and_open_e
 
         let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(
-            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_b, "Your move"),
+            0,
             "partial unmatched merge #1234 must exclude engine-only row on healthy handoff: {v2_b}"
         );
+        assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "3", "{v2_b}");
         assert_eq!(
-            v2_b["blocks"][0]["rows"][1][1]["text"], "1",
+            v2_list_count(&v2_b, "Reviews you owe"),
+            1,
             "partial 07:06Z reopen observed before #3000 entered retained prs must beat 07:04Z closure: {v2_b}"
         );
     }
@@ -4230,11 +4316,14 @@ async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions
         let (st_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(st_c, StatusCode::OK, "{v2_c}");
         assert_eq!(
-            v2_c["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_c, "Your move"),
+            0,
             "confirmed merge #1234 must survive present->absent(closed_error)->present: {v2_c}"
         );
+        assert_eq!(v2_c["blocks"][0]["rows"][1][1]["text"], "3", "{v2_c}");
         assert_eq!(
-            v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+            v2_list_count(&v2_c, "Reviews you owe"),
+            0,
             "unmerged closure #3000 must survive present->absent(closed_error)->present against older open read: {v2_c}"
         );
 
@@ -4263,11 +4352,14 @@ async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions
         let (st_d, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(st_d, StatusCode::OK, "{v2_d}");
         assert_eq!(
-            v2_d["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2_d, "Your move"),
+            0,
             "confirmed merge #1234 must never be cleared by a newer open timestamp: {v2_d}"
         );
+        assert_eq!(v2_d["blocks"][0]["rows"][1][1]["text"], "3", "{v2_d}");
         assert_eq!(
-            v2_d["blocks"][0]["rows"][1][1]["text"], "1",
+            v2_list_count(&v2_d, "Reviews you owe"),
+            1,
             "strictly newer 10:25Z reopen must clear unmerged 09:55Z closure of #3000: {v2_d}"
         );
 
@@ -4387,9 +4479,10 @@ async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions
 
             let (st_c, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
             assert_eq!(st_c, StatusCode::OK, "{v2_c}");
-            let expected = if mode == "older_unmerged" { "1" } else { "0" };
+            let expected = if mode == "older_unmerged" { 1 } else { 0 };
             assert_eq!(
-                v2_c["blocks"][0]["rows"][1][1]["text"], expected,
+                v2_list_count(&v2_c, "Reviews you owe"),
+                expected,
                 "partial={use_partial_open} mode={mode}: unexpected owed count: {v2_c}"
             );
         }
@@ -4398,7 +4491,9 @@ async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions
     // 3. Cutoff boundaries: Absent->Present at exact day 30 still excludes,
     //    Absent->Present after day 30 (day 31) does NOT promote expired absent closure,
     //    and Present->Present past day 30 keeps matched closure until disappearance.
-    for (at_day_30_exact, expected_move) in [(true, "0"), (false, "1")] {
+    for (at_day_30_exact, expected_move, expected_open) in
+        [(true, 0usize, "3"), (false, 1usize, "4")]
+    {
         let app = app();
         let mut store = Store::open(&app.db).unwrap();
 
@@ -4469,8 +4564,13 @@ async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions
         let (st, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(st, StatusCode::OK, "{v2}");
         assert_eq!(
-            v2["blocks"][0]["rows"][2][1]["text"], expected_move,
+            v2_list_count(&v2, "Your move"),
+            expected_move,
             "at_day_30_exact={at_day_30_exact}: unexpected move count for absent->present cutoff: {v2}"
+        );
+        assert_eq!(
+            v2["blocks"][0]["rows"][1][1]["text"], expected_open,
+            "at_day_30_exact={at_day_30_exact}: unexpected Open on board count: {v2}"
         );
     }
 
@@ -4524,9 +4624,11 @@ async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions
         let (st, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
         assert_eq!(st, StatusCode::OK, "{v2}");
         assert_eq!(
-            v2["blocks"][0]["rows"][2][1]["text"], "0",
+            v2_list_count(&v2, "Your move"),
+            0,
             "matched closure staying continuously present in prs past 30 days must stay excluded: {v2}"
         );
+        assert_eq!(v2["blocks"][0]["rows"][1][1]["text"], "3", "{v2}");
 
         // Day 32: once #1234 leaves prs cleanly past 30 days, its expired evidence is pruned.
         let mut day32 = make_healthy("2027-01-02T07:00:00Z");
@@ -4558,5 +4660,435 @@ async fn personal_blocks_v2_preserves_evidence_across_present_absent_transitions
                 .is_none(),
             "expired closure must be pruned once PR leaves prs past 30 days: {day32_raw}"
         );
+    }
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_your_prs_table_matches_team_predicates_and_separate_timing_coverage() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::{ClosedPr, Kind, Lateness, PersonOut, PrOut, SinceBasis, Stage};
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+
+    let make_healthy = |generated_at: &str| {
+        let mut d = snapshot(5);
+        for r in &mut d.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+            r.stage_times_error = None;
+        }
+        d.generated_at = ts(generated_at);
+        d.closed_since = Some(d.generated_at - TimeDelta::days(30));
+        d.closed.clear();
+        d
+    };
+
+    let clone_pr = |template: &PrOut,
+                    number: u64,
+                    author: Option<&str>,
+                    author_kind: Kind,
+                    stage: Stage,
+                    since_basis: Option<SinceBasis>,
+                    lateness: Option<Lateness>| {
+        let mut p = template.clone();
+        p.key = format!("{PLATFORM}#{number}");
+        p.number = number;
+        p.author = author.map(String::from);
+        p.author_kind = author_kind;
+        p.draft = stage == Stage::Draft;
+        p.stage = stage;
+        p.since_basis = since_basis;
+        p.lateness = lateness;
+        p.since = since_basis.map(|_| ts("2026-12-10T00:00:00Z"));
+        p
+    };
+
+    // Part A: Live Now counts, list divergence, author filtering (mixed case, engine-only,
+    // null author, other author's PR where recipient owes a review), non-author-owned overdue,
+    // parked/unrecorded exclusions, closed exclusions, and bot-author waits_on_people filtering.
+    {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+        let mut d = make_healthy("2026-12-16T07:00:00Z");
+        let tpl = d.prs.iter().find(|p| p.number == 1234).unwrap().clone();
+        d.prs
+            .retain(|p| p.key == format!("{PLATFORM}#1234") || p.key == format!("{PLATFORM}#3000"));
+        for p in &mut d.people {
+            if p.login == "alice" {
+                p.authored = vec![format!("{PLATFORM}#1234")];
+            }
+        }
+
+        // Carol's PR #3000 (alice owes review on it, overdue) stays in d.prs & alice.owes.
+        for p in &mut d.prs {
+            if p.key == format!("{PLATFORM}#3000") {
+                p.since_basis = Some(SinceBasis::Engine);
+                p.lateness = Some(Lateness::Late);
+            }
+            if p.key == format!("{PLATFORM}#1234") {
+                p.author = Some("ALICE".into());
+                p.stage = Stage::Mergeable;
+                p.since_basis = Some(SinceBasis::Engine);
+                p.lateness = Some(Lateness::Ok);
+            }
+        }
+
+        // #1235: engine-only PR authored by "Alice" in Review, Late -> Open, Awaiting review, Overdue.
+        let mut p1235 = clone_pr(
+            &tpl,
+            1235,
+            Some("Alice"),
+            Kind::Human,
+            Stage::Review,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+        p1235.tracked = false;
+        p1235.created_at = None;
+        p1235.updated_at = None;
+        p1235.milestone = None;
+        p1235.priority = None;
+        p1235.author_id = None;
+
+        // #1236: non-author-owned (Maintainers) Blocked, VeryLate -> Open, Overdue (not Awaiting review).
+        let p1236 = clone_pr(
+            &tpl,
+            1236,
+            Some("alice"),
+            Kind::Human,
+            Stage::Blocked,
+            Some(SinceBasis::Engine),
+            Some(Lateness::VeryLate),
+        );
+
+        // #1237: Draft (parked, !in_flow), Late -> Open ONLY (not Overdue).
+        let p1237 = clone_pr(
+            &tpl,
+            1237,
+            Some("alice"),
+            Kind::Human,
+            Stage::Draft,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+
+        // #1238: Queued, unrecorded stage start (since_basis: None) -> Open ONLY (not Overdue).
+        let p1238 = clone_pr(
+            &tpl,
+            1238,
+            Some("alice"),
+            Kind::Human,
+            Stage::Queued,
+            None,
+            Some(Lateness::Late),
+        );
+
+        // #1239: null author in Review, Late -> must NOT count for alice.
+        let p1239 = clone_pr(
+            &tpl,
+            1239,
+            None,
+            Kind::Human,
+            Stage::Review,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+
+        // #1240: alice's PR in Review, Late, ALSO merged in `closed` -> excluded by closed_keys.
+        let p1240 = clone_pr(
+            &tpl,
+            1240,
+            Some("alice"),
+            Kind::Human,
+            Stage::Review,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+
+        // Bot-author PRs to verify waits_on_people overdue predicate:
+        // #1241: bot in SelfReview (Owner::Author), Late -> Open only (not Overdue).
+        let p1241 = clone_pr(
+            &tpl,
+            1241,
+            Some("dependabot[bot]"),
+            Kind::Bot,
+            Stage::SelfReview,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+        // #1242: bot in Review (Owner::Reviewers), Late -> Open, Awaiting review, Overdue.
+        let p1242 = clone_pr(
+            &tpl,
+            1242,
+            Some("dependabot[bot]"),
+            Kind::Bot,
+            Stage::Review,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+
+        d.prs
+            .extend([p1235, p1236, p1237, p1238, p1239, p1240, p1241, p1242]);
+        for p in &mut d.people {
+            if p.login == "alice" {
+                p.authored.extend([
+                    format!("{PLATFORM}#1235"),
+                    format!("{PLATFORM}#1236"),
+                    format!("{PLATFORM}#1237"),
+                    format!("{PLATFORM}#1238"),
+                    format!("{PLATFORM}#1240"),
+                ]);
+            }
+        }
+        d.people.push(PersonOut {
+            login: "dependabot[bot]".into(),
+            kind: Kind::Bot,
+            roles: vec![],
+            owes: vec![],
+            authored: vec![format!("{PLATFORM}#1241"), format!("{PLATFORM}#1242")],
+            wip: Default::default(),
+            review_slots: Default::default(),
+            areas: Default::default(),
+        });
+        d.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#1240"),
+            repo: PLATFORM.into(),
+            number: 1240,
+            author: Some("alice".into()),
+            author_id: Some(1001),
+            created_at: ts("2026-12-01T10:00:00Z"),
+            ready_at: Some(ts("2026-12-01T10:00:00Z")),
+            merged_at: Some(ts("2026-12-16T06:55:00Z")),
+            closed_at: ts("2026-12-16T06:55:00Z"),
+            reviews: vec![],
+        });
+
+        store
+            .import(&d, &serde_json::to_string(&d).unwrap(), d.generated_at)
+            .unwrap();
+        drop(store);
+
+        let (st, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(st, StatusCode::OK, "{v2}");
+        let rows = v2["blocks"][0]["rows"].as_array().unwrap();
+        assert_eq!(rows[0][0]["text"], "Your PRs");
+        assert_eq!(rows[0][1]["text"], "Now");
+        assert_eq!(rows[0][2]["text"], "Change");
+        assert_eq!(rows[1][0]["text"], "Open on board");
+        assert_eq!(rows[1][1]["text"], "5");
+        assert_eq!(rows[1][2]["text"], "—");
+        assert_eq!(rows[2][0]["text"], "Awaiting review");
+        assert_eq!(rows[2][1]["text"], "1");
+        assert_eq!(rows[2][2]["text"], "—");
+        assert_eq!(rows[3][0]["text"], "Overdue PRs");
+        assert_eq!(rows[3][1]["text"], "2");
+        assert_eq!(rows[3][2]["text"], "—");
+
+        let text = v2["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(
+                "*Your PRs*\nOpen on board: 5 (—)\nAwaiting review: 1 (—)\nOverdue PRs: 2 (—)\n"
+            ),
+            "plain-text scorecard must align with Your PRs table: {text}"
+        );
+        // Work lists stay independent (owed review on Carol's #3000 is 1, Your move is 1, Waiting on others is 1).
+        assert!(text.contains("*Reviews you owe (1)*"), "{text}");
+        assert!(text.contains("*Your move (1)*"), "{text}");
+        assert!(text.contains("*Waiting on others (1)*"), "{text}");
+
+        // Bot author: 2 open, 1 awaiting review, 1 overdue (SelfReview excluded by waits_on_people).
+        let (bot_st, bot_v2) = get_json(
+            &app,
+            "/api/v1/people/dependabot%5Bbot%5D?format=slack-blocks-v2",
+        )
+        .await;
+        assert_eq!(bot_st, StatusCode::OK, "{bot_v2}");
+        let bot_rows = bot_v2["blocks"][0]["rows"].as_array().unwrap();
+        assert_eq!(bot_rows[1][1]["text"], "2");
+        assert_eq!(bot_rows[2][1]["text"], "1");
+        assert_eq!(bot_rows[3][1]["text"], "1");
+    }
+
+    // Part B: Prior canonical morning deltas + separate overdue timing coverage (stage_times_error).
+    for mode in ["both_complete", "cur_stage_error", "prev_stage_error"] {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+
+        let mut prev = make_healthy("2026-12-15T07:00:00Z");
+        let tpl = prev.prs.iter().find(|p| p.number == 1234).unwrap().clone();
+        prev.prs
+            .retain(|p| p.key == format!("{PLATFORM}#1234") || p.key == format!("{PLATFORM}#3000"));
+        for p in &mut prev.people {
+            if p.login == "alice" {
+                p.authored = vec![format!("{PLATFORM}#1234")];
+            }
+        }
+        for p in &mut prev.prs {
+            if p.key == format!("{PLATFORM}#1234") {
+                p.author = Some("alice".into());
+                p.stage = Stage::Mergeable;
+                p.since_basis = Some(SinceBasis::Engine);
+                p.lateness = Some(Lateness::Ok);
+            }
+        }
+        // Prior: alice has #1234 (Mergeable fresh), #1235 (Review Late), #1236 (Blocked fresh),
+        // plus #1240 merged in closed (excluded via snapshot_closed_overlap) => 3 / 1 / 1.
+        let prev_1235 = clone_pr(
+            &tpl,
+            1235,
+            Some("ALICE"),
+            Kind::Human,
+            Stage::Review,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+        let prev_1236 = clone_pr(
+            &tpl,
+            1236,
+            Some("alice"),
+            Kind::Human,
+            Stage::Blocked,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Ok),
+        );
+        let prev_1240 = clone_pr(
+            &tpl,
+            1240,
+            Some("alice"),
+            Kind::Human,
+            Stage::Review,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+        prev.prs.extend([prev_1235, prev_1236, prev_1240]);
+        prev.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#1240"),
+            repo: PLATFORM.into(),
+            number: 1240,
+            author: Some("alice".into()),
+            author_id: Some(1001),
+            created_at: ts("2026-12-01T10:00:00Z"),
+            ready_at: Some(ts("2026-12-01T10:00:00Z")),
+            merged_at: Some(ts("2026-12-15T06:55:00Z")),
+            closed_at: ts("2026-12-15T06:55:00Z"),
+            reviews: vec![],
+        });
+        if mode == "prev_stage_error" {
+            for r in &mut prev.repos {
+                if r.repo == PLATFORM {
+                    r.stage_times_error = Some("timeline rate limit".into());
+                }
+            }
+        }
+        store
+            .import(
+                &prev,
+                &serde_json::to_string(&prev).unwrap(),
+                prev.generated_at,
+            )
+            .unwrap();
+
+        // Current: alice has #1234 (Mergeable fresh), #1235 (Review Late), #1236 (Blocked VeryLate),
+        // #1237 (Draft Late, parked) => 4 / 1 / 2 -> expected deltas: +1 / 0 / (+1 or —).
+        let mut cur = make_healthy("2026-12-16T07:00:00Z");
+        cur.prs
+            .retain(|p| p.key == format!("{PLATFORM}#1234") || p.key == format!("{PLATFORM}#3000"));
+        for p in &mut cur.people {
+            if p.login == "alice" {
+                p.authored = vec![format!("{PLATFORM}#1234")];
+            }
+        }
+        for p in &mut cur.prs {
+            if p.key == format!("{PLATFORM}#1234") {
+                p.author = Some("alice".into());
+                p.stage = Stage::Mergeable;
+                p.since_basis = Some(SinceBasis::Engine);
+                p.lateness = Some(Lateness::Ok);
+            }
+        }
+        let cur_1235 = clone_pr(
+            &tpl,
+            1235,
+            Some("alice"),
+            Kind::Human,
+            Stage::Review,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+        let cur_1236 = clone_pr(
+            &tpl,
+            1236,
+            Some("alice"),
+            Kind::Human,
+            Stage::Blocked,
+            Some(SinceBasis::Engine),
+            Some(Lateness::VeryLate),
+        );
+        let cur_1237 = clone_pr(
+            &tpl,
+            1237,
+            Some("alice"),
+            Kind::Human,
+            Stage::Draft,
+            Some(SinceBasis::Engine),
+            Some(Lateness::Late),
+        );
+        cur.prs.extend([cur_1235, cur_1236, cur_1237]);
+        if mode == "cur_stage_error" {
+            for r in &mut cur.repos {
+                if r.repo == PLATFORM {
+                    r.stage_times_error = Some("timeline rate limit".into());
+                }
+            }
+        }
+        store
+            .import(
+                &cur,
+                &serde_json::to_string(&cur).unwrap(),
+                cur.generated_at,
+            )
+            .unwrap();
+        drop(store);
+
+        let (st, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(st, StatusCode::OK, "{mode}: {v2}");
+        let rows = v2["blocks"][0]["rows"].as_array().unwrap();
+        assert_eq!(rows[1][1]["text"], "4", "{mode}: {v2}");
+        assert_eq!(rows[1][2]["text"], "+1", "{mode}: {v2}");
+        assert_eq!(rows[2][1]["text"], "1", "{mode}: {v2}");
+        assert_eq!(rows[2][2]["text"], "0", "{mode}: {v2}");
+        assert_eq!(rows[3][1]["text"], "2", "{mode}: {v2}");
+        let ctx = v2["blocks"][1]["elements"].as_array().unwrap();
+        match mode {
+            "both_complete" => {
+                assert_eq!(rows[3][2]["text"], "+1", "{mode}: {v2}");
+                assert_eq!(ctx.len(), 1, "{mode}: {v2}");
+            }
+            "cur_stage_error" => {
+                assert_eq!(rows[3][2]["text"], "—", "{mode}: {v2}");
+                assert_eq!(ctx.len(), 2, "{mode}: {v2}");
+                assert!(
+                    ctx[1]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Stage entry times incomplete"),
+                    "{mode}: {v2}"
+                );
+            }
+            "prev_stage_error" => {
+                assert_eq!(rows[3][2]["text"], "—", "{mode}: {v2}");
+                assert_eq!(ctx.len(), 2, "{mode}: {v2}");
+                assert!(
+                    ctx[1]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Prior stage entry times incomplete"),
+                    "{mode}: {v2}"
+                );
+            }
+            _ => unreachable!(),
+        }
     }
 }
