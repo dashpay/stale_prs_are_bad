@@ -365,12 +365,19 @@ impl Store {
         for status in d.repos.iter().filter(|r| view::is_good(r)) {
             let mut data = view::repo_part(d, status);
             if let Some(prev) = kept.get_mut(&status.repo) {
+                let mut pre_upgrade_closed = None;
                 if !prev.data.closures_reconciled {
                     if let Some(&prev_sid) = kept_snapshots.get(&status.repo) {
-                        let _ = recover_pre_upgrade_overlap(&tx, prev_sid, &mut prev.data)?;
+                        if let Some(closed) = read_retained_closures(&tx, prev_sid)? {
+                            let _ = view::record_closure_evidence(&mut prev.data, &closed);
+                            pre_upgrade_closed = Some(closed);
+                        }
                     }
                 }
                 view::carry_forward_closed_overlap(&mut data, &prev.data);
+                if let Some(closed) = pre_upgrade_closed {
+                    let _ = view::record_closure_evidence(&mut data, &closed);
+                }
             }
             let entries_read = status.stage_times_error.is_none();
             stage_changes +=
@@ -858,6 +865,23 @@ struct RawClosedOnly {
     closed: Vec<view::ClosureEvidence>,
 }
 
+fn read_retained_closures(
+    tx: &Transaction<'_>,
+    snapshot_id: i64,
+) -> anyhow::Result<Option<Vec<view::ClosureEvidence>>> {
+    let raw: Option<String> = tx
+        .prepare_cached("SELECT raw FROM snapshots WHERE id = ?1")?
+        .query_row([snapshot_id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten();
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let parsed: RawClosedOnly = serde_json::from_str(&raw)
+        .with_context(|| format!("retained raw snapshot {snapshot_id}"))?;
+    Ok(Some(parsed.closed))
+}
+
 fn recover_pre_upgrade_overlap(
     tx: &Transaction<'_>,
     snapshot_id: i64,
@@ -866,17 +890,10 @@ fn recover_pre_upgrade_overlap(
     if data.prs.is_empty() {
         return Ok(false);
     }
-    let raw: Option<String> = tx
-        .prepare_cached("SELECT raw FROM snapshots WHERE id = ?1")?
-        .query_row([snapshot_id], |row| row.get::<_, Option<String>>(0))
-        .optional()?
-        .flatten();
-    let Some(raw) = raw else {
+    let Some(closed) = read_retained_closures(tx, snapshot_id)? else {
         return Ok(false);
     };
-    let parsed: RawClosedOnly = serde_json::from_str(&raw)
-        .with_context(|| format!("retained raw snapshot {snapshot_id}"))?;
-    Ok(view::record_closure_evidence(data, &parsed.closed))
+    Ok(view::record_closure_evidence(data, &closed))
 }
 
 fn load_kept(

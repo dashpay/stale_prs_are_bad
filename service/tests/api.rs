@@ -3399,3 +3399,154 @@ async fn personal_blocks_v2_marks_change_unavailable_when_rollback_erases_snapsh
         "{v2}"
     );
 }
+
+#[tokio::test]
+async fn personal_blocks_v2_recovers_pre_upgrade_merge_present_only_in_incoming_replacement() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+
+    for reopen_3000 in [false, true] {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+
+        // Pre-upgrade Run A (started 07:00Z): #1234 merged at 07:04Z and #3000 closed without
+        // merge at 07:04Z; NEITHER is in Run A's `prs` (both only appear in Run A's `closed`).
+        let mut run_a = snapshot(5);
+        for r in &mut run_a.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        run_a.generated_at = ts("2026-12-15T07:00:00Z");
+        run_a.closed_since = Some(run_a.generated_at - TimeDelta::days(30));
+        run_a
+            .prs
+            .retain(|p| p.key != format!("{PLATFORM}#1234") && p.key != format!("{PLATFORM}#3000"));
+        for person in &mut run_a.people {
+            person.authored.retain(|k| k != &format!("{PLATFORM}#1234"));
+            person.owes.retain(|o| o.pr != format!("{PLATFORM}#3000"));
+        }
+        run_a.closed = vec![
+            ClosedPr {
+                key: format!("{PLATFORM}#1234"),
+                repo: PLATFORM.into(),
+                number: 1234,
+                author: Some("alice".into()),
+                author_id: Some(1001),
+                created_at: ts("2026-04-01T10:00:00Z"),
+                ready_at: Some(ts("2026-04-01T10:00:00Z")),
+                merged_at: Some(ts("2026-12-15T07:04:00Z")),
+                closed_at: ts("2026-12-15T07:04:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: format!("{PLATFORM}#3000"),
+                repo: PLATFORM.into(),
+                number: 3000,
+                author: Some("carol".into()),
+                author_id: Some(2),
+                created_at: ts("2026-04-15T00:00:00Z"),
+                ready_at: Some(ts("2026-04-15T00:00:00Z")),
+                merged_at: None,
+                closed_at: ts("2026-12-15T07:04:00Z"),
+                reviews: vec![],
+            },
+        ];
+        store
+            .import(
+                &run_a,
+                &serde_json::to_string(&run_a).unwrap(),
+                run_a.generated_at,
+            )
+            .unwrap();
+
+        // Simulate a base-writer pre-upgrade `repos` row (closures_reconciled omitted).
+        let conn = rusqlite::Connection::open(&app.db).unwrap();
+        let data_raw: String = conn
+            .query_row("SELECT data FROM repos WHERE repo = ?1", [PLATFORM], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let mut data_val: Value = serde_json::from_str(&data_raw).unwrap();
+        let obj = data_val.as_object_mut().unwrap();
+        for k in [
+            "closures_reconciled",
+            "closed_overlap",
+            "merged_overlap",
+            "closed_overlap_at",
+            "open_observed_at",
+        ] {
+            obj.remove(k);
+        }
+        conn.execute(
+            "UPDATE repos SET data = ?1 WHERE repo = ?2",
+            rusqlite::params![serde_json::to_string(&data_val).unwrap(), PLATFORM],
+        )
+        .unwrap();
+        drop(conn);
+
+        // New writer ingests overlapping healthy Run B (started 07:02Z, empty `closed`) that
+        // STILL lists #1234 and #3000 in `prs` (present only in incoming PRs, not in Run A's prs).
+        let mut run_b = snapshot(5);
+        for r in &mut run_b.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        run_b.generated_at = ts("2026-12-15T07:02:00Z");
+        run_b.closed_since = Some(run_b.generated_at - TimeDelta::days(30));
+        run_b.closed.clear();
+        for p in &mut run_b.prs {
+            if p.key == format!("{PLATFORM}#1234") {
+                p.updated_at = Some(ts("2026-12-15T07:03:00Z"));
+            } else if p.key == format!("{PLATFORM}#3000") {
+                p.updated_at = Some(ts(if reopen_3000 {
+                    "2026-12-15T07:06:00Z"
+                } else {
+                    "2026-12-15T07:03:00Z"
+                }));
+            }
+        }
+        store
+            .import(
+                &run_b,
+                &serde_json::to_string(&run_b).unwrap(),
+                run_b.generated_at,
+            )
+            .unwrap();
+
+        let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(
+            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            "reopen_3000={reopen_3000}: pre-upgrade confirmed merge #1234 absent from prev.prs must still be excluded from incoming prs: {v2_b}"
+        );
+        let expected_owed = if reopen_3000 { "1" } else { "0" };
+        assert_eq!(
+            v2_b["blocks"][0]["rows"][1][1]["text"], expected_owed,
+            "reopen_3000={reopen_3000}: pre-upgrade unmerged closure #3000 absent from prev.prs must respect reopen precedence: {v2_b}"
+        );
+
+        // Once reconciled, a subsequent failed ingest retains Run B's state without replaying a cleared reopen.
+        let mut run_c = run_b.clone();
+        run_c.generated_at = ts("2026-12-15T07:10:00Z");
+        run_c.prs.retain(|p| p.repo != PLATFORM);
+        run_c.repos[0].fetch_error = Some("502 Bad Gateway".into());
+        run_c.repos[0].engine_state_available = false;
+        store
+            .import(
+                &run_c,
+                &serde_json::to_string(&run_c).unwrap(),
+                run_c.generated_at,
+            )
+            .unwrap();
+        let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(v2_c["blocks"][0]["rows"][2][1]["text"], "0", "{v2_c}");
+        assert_eq!(
+            v2_c["blocks"][0]["rows"][1][1]["text"], expected_owed,
+            "{v2_c}"
+        );
+    }
+}
