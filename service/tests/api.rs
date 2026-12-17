@@ -1359,3 +1359,256 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
     assert_eq!(status_e, StatusCode::OK, "{v2_e}");
     assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "1");
 }
+
+#[tokio::test]
+async fn personal_blocks_v2_retains_closures_observed_during_partial_stale_snapshots_until_refresh()
+{
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::{ClosedPr, RepoOut};
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    let repo_row = |db: &std::path::Path, repo: &str| -> Option<(i64, String, Value)> {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT snapshot_id, good_at, data FROM repos WHERE repo = ?1")
+            .unwrap();
+        let mut rows = stmt.query([repo]).unwrap();
+        rows.next().unwrap().map(|row| {
+            let sid: i64 = row.get(0).unwrap();
+            let good_at: String = row.get(1).unwrap();
+            let raw: String = row.get(2).unwrap();
+            (sid, good_at, serde_json::from_str::<Value>(&raw).unwrap())
+        })
+    };
+
+    // Snapshot A: healthy across platform + rust-dashcore; platform#3000 (alice owes)
+    // and platform#1234 (alice's move) are both open and not in `closed`.
+    let mut snap_a = snapshot(5);
+    for r in &mut snap_a.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    snap_a.generated_at = ts("2026-12-16T07:05:00Z");
+    snap_a.closed_since = Some(snap_a.generated_at - TimeDelta::days(30));
+    store
+        .import(
+            &snap_a,
+            &serde_json::to_string(&snap_a).unwrap(),
+            snap_a.generated_at,
+        )
+        .unwrap();
+
+    let (sid_a, good_at_a, data_a) = repo_row(&app.db, PLATFORM).unwrap();
+    let (status_a, v2_a) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_a, StatusCode::OK, "{v2_a}");
+    assert_eq!(v2_a["blocks"][0]["rows"][1][1]["text"], "1");
+    assert_eq!(v2_a["blocks"][0]["rows"][2][1]["text"], "1");
+
+    // Snapshot B: partial success on platform (GitHub data + closed PR #3000, no engine export),
+    // rust-dashcore stays healthy, and a new repo fails on its very first run.
+    let mut snap_b = snap_a.clone();
+    snap_b.generated_at = ts("2026-12-16T08:05:00Z");
+    snap_b.closed_since = Some(snap_b.generated_at - TimeDelta::days(30));
+    for r in &mut snap_b.repos {
+        if r.repo == PLATFORM {
+            r.fetch_error = None;
+            r.engine_state_available = false;
+        }
+    }
+    snap_b.repos.push(RepoOut {
+        repo: "dashpay/new-repo".into(),
+        slot_limit: 2,
+        engine_state_available: false,
+        fetch_error: Some("500 Internal Server Error".into()),
+        stage_times_error: None,
+        closed_error: Some("500 Internal Server Error".into()),
+    });
+    snap_b.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#3000"),
+        repo: PLATFORM.into(),
+        number: 3000,
+        author: Some("carol".into()),
+        author_id: Some(2),
+        created_at: ts("2026-12-10T00:00:00Z"),
+        ready_at: Some(ts("2026-12-10T00:00:00Z")),
+        merged_at: Some(ts("2026-12-16T08:00:00Z")),
+        closed_at: ts("2026-12-16T08:00:00Z"),
+        reviews: vec![],
+    });
+    // Also include a closed PR not in retained data to confirm closed_overlap stays bounded.
+    snap_b.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#99999"),
+        repo: PLATFORM.into(),
+        number: 99999,
+        author: Some("carol".into()),
+        author_id: Some(2),
+        created_at: ts("2026-12-16T07:10:00Z"),
+        ready_at: Some(ts("2026-12-16T07:10:00Z")),
+        merged_at: Some(ts("2026-12-16T07:30:00Z")),
+        closed_at: ts("2026-12-16T07:30:00Z"),
+        reviews: vec![],
+    });
+    store
+        .import(
+            &snap_b,
+            &serde_json::to_string(&snap_b).unwrap(),
+            snap_b.generated_at,
+        )
+        .unwrap();
+
+    let (status_b, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_b, StatusCode::OK, "{v2_b}");
+    assert_eq!(v2_b["blocks"][0]["rows"][1][1]["text"], "0");
+    assert_eq!(v2_b["blocks"][0]["rows"][2][1]["text"], "1");
+    assert!(!v2_b["blocks"].to_string().contains("platform#3000"));
+
+    // Retained platform row must keep Snapshot A's snapshot_id, good_at, prs, people, and status,
+    // while recording only the newly closed retained PR key.
+    let (sid_b, good_at_b, data_b) = repo_row(&app.db, PLATFORM).unwrap();
+    assert_eq!(
+        sid_b, sid_a,
+        "partial snapshot must not advance snapshot_id"
+    );
+    assert_eq!(
+        good_at_b, good_at_a,
+        "partial snapshot must not advance good_at"
+    );
+    assert_eq!(data_b["status"], data_a["status"]);
+    assert_eq!(data_b["prs"], data_a["prs"]);
+    assert_eq!(data_b["people"], data_a["people"]);
+    assert_eq!(
+        data_b["closed_overlap"],
+        serde_json::json!([format!("{PLATFORM}#3000")]),
+        "partial snapshot must persist newly observed retained closure without unretained keys"
+    );
+    assert!(
+        repo_row(&app.db, "dashpay/new-repo").is_none(),
+        "new repo that failed its first run must not create a repos row"
+    );
+    let (_, rust_good_at_b, _) = repo_row(&app.db, "dashpay/rust-dashcore").unwrap();
+    assert_eq!(ts(&rust_good_at_b), snap_b.generated_at);
+
+    // Snapshot C: second partial stale snapshot reports platform#1234 closed WITHOUT repeating #3000.
+    // Both #3000 and #1234 must be retained without advancing good_at.
+    let mut snap_c = snap_b.clone();
+    snap_c.generated_at = ts("2026-12-16T09:05:00Z");
+    snap_c.closed = vec![ClosedPr {
+        key: format!("{PLATFORM}#1234"),
+        repo: PLATFORM.into(),
+        number: 1234,
+        author: Some("alice".into()),
+        author_id: Some(1001),
+        created_at: ts("2026-04-01T10:00:00Z"),
+        ready_at: Some(ts("2026-04-01T10:00:00Z")),
+        merged_at: Some(ts("2026-12-16T09:00:00Z")),
+        closed_at: ts("2026-12-16T09:00:00Z"),
+        reviews: vec![],
+    }];
+    store
+        .import(
+            &snap_c,
+            &serde_json::to_string(&snap_c).unwrap(),
+            snap_c.generated_at,
+        )
+        .unwrap();
+
+    let (sid_c, good_at_c, data_c) = repo_row(&app.db, PLATFORM).unwrap();
+    assert_eq!(sid_c, sid_a);
+    assert_eq!(good_at_c, good_at_a);
+    assert_eq!(
+        data_c["closed_overlap"],
+        serde_json::json!([format!("{PLATFORM}#1234"), format!("{PLATFORM}#3000")])
+    );
+
+    // Snapshot D: complete fetch failure on platform (empty `closed`), new-repo removed,
+    // and raw snapshots purged. Both #3000 and #1234 must stay excluded from v2.
+    let mut snap_d = snap_a.clone();
+    snap_d.generated_at = ts("2026-12-16T10:05:00Z");
+    snap_d.prs.retain(|p| p.repo != PLATFORM);
+    snap_d.closed.clear();
+    for r in &mut snap_d.repos {
+        if r.repo == PLATFORM {
+            r.fetch_error = Some("502 Bad Gateway".into());
+            r.engine_state_available = false;
+        }
+    }
+    store
+        .import(
+            &snap_d,
+            &serde_json::to_string(&snap_d).unwrap(),
+            snap_d.generated_at,
+        )
+        .unwrap();
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    conn.execute("UPDATE snapshots SET raw = NULL", []).unwrap();
+    drop(conn);
+
+    let (status_d, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_d, StatusCode::OK, "{v2_d}");
+    assert_eq!(
+        v2_d["blocks"][0]["rows"][1][1]["text"], "0",
+        "stale fetch without closed list must not restore PR closed during earlier partial snapshot: {v2_d}"
+    );
+    assert_eq!(
+        v2_d["blocks"][0]["rows"][2][1]["text"], "0",
+        "stale fetch without closed list must preserve accumulated partial closures: {v2_d}"
+    );
+    assert!(!v2_d["blocks"].to_string().contains("platform#3000"));
+    assert!(!v2_d["blocks"].to_string().contains("platform#1234"));
+    assert!(!v2_d["text"].as_str().unwrap().contains("platform#3000"));
+    assert!(!v2_d["text"].as_str().unwrap().contains("platform#1234"));
+    let (sid_d, good_at_d, _) = repo_row(&app.db, PLATFORM).unwrap();
+    assert_eq!(sid_d, sid_a);
+    assert_eq!(good_at_d, good_at_a);
+
+    // Legacy endpoints still serve retained platform PRs unchanged.
+    let (_, legacy_json) = get_json(&app, "/api/v1/people/alice").await;
+    assert!(legacy_json["owes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["pr"]["key"] == format!("{PLATFORM}#3000")));
+    let (_, legacy_blocks) = get_json(&app, "/api/v1/people/alice?format=slack-blocks").await;
+    assert!(legacy_blocks["text"]
+        .as_str()
+        .unwrap()
+        .contains("platform#3000"));
+
+    // Snapshot E: healthy refresh on platform where #3000 is reopened (open, not in `closed`)
+    // and #1234 is gone. Stale closure evidence must be superseded and good_at advanced.
+    let mut snap_e = snap_a.clone();
+    snap_e.generated_at = ts("2026-12-16T11:05:00Z");
+    snap_e.closed.clear();
+    snap_e.prs.retain(|p| p.key != format!("{PLATFORM}#1234"));
+    for p in &mut snap_e.people {
+        p.authored.retain(|k| k != &format!("{PLATFORM}#1234"));
+    }
+    let mut store = Store::open(&app.db).unwrap();
+    store
+        .import(
+            &snap_e,
+            &serde_json::to_string(&snap_e).unwrap(),
+            snap_e.generated_at,
+        )
+        .unwrap();
+
+    let (sid_e, good_at_e, data_e) = repo_row(&app.db, PLATFORM).unwrap();
+    assert_ne!(sid_e, sid_a);
+    assert_eq!(ts(&good_at_e), snap_e.generated_at);
+    assert!(data_e.get("closed_overlap").is_none());
+
+    let (status_e, v2_e) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_e, StatusCode::OK, "{v2_e}");
+    assert_eq!(v2_e["blocks"][0]["rows"][1][1]["text"], "1");
+    assert_eq!(v2_e["blocks"][0]["rows"][2][1]["text"], "0");
+    assert!(v2_e["blocks"].to_string().contains("platform#3000"));
+    assert!(!v2_e["blocks"].to_string().contains("platform#1234"));
+    assert_eq!(v2_e["blocks"][1]["elements"].as_array().unwrap().len(), 1);
+}

@@ -70,6 +70,28 @@ pub fn repo_part(d: &Dashboard, status: &RepoOut) -> RepoData {
     }
 }
 
+/// Record any PRs retained in `data.prs` that `d.closed` now reports as closed.
+/// Returns `true` when `data.closed_overlap` changed.
+pub fn record_closed_overlap(data: &mut RepoData, d: &Dashboard) -> bool {
+    if d.closed.is_empty() || data.prs.is_empty() {
+        return false;
+    }
+    let closed_in_snapshot: HashSet<&str> = d.closed.iter().map(|c| c.key.as_str()).collect();
+    let mut next = data.closed_overlap.clone();
+    for pr in &data.prs {
+        if closed_in_snapshot.contains(pr.key.as_str()) {
+            next.push(pr.key.clone());
+        }
+    }
+    next.sort();
+    next.dedup();
+    if next == data.closed_overlap {
+        return false;
+    }
+    data.closed_overlap = next;
+    true
+}
+
 fn person_part(p: &PersonOut, repo: &str) -> Option<PersonOut> {
     let part = PersonOut {
         login: p.login.clone(),
@@ -213,8 +235,9 @@ pub struct View {
     pub repos: Vec<RepoView>,
     pub prs: Vec<PrOut>,
     pub people: Vec<PersonOut>,
-    /// Keys present in both `prs` and `d.closed` when this view was assembled,
-    /// persisted so v2 exclusion survives raw-snapshot retention purges.
+    /// Keys in `prs` reported closed by `d.closed` or by retained stale-repository
+    /// overlap when this view was assembled, persisted so v2 exclusion survives
+    /// raw-snapshot retention purges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_overlap: Vec<String>,
     /// PR keys whose stack metadata was cleared by an `open_lists` overlay push.

@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -1537,17 +1536,21 @@ class PersonalBlocksPilot(unittest.TestCase):
         team_step_run = extract_step_run('Post team Blocks pilot DM to shumkov')
         personal_step_run = extract_step_run('Post personal Blocks pilot DM to shumkov')
 
-        # Create a stub python3 in a temporary bin dir to capture exact CLI args without
-        # touching Slack or the network.
-        stub_dir = Path(self.dir.name) / 'bin'
+        # Create a portable fixed-shell python3 stub inside a spaced directory to capture
+        # exact NUL-delimited CLI args without depending on sys.executable in a shebang.
+        stub_dir = Path(self.dir.name) / 'spaced bin dir'
         stub_dir.mkdir(exist_ok=True)
-        argv_log = Path(self.dir.name) / 'python3_argv.json'
+        log_dir = Path(self.dir.name) / 'spaced log dir'
+        log_dir.mkdir(exist_ok=True)
+        argv_log = log_dir / 'python3 argv.nul'
         stub_py = stub_dir / 'python3'
         stub_py.write_text(
-            f'#!{sys.executable}\n'
-            'import json, os, sys\n'
-            'with open(os.environ["ARGV_LOG"], "w") as f:\n'
-            '    json.dump(sys.argv[1:], f)\n'
+            '#!/bin/sh\n'
+            'if [ "$#" -gt 0 ]; then\n'
+            '  printf \'%s\\0\' "$@" > "$ARGV_LOG"\n'
+            'else\n'
+            '  : > "$ARGV_LOG"\n'
+            'fi\n'
         )
         stub_py.chmod(0o755)
 
@@ -1572,7 +1575,15 @@ class PersonalBlocksPilot(unittest.TestCase):
                 text=True,
                 check=False,
             )
-            invoked = json.loads(argv_log.read_text()) if argv_log.exists() else None
+            if not argv_log.exists():
+                invoked = None
+            else:
+                raw = argv_log.read_bytes()
+                if not raw:
+                    invoked = []
+                else:
+                    self.assertTrue(raw.endswith(b'\0'), raw)
+                    invoked = [part.decode('utf-8') for part in raw[:-1].split(b'\0')]
             return proc.returncode, proc.stdout + proc.stderr, invoked
 
         self.assertEqual(eval_group('schedule'), 'slack-digest')

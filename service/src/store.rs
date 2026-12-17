@@ -388,6 +388,19 @@ impl Store {
                 },
             );
         }
+        // A partial snapshot (e.g. GitHub data fetched without engine verdicts)
+        // keeps the repository's last-good data and `good_at`, but records any
+        // newly observed closures for those retained PRs until a healthy refresh.
+        for status in d.repos.iter().filter(|r| !view::is_good(r)) {
+            if let Some(entry) = kept.get_mut(&status.repo) {
+                if view::record_closed_overlap(&mut entry.data, d) {
+                    tx.execute(
+                        "UPDATE repos SET data = ?1 WHERE repo = ?2",
+                        params![serde_json::to_string(&entry.data)?, status.repo],
+                    )?;
+                }
+            }
+        }
         // Every snapshot lists every governed repository; one it no longer
         // lists has left the registry, and its data goes with it.
         let listed: HashSet<&str> = d.repos.iter().map(|r| r.repo.as_str()).collect();
@@ -1892,6 +1905,133 @@ mod tests {
             count(&db, "SELECT count(*) FROM snapshots"),
             2,
             "metadata stays"
+        );
+    }
+
+    #[test]
+    fn partial_stale_closures_persist_without_advancing_good_at_and_respect_repo_boundaries() {
+        use pr_hygiene::dashboard::ClosedPr;
+
+        let mut db = db();
+        let mut snap_a = snapshot(5);
+        for r in &mut snap_a.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        ingest(&mut db, &snap_a);
+
+        let read_repo = |db: &Db, repo: &str| -> Option<(i64, String, RepoData)> {
+            let mut stmt = db
+                .store
+                .conn
+                .prepare("SELECT snapshot_id, good_at, data FROM repos WHERE repo = ?1")
+                .unwrap();
+            let mut rows = stmt.query([repo]).unwrap();
+            rows.next().unwrap().map(|row| {
+                let sid: i64 = row.get(0).unwrap();
+                let good_at: String = row.get(1).unwrap();
+                let raw: String = row.get(2).unwrap();
+                (sid, good_at, serde_json::from_str(&raw).unwrap())
+            })
+        };
+
+        let (sid_a, good_a, data_a) = read_repo(&db, PLATFORM).unwrap();
+        let (_, rust_good_a, _) = read_repo(&db, "dashpay/rust-dashcore").unwrap();
+        assert!(data_a.closed_overlap.is_empty());
+
+        // Rejected NotNewer partial snapshot must never mutate retained repos.data.
+        let mut stale_older = snap_a.clone();
+        for r in &mut stale_older.repos {
+            if r.repo == PLATFORM {
+                r.engine_state_available = false;
+            }
+        }
+        stale_older.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#3000"),
+            repo: PLATFORM.into(),
+            number: 3000,
+            author: Some("carol".into()),
+            author_id: Some(2),
+            created_at: snap_a.generated_at,
+            ready_at: Some(snap_a.generated_at),
+            merged_at: Some(snap_a.generated_at),
+            closed_at: snap_a.generated_at,
+            reviews: vec![],
+        });
+        assert!(matches!(
+            ingest(&mut db, &stale_older),
+            Outcome::NotNewer { .. }
+        ));
+        assert!(read_repo(&db, PLATFORM)
+            .unwrap()
+            .2
+            .closed_overlap
+            .is_empty());
+
+        // Accepted partial snapshot on platform records retained #3000 (ignoring unretained #99999
+        // and healthy rust-dashcore closures) without changing snapshot_id, good_at, prs, or people.
+        let mut snap_b = stale_older.clone();
+        snap_b.generated_at = snap_a.generated_at + minutes(60);
+        snap_b.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#99999"),
+            repo: PLATFORM.into(),
+            number: 99999,
+            author: Some("carol".into()),
+            author_id: Some(2),
+            created_at: snap_b.generated_at,
+            ready_at: Some(snap_b.generated_at),
+            merged_at: Some(snap_b.generated_at),
+            closed_at: snap_b.generated_at,
+            reviews: vec![],
+        });
+        snap_b.closed.push(ClosedPr {
+            key: "dashpay/rust-dashcore#102".into(),
+            repo: "dashpay/rust-dashcore".into(),
+            number: 102,
+            author: Some("alice".into()),
+            author_id: Some(1001),
+            created_at: snap_b.generated_at,
+            ready_at: Some(snap_b.generated_at),
+            merged_at: Some(snap_b.generated_at),
+            closed_at: snap_b.generated_at,
+            reviews: vec![],
+        });
+        ingest(&mut db, &snap_b);
+
+        let (sid_b, good_b, data_b) = read_repo(&db, PLATFORM).unwrap();
+        assert_eq!(sid_b, sid_a);
+        assert_eq!(good_b, good_a);
+        assert_eq!(data_b.prs, data_a.prs);
+        assert_eq!(data_b.people, data_a.people);
+        assert_eq!(data_b.status, data_a.status);
+        assert_eq!(data_b.closed_overlap, vec![format!("{PLATFORM}#3000")]);
+        let (_, rust_good_b, rust_data_b) = read_repo(&db, "dashpay/rust-dashcore").unwrap();
+        assert_ne!(rust_good_b, rust_good_a);
+        assert_eq!(
+            rust_data_b.closed_overlap,
+            vec!["dashpay/rust-dashcore#102".to_string()]
+        );
+
+        // Removing rust-dashcore from a later snapshot deletes its repos row while keeping
+        // platform's stale closed_overlap intact across a fetch error.
+        let mut snap_c = snap_b.clone();
+        snap_c.generated_at = snap_b.generated_at + minutes(60);
+        snap_c.closed.clear();
+        snap_c.repos.retain(|r| r.repo == PLATFORM);
+        snap_c.prs.retain(|p| p.repo == PLATFORM);
+        snap_c.repos[0].fetch_error = Some("502".into());
+        snap_c.repos[0].engine_state_available = false;
+        ingest(&mut db, &snap_c);
+
+        assert!(read_repo(&db, "dashpay/rust-dashcore").is_none());
+        let (sid_c, good_c, data_c) = read_repo(&db, PLATFORM).unwrap();
+        assert_eq!(sid_c, sid_a);
+        assert_eq!(good_c, good_a);
+        assert_eq!(data_c.closed_overlap, vec![format!("{PLATFORM}#3000")]);
+        assert_eq!(
+            db.reader.view().unwrap().unwrap().closed_overlap,
+            vec![format!("{PLATFORM}#3000")]
         );
     }
 }
