@@ -360,10 +360,21 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
 
-        let mut kept = load_kept(&tx)?;
+        let (mut kept, kept_snapshots) = load_kept(&tx)?;
         let mut stage_changes = 0;
         for status in d.repos.iter().filter(|r| view::is_good(r)) {
-            let data = view::repo_part(d, status);
+            let mut data = view::repo_part(d, status);
+            if let Some(prev) = kept.get_mut(&status.repo) {
+                if let Some(&prev_sid) = kept_snapshots.get(&status.repo) {
+                    if prev.data.closed_overlap.is_empty()
+                        && (status.closed_error.is_some()
+                            || data.prs.iter().any(|pr| !view::github_open_observed(pr)))
+                    {
+                        let _ = recover_pre_upgrade_overlap(&tx, prev_sid, &mut prev.data)?;
+                    }
+                }
+                view::carry_forward_closed_overlap(&mut data, &prev.data);
+            }
             let entries_read = status.stage_times_error.is_none();
             stage_changes +=
                 record_stage_changes(&tx, id, d.generated_at, &data.prs, entries_read)?;
@@ -390,10 +401,19 @@ impl Store {
         }
         // A partial snapshot (e.g. GitHub data fetched without engine verdicts)
         // keeps the repository's last-good data and `good_at`, but records any
-        // newly observed closures for those retained PRs until a healthy refresh.
+        // newly observed closures for those retained PRs (and recovers any
+        // pre-upgrade overlap from the retained row's raw snapshot while still
+        // retained) until a healthy refresh supersedes them.
         for status in d.repos.iter().filter(|r| !view::is_good(r)) {
             if let Some(entry) = kept.get_mut(&status.repo) {
-                if view::record_closed_overlap(&mut entry.data, d) {
+                let mut changed = false;
+                if entry.data.closed_overlap.is_empty() {
+                    if let Some(&prev_sid) = kept_snapshots.get(&status.repo) {
+                        changed |= recover_pre_upgrade_overlap(&tx, prev_sid, &mut entry.data)?;
+                    }
+                }
+                changed |= view::record_closed_overlap(&mut entry.data, d);
+                if changed {
                     tx.execute(
                         "UPDATE repos SET data = ?1 WHERE repo = ?2",
                         params![serde_json::to_string(&entry.data)?, status.repo],
@@ -821,20 +841,52 @@ pub struct Purged {
     pub speed_inputs: usize,
 }
 
-fn load_kept(tx: &Transaction<'_>) -> anyhow::Result<HashMap<String, Kept>> {
-    let mut stmt = tx.prepare("SELECT repo, good_at, data FROM repos")?;
+#[derive(serde::Deserialize)]
+struct RawClosedOnly {
+    #[serde(default)]
+    closed: Vec<view::ClosureEvidence>,
+}
+
+fn recover_pre_upgrade_overlap(
+    tx: &Transaction<'_>,
+    snapshot_id: i64,
+    data: &mut RepoData,
+) -> anyhow::Result<bool> {
+    if data.prs.is_empty() {
+        return Ok(false);
+    }
+    let raw: Option<String> = tx
+        .prepare_cached("SELECT raw FROM snapshots WHERE id = ?1")?
+        .query_row([snapshot_id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten();
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    let parsed: RawClosedOnly = serde_json::from_str(&raw)
+        .with_context(|| format!("retained raw snapshot {snapshot_id}"))?;
+    Ok(view::record_closure_evidence(data, &parsed.closed))
+}
+
+fn load_kept(
+    tx: &Transaction<'_>,
+) -> anyhow::Result<(HashMap<String, Kept>, HashMap<String, i64>)> {
+    let mut stmt = tx.prepare("SELECT repo, snapshot_id, good_at, data FROM repos")?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
+            row.get::<_, i64>(1)?,
             row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
         ))
     })?;
     let mut kept = HashMap::new();
+    let mut snapshots = HashMap::new();
     for row in rows {
-        let (repo, good_at, data) = row?;
+        let (repo, snapshot_id, good_at, data) = row?;
         let data: RepoData =
             serde_json::from_str(&data).with_context(|| format!("kept data of {repo}"))?;
+        snapshots.insert(repo.clone(), snapshot_id);
         kept.insert(
             repo,
             Kept {
@@ -843,7 +895,7 @@ fn load_kept(tx: &Transaction<'_>) -> anyhow::Result<HashMap<String, Kept>> {
             },
         );
     }
-    Ok(kept)
+    Ok((kept, snapshots))
 }
 
 /// A row when a PR is first seen, or seen in another stage or engine state,
@@ -1040,6 +1092,37 @@ impl Reader {
             .query_row([id], |row| row.get::<_, Option<String>>(0))
             .optional()?
             .flatten())
+    }
+
+    /// For each stale repository in a view, fetch its retained raw snapshot
+    /// JSON when the stored `repos` row still matches that view's `data_as_of`
+    /// and predates `before_version`. Returns `(repo, snapshot_id, raw)` rows.
+    pub fn stale_repo_raw_snapshots(
+        &self,
+        stale_repos: &[(&str, DateTime<Utc>)],
+        before_version: i64,
+    ) -> anyhow::Result<Vec<(String, i64, String)>> {
+        if stale_repos.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT r.snapshot_id, s.raw
+             FROM repos r
+             JOIN snapshots s ON s.id = r.snapshot_id
+             WHERE r.repo = ?1 AND r.snapshot_id < ?2 AND r.good_at = ?3 AND s.raw IS NOT NULL",
+        )?;
+        let mut out = vec![];
+        for &(repo, data_as_of) in stale_repos {
+            let row: Option<(i64, String)> = stmt
+                .query_row(params![repo, before_version, ts(data_as_of)], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            if let Some((snapshot_id, raw)) = row {
+                out.push((repo.to_string(), snapshot_id, raw));
+            }
+        }
+        Ok(out)
     }
 
     /// Every verdict pushed and every repository's open list.
