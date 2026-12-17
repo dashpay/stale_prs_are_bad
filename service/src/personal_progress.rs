@@ -1074,6 +1074,7 @@ pub(crate) fn personal_blocks_v2(
     footer_blocks.push(text_block(&page_link));
 
     let foot_text = format!("{notes}{foot_link}");
+    let has_qualifying_work = lists.lists.iter().any(|l| !l.items.is_empty());
     let has_stacks = lists
         .lists
         .iter()
@@ -1133,7 +1134,11 @@ pub(crate) fn personal_blocks_v2(
         blocks
     };
     let text = bound_fallback_text(&text, &page_link);
-    json!({"blocks": blocks, "text": text})
+    json!({
+        "blocks": blocks,
+        "text": text,
+        "has_qualifying_work": has_qualifying_work,
+    })
 }
 
 /// Recompute v2 review-slot counts for repositories where `closed_keys`
@@ -2666,5 +2671,80 @@ mod tests {
                 "unaffected repo slot line must stay intact: {rendered}"
             );
         }
+    }
+
+    #[test]
+    fn has_qualifying_work_reflects_closure_filtered_lists() {
+        use pr_hygiene::dashboard::ClosedPr;
+
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        d.closed_since = Some(d.generated_at - TimeDelta::days(30));
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+
+        let mut closed_queued = sample_pr(&template, PLATFORM, 910);
+        closed_queued.author = Some("alice".into());
+        closed_queued.stage = Stage::Queued;
+        closed_queued.slot_occupied = Some(false);
+
+        let mut open_draft = sample_pr(&template, PLATFORM, 911);
+        open_draft.author = Some("alice".into());
+        open_draft.stage = Stage::Draft;
+
+        d.prs = vec![closed_queued.clone(), open_draft.clone()];
+        d.closed = vec![ClosedPr {
+            key: closed_queued.key.clone(),
+            repo: PLATFORM.into(),
+            number: 910,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T08:00:00Z"),
+            ready_at: Some(ts("2026-12-10T08:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:59:00Z")),
+            closed_at: ts("2026-12-16T07:59:00Z"),
+            reviews: vec![],
+        }];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored = vec![closed_queued.key.clone(), open_draft.key.clone()];
+
+        let view = build_view(&d, 1);
+        let person = view.person("alice").unwrap();
+        let closed_only =
+            personal_blocks_v2(&view, person, &history_from(Some(&d), None, None), BOARD);
+        assert_v2_invariants(&closed_only);
+        assert_eq!(
+            closed_only["has_qualifying_work"],
+            json!(false),
+            "closing the only queued PR leaves zero qualifying work: {closed_only}"
+        );
+
+        // Positive control: an open queued PR keeps has_qualifying_work true.
+        let mut open_queued = sample_pr(&template, PLATFORM, 912);
+        open_queued.author = Some("alice".into());
+        open_queued.stage = Stage::Queued;
+        open_queued.slot_occupied = Some(false);
+        d.prs.push(open_queued.clone());
+        d.people
+            .iter_mut()
+            .find(|p| p.login == "alice")
+            .unwrap()
+            .authored
+            .push(open_queued.key.clone());
+
+        let view_pos = build_view(&d, 2);
+        let person_pos = view_pos.person("alice").unwrap();
+        let positive = personal_blocks_v2(
+            &view_pos,
+            person_pos,
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&positive);
+        assert_eq!(
+            positive["has_qualifying_work"],
+            json!(true),
+            "open queued PR must report qualifying work: {positive}"
+        );
     }
 }

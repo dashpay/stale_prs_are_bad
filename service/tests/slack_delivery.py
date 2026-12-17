@@ -396,7 +396,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # Regular scheduled delivery with PR_REVIEW_SLACK_DM_BLOCKS=true sends personal
 # Blocks v2 to eligible due non-shumkov recipients and skips users with no
-# owed/waiting/authored moves even when their v2 endpoint reports merged work.
+# owed/waiting/authored moves — including when a retained queued PR in legacy
+# JSON is already superseded by reconciled closure evidence in v2.
 sched_posts = []
 
 
@@ -412,22 +413,42 @@ def sched_transport(method, url, headers, body=None):
 
 with tempfile.TemporaryDirectory() as tmp:
     config = Path(tmp) / 'slack.json'
+    summary_path = Path(tmp) / 'summary.md'
     config.write_text(json.dumps({
         'channel_id': 'CTEAM',
-        'users': {'alice': 'UALICE', 'idleuser': 'UIDLEUSER', 'lklimek': None},
+        'users': {
+            'alice': 'UALICE',
+            'idleuser': 'UIDLEUSER',
+            'stalequeued': 'USTALEQUEUED',
+            'lklimek': None,
+        },
     }))
     status = poster['main'](
         ['--send', '--service', service],
         http=sched_transport,
         config=config,
-        env={'PR_REVIEW_SLACK_DM_BLOCKS': 'true', 'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic'},
+        env={
+            'PR_REVIEW_SLACK_DM_BLOCKS': 'true',
+            'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic',
+            'GITHUB_STEP_SUMMARY': str(summary_path),
+        },
         now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
     )
     assert status == 0
     idle_v2 = json.loads(answers['/api/v1/people/idleuser?format=slack-blocks-v2'])
     assert '1 of your PRs merged.' in idle_v2['blocks'][1]['elements'][0]['text']
+    assert idle_v2['has_qualifying_work'] is False
+    stale_json = json.loads(answers['/api/v1/people/stalequeued'])
+    assert [p['stage'] for p in stale_json['authored']] == ['queued']
+    stale_v2 = json.loads(answers['/api/v1/people/stalequeued?format=slack-blocks-v2'])
+    assert stale_v2['has_qualifying_work'] is False
+    alice_v2 = json.loads(answers['/api/v1/people/alice?format=slack-blocks-v2'])
+    assert alice_v2['has_qualifying_work'] is True
     channels = [p['channel'] for p in sched_posts]
-    assert channels == ['CTEAM', 'UALICE'], f'idleuser and opt-out must not receive a DM: {channels}'
+    assert channels == ['CTEAM', 'UALICE'], (
+        f'idleuser, stalequeued, and opt-out must not receive a DM while alice does: {channels}'
+    )
+    assert '| stalequeued | skipped: nothing owed or waiting |' in summary_path.read_text()
     alice_dm = sched_posts[1]
     assert alice_dm['blocks'][0]['type'] == 'table'
     assert [cell['text'] for cell in alice_dm['blocks'][0]['rows'][0]] == ['Your PRs', 'Now', 'Change']
@@ -435,6 +456,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(b['type'] != 'divider' for b in walk(alice_dm['blocks']))
     assert alice_dm['text'].startswith('*Your PRs*\nOpen on board: ')
     assert 'Good morning' not in alice_dm['text']
+    assert 'has_qualifying_work' not in alice_dm
+
+    # Manual --only stalequeued still delivers even when v2 reports no qualifying work.
+    sched_posts.clear()
+    status = poster['main'](
+        ['--send', '--only', 'stalequeued', '--service', service],
+        http=sched_transport,
+        config=config,
+        env={'PR_REVIEW_SLACK_DM_BLOCKS': 'true', 'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic'},
+        now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
+    )
+    assert status == 0
+    assert [p['channel'] for p in sched_posts] == ['USTALEQUEUED', 'USTALEQUEUED']
+    assert sched_posts[1]['blocks'][0]['type'] == 'table'
+    assert 'has_qualifying_work' not in sched_posts[1]
 
     # Rollback: unsetting or setting PR_REVIEW_SLACK_DM_BLOCKS=false reverts
     # scheduled personal DMs to plain text while keeping native team Blocks.
@@ -448,7 +484,7 @@ with tempfile.TemporaryDirectory() as tmp:
             now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
         )
         assert status == 0
-        assert [p['channel'] for p in sched_posts] == ['CTEAM', 'UALICE']
+        assert [p['channel'] for p in sched_posts] == ['CTEAM', 'UALICE', 'USTALEQUEUED']
         assert 'blocks' in sched_posts[0]
         assert 'blocks' not in sched_posts[1]
         assert 'Good morning, alice!' in sched_posts[1]['text']

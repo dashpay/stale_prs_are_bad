@@ -675,9 +675,23 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     idle_user.login = "idleuser".into();
     idle_user.owes.clear();
     idle_user.authored.clear();
+    let mut stale_queued_pr = template.clone();
+    stale_queued_pr.key = format!("{PLATFORM}#9998");
+    stale_queued_pr.number = 9998;
+    stale_queued_pr.author = Some("stalequeued".into());
+    stale_queued_pr.stage = pr_hygiene::dashboard::Stage::Queued;
+    stale_queued_pr.slot_occupied = Some(false);
+    stale_queued_pr.since = Some(data.generated_at - chrono::TimeDelta::hours(4));
+    data.prs.push(stale_queued_pr.clone());
+    let mut stale_queued = alice.clone();
+    stale_queued.login = "stalequeued".into();
+    stale_queued.owes.clear();
+    stale_queued.authored = vec![stale_queued_pr.key.clone()];
+    stale_queued.review_slots.clear();
     data.people
         .retain(|p| !p.login.eq_ignore_ascii_case("shumkov"));
-    data.people.extend([short, busy, solo, shumkov, idle_user]);
+    data.people
+        .extend([short, busy, solo, shumkov, idle_user, stale_queued]);
     // Seed a comparable prior morning snapshot and one in-window merge for idleuser
     // so v2 reports nonzero merged progress while the scheduled sender still skips them.
     {
@@ -722,6 +736,20 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
             closed_at: ts("2026-12-15T15:00:00Z"),
             reviews: vec![],
         });
+        // Confirm closure for stalequeued's sole retained queued PR so legacy JSON
+        // still admits stalequeued while v2 excludes the PR and reports no qualifying work.
+        data.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#9998"),
+            repo: PLATFORM.into(),
+            number: 9998,
+            author: Some("stalequeued".into()),
+            author_id: Some(78),
+            created_at: ts("2026-12-14T10:00:00Z"),
+            ready_at: Some(ts("2026-12-14T10:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:04:00Z")),
+            closed_at: ts("2026-12-16T07:04:00Z"),
+            reviews: vec![],
+        });
         store
             .import(
                 &data,
@@ -738,6 +766,9 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         "/api/v1/people/shumkov?format=slack-blocks-v2".into(),
         "/api/v1/people/idleuser".into(),
         "/api/v1/people/idleuser?format=slack-blocks-v2".into(),
+        "/api/v1/people/stalequeued".into(),
+        "/api/v1/people/stalequeued?format=slack".into(),
+        "/api/v1/people/stalequeued?format=slack-blocks-v2".into(),
     ];
     for login in ["alice", "short", "busy", "newcomer", "solo"] {
         paths.push(format!("/api/v1/people/{login}"));

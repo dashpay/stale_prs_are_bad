@@ -518,8 +518,8 @@ class Run(unittest.TestCase):
             'blocks 503 legacy down', 'blocks timeout legacy down',
             'invalid_blocks', 'invalid_blocks_format', 'msg_blocks_too_long',
             'timeout', 'slack incomplete read', 'ratelimited', 'slack http 500',
-            'unparseable json', 'malformed digest', 'invalid divider', 'wrong table',
-            'text over 3900', 'service 404',
+            'unparseable json', 'malformed digest', 'bad qualifying type', 'invalid divider',
+            'wrong table', 'text over 3900', 'service 404',
         ):
             with self.subTest(error=error):
                 class Mixed(Fake):
@@ -542,6 +542,10 @@ class Run(unittest.TestCase):
                                 return 200, b'{"text":'
                             if error == 'malformed digest':
                                 return 200, b'{}'
+                            if error == 'bad qualifying type':
+                                bad = json.loads(json.dumps(v2))
+                                bad['has_qualifying_work'] = 'false'
+                                return 200, json.dumps(bad).encode()
                             if error == 'invalid divider':
                                 bad = json.loads(json.dumps(v2))
                                 bad['blocks'].append({'type': 'divider'})
@@ -658,6 +662,109 @@ class Run(unittest.TestCase):
             self.summary.read_text(),
         )
         self.assertIn('alice', out)
+
+    def test_scheduled_v2_skips_stale_queued_with_no_qualifying_work_and_preserves_compat_and_pilot(self):
+        v2 = valid_personal_v2_payload()
+
+        class V2Eligibility(Fake):
+            def __call__(self, method, url, headers, body=None):
+                if url == SERVICE + '/api/v1/people/stalequeued?format=slack-blocks-v2':
+                    self.calls.append((method, url, headers, body))
+                    return 200, json.dumps({**v2, 'has_qualifying_work': False}).encode()
+                if url == SERVICE + '/api/v1/people/alice?format=slack-blocks-v2':
+                    self.calls.append((method, url, headers, body))
+                    return 200, json.dumps({**v2, 'has_qualifying_work': True}).encode()
+                if url == SERVICE + '/api/v1/people/oldv2?format=slack-blocks-v2':
+                    self.calls.append((method, url, headers, body))
+                    # Older v2 service without explicit eligibility omits has_qualifying_work.
+                    return 200, json.dumps(v2).encode()
+                return super().__call__(method, url, headers, body)
+
+        people = {
+            'alice': person(owes=['dashpay/platform#1']),
+            'idle': person(),
+            'oldv2': person(authored=[('dashpay/platform#2', 'queued')]),
+            'stalequeued': person(authored=[('dashpay/platform#3', 'queued')]),
+        }
+        users = {
+            'alice': 'U0ALICE',
+            'idle': 'U0IDLE',
+            'oldv2': 'U0OLDV2',
+            'stalequeued': 'U0STALEQUEUED',
+        }
+        tz = {uid: 3600 for uid in users.values()}
+        fake = V2Eligibility(people, tz=tz)
+        code, _ = self.main(fake, ['--send'], users=users, blocks=True)
+        self.assertEqual(code, 0)
+        posts = fake.posts()
+        # Channel + alice (positive control) + oldv2 (back-compat); zero posts for stalequeued or idle.
+        self.assertEqual([p['channel'] for p in posts], ['C0123', 'U0ALICE', 'U0OLDV2'])
+        for dm in posts[1:]:
+            self.assertNotIn('has_qualifying_work', dm)
+        summary = self.summary.read_text()
+        self.assertIn('| stalequeued | skipped: nothing owed or waiting |', summary)
+        self.assertIn('| idle | skipped: nothing owed or waiting |', summary)
+        self.assertIn('| alice | sent |', summary)
+        self.assertIn('| oldv2 | sent |', summary)
+        # Idle users never fetch ?format=slack-blocks-v2 (no extra scheduler-wide work).
+        urls = [c[1] for c in fake.calls]
+        self.assertNotIn(SERVICE + '/api/v1/people/idle?format=slack-blocks-v2', urls)
+
+        # Scheduled dry run also skips stalequeued without previewing an empty digest.
+        dry_fake = V2Eligibility(people, tz=tz)
+        self.summary.write_text('')
+        code, _ = self.main(dry_fake, [], users=users, blocks=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(dry_fake.posts(), [])
+        dry_summary = self.summary.read_text()
+        self.assertIn('| stalequeued | skipped: nothing owed or waiting |', dry_summary)
+        self.assertNotIn('### stalequeued', dry_summary)
+        self.assertIn('### alice', dry_summary)
+
+        # Manual --only stalequeued still delivers even when has_qualifying_work is False.
+        only_fake = V2Eligibility(people, tz=tz)
+        self.summary.write_text('')
+        code, _ = self.main(
+            only_fake,
+            ['--send', '--only', 'stalequeued'],
+            users=users,
+            channel=None,
+            blocks=True,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual([p['channel'] for p in only_fake.posts()], ['U0STALEQUEUED', 'U0STALEQUEUED'])
+        self.assertNotIn('has_qualifying_work', only_fake.posts()[1])
+
+        # Manual --personal-blocks-pilot still delivers when has_qualifying_work is False.
+        pilot_posts = []
+
+        def pilot_http(method, url, headers, body=None):
+            if url == SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2':
+                return 200, json.dumps({**v2, 'has_qualifying_work': False}).encode()
+            if url.endswith('/chat.postMessage'):
+                sent = json.loads(body)
+                pilot_posts.append(sent)
+                return 200, json.dumps({
+                    'ok': True,
+                    'channel': 'DSHUMKOV1',
+                    'ts': '1700000000.000100',
+                    'message': {'blocks': sent['blocks']},
+                }).encode()
+            raise AssertionError(f'unexpected URL {url}')
+
+        artifact = Path(self.dir.name) / 'pilot-v2.json'
+        out = io.StringIO()
+        with mock.patch('sys.stdout', out):
+            code = digest.main(
+                ['--service', SERVICE, '--personal-blocks-pilot', '--send', '--pilot-artifact', str(artifact)],
+                env={'GITHUB_STEP_SUMMARY': str(self.summary), 'PR_REVIEW_SLACK_BOT_TOKEN': TOKEN},
+                http=pilot_http,
+                now=MONDAY_08,
+                config=self.config(None, {'shumkov': 'U8S925N3E'}),
+            )
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(len(pilot_posts), 1)
+        self.assertNotIn('has_qualifying_work', pilot_posts[0])
 
     def test_each_message_is_sent_inert(self):
         fake = Fake({'alice': person(owes=['dashpay/platform#1'])})
