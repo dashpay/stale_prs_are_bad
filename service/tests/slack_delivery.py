@@ -99,23 +99,41 @@ for post in posts:
             assert len(block['title']['text']) <= 150
             assert all(c['type'] != 'container' for c in block['child_blocks'])
 
+for personal_post in (dm, busy, newcomer, short, solo):
+    p_blocks = personal_post['blocks']
+    assert p_blocks[0]['type'] == 'table'
+    assert [cell['text'] for cell in p_blocks[0]['rows'][0]] == ['Your PRs', 'Now', 'Change']
+    assert [row[0]['text'] for row in p_blocks[0]['rows'][1:]] == [
+        'Open on board', 'Awaiting review', 'Overdue PRs',
+    ]
+    assert p_blocks[1]['type'] == 'context'
+    assert all(b['type'] != 'divider' for b in walk(p_blocks))
+    assert sum(b['type'] == 'table' for b in walk(p_blocks)) == 1
+    assert len(personal_post['text']) <= 3900
+    assert personal_post['text'].startswith('*Your PRs*\nOpen on board: ')
+    assert 'Good morning' not in personal_post['text']
+
 blocks = dm['blocks']
-overflow, = [b for b in blocks if b.get('is_collapsible')]
+assert blocks[2]['type'] == 'section' and block_text(blocks[2]).startswith('*Best next action*\n')
+assert rows([blocks[2]]) == [10], 'standalone #10 must beat stacked #11 whose lower layers are unmerged'
+assert blocks[3]['type'] == 'context'
+list_blocks = blocks[4:]
+overflow, = [b for b in list_blocks if b.get('is_collapsible')]
 assert overflow['title']['text'] == '8 more reviews'
 assert overflow['width'] == 'standard' and overflow['default_collapsed']
-stack, = [b for b in blocks if b.get('is_collapsible') is False]
+stack, = [b for b in list_blocks if b.get('is_collapsible') is False]
 assert stack['title']['text'] == 'platform stack #6913 · 7 layers'
 assert rows([stack]) == [11, 9]
 assert [b['type'] for b in stack['child_blocks']] == ['section', 'context'] * 2
 assert 'Layer 7' in block_text(stack['child_blocks'][0])
 assert 'Layer 6' in block_text(stack['child_blocks'][2])
-sibling = blocks.index(stack) + 1
-assert rows(blocks[sibling:sibling + 2]) == [10]
-assert blocks[sibling + 1]['type'] == 'context'
-assert sum(b['type'] == 'divider' for b in blocks) >= 3
+sibling = list_blocks.index(stack) + 1
+assert rows(list_blocks[sibling:sibling + 2]) == [10]
+assert list_blocks[sibling + 1]['type'] == 'context'
+assert all(b['type'] != 'divider' for b in walk(blocks))
 assert 'Waiting on others (0)' in dm['text']
-assert rows(blocks, False) == [11, 9, 10, 1234]
-assert rows(blocks, True) == [11, 9, 10, 8, 7, 6, 5, 4, 3, 2, 1, 1234]
+assert rows(list_blocks, False) == [11, 9, 10, 1234]
+assert rows(list_blocks, True) == [11, 9, 10, 8, 7, 6, 5, 4, 3, 2, 1, 1234]
 assert dm['text'].count('stack #6913') == 1
 assert '7 layers' in dm['text']
 assert 'Layer 7' in dm['text'] and 'stack #6913' not in short['text']
@@ -376,9 +394,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert art['receipt']['channel'] == 'DSHUMKOV2'
     assert art['receipt']['confirmed_blocks'] is True
 
-# Regular scheduled delivery with PR_REVIEW_SLACK_DM_BLOCKS=true keeps legacy
-# v1 personal layout and skips users with no owed/waiting/authored moves even
-# though their v2 endpoint exists.
+# Regular scheduled delivery with PR_REVIEW_SLACK_DM_BLOCKS=true sends personal
+# Blocks v2 to eligible due non-shumkov recipients and skips users with no
+# owed/waiting/authored moves even when their v2 endpoint reports merged work.
 sched_posts = []
 
 
@@ -410,5 +428,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert '1 of your PRs merged.' in idle_v2['blocks'][1]['elements'][0]['text']
     channels = [p['channel'] for p in sched_posts]
     assert channels == ['CTEAM', 'UALICE'], f'idleuser and opt-out must not receive a DM: {channels}'
-    assert sched_posts[1]['blocks'][0]['type'] == 'section'
-    assert sched_posts[1]['blocks'][0]['text']['text'].startswith('*Good morning, alice!*')
+    alice_dm = sched_posts[1]
+    assert alice_dm['blocks'][0]['type'] == 'table'
+    assert [cell['text'] for cell in alice_dm['blocks'][0]['rows'][0]] == ['Your PRs', 'Now', 'Change']
+    assert alice_dm['blocks'][1]['type'] == 'context'
+    assert all(b['type'] != 'divider' for b in walk(alice_dm['blocks']))
+    assert alice_dm['text'].startswith('*Your PRs*\nOpen on board: ')
+    assert 'Good morning' not in alice_dm['text']
+
+    # Rollback: unsetting or setting PR_REVIEW_SLACK_DM_BLOCKS=false reverts
+    # scheduled personal DMs to plain text while keeping native team Blocks.
+    for env_override in ({}, {'PR_REVIEW_SLACK_DM_BLOCKS': 'false'}):
+        sched_posts.clear()
+        status = poster['main'](
+            ['--send', '--service', service],
+            http=sched_transport,
+            config=config,
+            env={'PR_REVIEW_SLACK_BOT_TOKEN': 'synthetic', **env_override},
+            now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
+        )
+        assert status == 0
+        assert [p['channel'] for p in sched_posts] == ['CTEAM', 'UALICE']
+        assert 'blocks' in sched_posts[0]
+        assert 'blocks' not in sched_posts[1]
+        assert 'Good morning, alice!' in sched_posts[1]['text']

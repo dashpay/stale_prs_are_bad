@@ -215,23 +215,45 @@ class Poster:
         except ValueError:
             raise Failed(f'the service answered {path} with malformed JSON') from None
 
+    def _parse_personal_blocks_v2(self, body):
+        try:
+            data = json.loads(body)
+        except ValueError:
+            raise Failed('the service answered with malformed JSON') from None
+        if not (isinstance(data, dict) and isinstance(data.get('text'), str)
+                and data['text'] and isinstance(data.get('blocks'), list)):
+            raise Failed('the service answered with a malformed personal Blocks v2 digest')
+        validate_personal_v2_blocks(data['blocks'], data['text'])
+        return data['text'], data['blocks']
+
     def personal_message(self, path):
-        if self.dm_blocks:
-            # An older service rejects the unknown format before reading the view.
-            status, body = self.get(path + '?format=slack-blocks')
+        """Fetch the personal Blocks v2 digest when enabled, falling back once to
+        plain text on HTTP 400, 5xx, or pre-post fetch error."""
+        if not self.dm_blocks:
+            return self.text(path + '?format=slack'), [], None
+        endpoint = path + '?format=slack-blocks-v2'
+        try:
+            status, body = self.get(endpoint)
+        except Failed as fetch_err:
+            primary_err = str(fetch_err)
+            reason = f'slack-blocks-v2 fetch failed ({primary_err})'
+        else:
             if status == 200:
-                try:
-                    data = json.loads(body)
-                except ValueError:
-                    data = None
-                if not (isinstance(data, dict) and isinstance(data.get('text'), str)
-                        and data['text'] and isinstance(data.get('blocks'), list)):
-                    raise Failed('the service answered with a malformed Slack digest')
-                return data['text'], data['blocks'], None
-            if status != 400:
-                raise Failed(f'the service answered {path}?format=slack-blocks with HTTP {status}')
-        warning = 'service rejected slack-blocks (HTTP 400)' if self.dm_blocks else None
-        return self.text(path + '?format=slack'), [], warning
+                text, blocks = self._parse_personal_blocks_v2(body)
+                return text, blocks, None
+            if status != 400 and not (500 <= status <= 599):
+                raise Failed(f'the service answered {endpoint} with HTTP {status}')
+            primary_err = f'the service answered {endpoint} with HTTP {status}'
+            reason = (
+                'service rejected slack-blocks-v2 (HTTP 400)'
+                if status == 400
+                else f'service returned HTTP {status} for slack-blocks-v2'
+            )
+        try:
+            text = self.text(path + '?format=slack')
+        except Failed as fallback_err:
+            raise Failed(f'{primary_err}; fallback failed ({fallback_err})') from None
+        return text, [], reason
 
     def _parse_team_blocks(self, body):
         try:
@@ -277,19 +299,11 @@ class Poster:
         return self._parse_team_blocks(body)
 
     def personal_blocks_v2_message(self):
-        """Fetch only the personal Blocks v2 representation (queue table + best next action) for shumkov; never fall back."""
+        """Fetch only the personal Blocks v2 representation (Your PRs scorecard + best next action) for shumkov; never fall back."""
         status, body = self.get(PERSONAL_BLOCKS_V2_ENDPOINT)
         if status != 200:
             raise Failed(f'the service answered {PERSONAL_BLOCKS_V2_ENDPOINT} with HTTP {status}')
-        try:
-            data = json.loads(body)
-        except ValueError:
-            raise Failed('the service answered with malformed JSON') from None
-        if not (isinstance(data, dict) and isinstance(data.get('text'), str)
-                and data['text'] and isinstance(data.get('blocks'), list)):
-            raise Failed('the service answered with a malformed personal Blocks v2 digest')
-        validate_personal_v2_blocks(data['blocks'], data['text'])
-        return data['text'], data['blocks']
+        return self._parse_personal_blocks_v2(body)
 
     def slack(self, method, payload=None, query=None):
         url = f'{SLACK}/{method}'
