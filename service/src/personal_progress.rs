@@ -1,8 +1,9 @@
 //! Personal morning Slack digest v2 (`?format=slack-blocks-v2`):
-//! native 4×3 personal queue table first, muted interval & authored-merge
-//! summary second (with stale-repository caveats folded into the same context
-//! block), one eligible linked `Best next action` when clear, followed by the
-//! existing personal work lists, review-slot capacity, and dashboard link with
+//! native 4×3 `Your PRs` scorecard first, muted interval & authored-merge
+//! summary second (with stale-repository and incomplete stage-timing caveats
+//! folded into the same context block), one eligible linked `Best next action`
+//! when clear, followed by the existing personal work lists, review-slot
+//! capacity (excluding reconciled closed overlaps), and dashboard link with
 //! zero divider blocks.
 //!
 //! Reads only public stored snapshots (`snapshots.raw`) and the live overlaid
@@ -24,12 +25,13 @@ use crate::view::{self, View};
 use anyhow::Context;
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc, Weekday};
 use pr_hygiene::dashboard::{
-    Kind, Lateness, Owed, Owner, PersonOut, PrOut, RepoOut, SinceBasis, Stage, StageOut,
+    refresh_review_slots, Kind, Lateness, Owed, Owner, PersonOut, PrOut, RepoOut, ReviewSlots,
+    SinceBasis, Stage, StageOut,
 };
 use pr_hygiene::stacks::Stack;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const MAX_STALE_NOTE_CHARS: usize = 300;
 const MAX_AREA_NAME_CHARS: usize = 64;
@@ -1034,8 +1036,9 @@ pub(crate) fn personal_blocks_v2(
         .iter()
         .map(|l| l.heading.chars().count() + 16)
         .sum();
+    let review_slots = effective_review_slots(view, person, &closed_keys);
     let mut notes = String::new();
-    for (repo, slots) in &person.review_slots {
+    for (repo, slots) in &review_slots {
         let limit = view.repo(repo).map_or(5, |r| r.slot_limit);
         let qualifier = if slots.complete {
             ""
@@ -1059,8 +1062,8 @@ pub(crate) fn personal_blocks_v2(
     {
         notes = format!(
             "\nReview slot details for {} {} are on your dashboard.\n",
-            person.review_slots.len(),
-            repo_word(person.review_slots.len())
+            review_slots.len(),
+            repo_word(review_slots.len())
         );
     }
 
@@ -1071,6 +1074,7 @@ pub(crate) fn personal_blocks_v2(
     footer_blocks.push(text_block(&page_link));
 
     let foot_text = format!("{notes}{foot_link}");
+    let has_qualifying_work = lists.lists.iter().any(|l| !l.items.is_empty());
     let has_stacks = lists
         .lists
         .iter()
@@ -1130,7 +1134,60 @@ pub(crate) fn personal_blocks_v2(
         blocks
     };
     let text = bound_fallback_text(&text, &page_link);
-    json!({"blocks": blocks, "text": text})
+    json!({
+        "blocks": blocks,
+        "text": text,
+        "has_qualifying_work": has_qualifying_work,
+    })
+}
+
+/// Recompute v2 review-slot counts for repositories where `closed_keys`
+/// excludes one or more of `person`'s non-draft governed PRs, reusing
+/// `refresh_review_slots` semantics while keeping `View.people` unchanged for
+/// legacy endpoints.
+fn effective_review_slots(
+    view: &View,
+    person: &PersonOut,
+    closed_keys: &HashSet<&str>,
+) -> BTreeMap<String, ReviewSlots> {
+    if closed_keys.is_empty() {
+        return person.review_slots.clone();
+    }
+    let affected_repos: HashSet<&str> = view
+        .prs
+        .iter()
+        .filter(|p| {
+            closed_keys.contains(p.key.as_str())
+                && is_authored_by(p.author.as_deref(), &person.login)
+                && !matches!(p.stage, Stage::Draft | Stage::NotGoverned)
+        })
+        .map(|p| p.repo.as_str())
+        .collect();
+    if affected_repos.is_empty() {
+        return person.review_slots.clone();
+    }
+    let open_affected_prs: Vec<PrOut> = view
+        .prs
+        .iter()
+        .filter(|p| {
+            affected_repos.contains(p.repo.as_str()) && !closed_keys.contains(p.key.as_str())
+        })
+        .cloned()
+        .collect();
+    let mut recomputed = [person.clone()];
+    refresh_review_slots(&mut recomputed, &open_affected_prs);
+    let mut slots = person.review_slots.clone();
+    for repo in affected_repos {
+        match recomputed[0].review_slots.remove(repo) {
+            Some(updated) => {
+                slots.insert(repo.to_string(), updated);
+            }
+            None => {
+                slots.remove(repo);
+            }
+        }
+    }
+    slots
 }
 
 fn bound_fallback_text(text: &str, page_link: &str) -> String {
@@ -2472,5 +2529,222 @@ mod tests {
         let blocks_json = payload["blocks"].to_string();
         assert!(blocks_json.contains("platform#801"), "{blocks_json}");
         assert!(blocks_json.contains("(+77 more)"), "{blocks_json}");
+    }
+
+    #[test]
+    fn review_slot_footer_excludes_admitted_and_queued_closed_overlaps() {
+        use pr_hygiene::dashboard::{refresh_review_slots, ClosedPr};
+
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        d.closed_since = Some(d.generated_at - TimeDelta::days(30));
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+
+        // Ensure tenderdash and dash exist as healthy repos in this fixture.
+        for repo in ["dashpay/tenderdash", "dashpay/dash"] {
+            if !d.repos.iter().any(|r| r.repo == repo) {
+                d.repos.push(pr_hygiene::dashboard::RepoOut {
+                    repo: repo.into(),
+                    engine_state_available: true,
+                    fetch_error: None,
+                    stage_times_error: None,
+                    slot_limit: 5,
+                    closed_error: None,
+                });
+            }
+        }
+
+        let mut p501 = sample_pr(&template, PLATFORM, 501);
+        p501.author = Some("alice".into());
+        p501.stage = Stage::Review;
+        p501.slot_occupied = Some(true);
+
+        let mut p502 = sample_pr(&template, PLATFORM, 502);
+        p502.author = Some("alice".into());
+        p502.stage = Stage::Review;
+        p502.slot_occupied = Some(true);
+
+        let mut p503 = sample_pr(&template, PLATFORM, 503);
+        p503.author = Some("alice".into());
+        p503.stage = Stage::Queued;
+        p503.slot_occupied = Some(false);
+
+        let mut p504 = sample_pr(&template, PLATFORM, 504);
+        p504.author = Some("alice".into());
+        p504.stage = Stage::Review;
+        p504.slot_occupied = None;
+
+        let mut t601 = sample_pr(&template, "dashpay/tenderdash", 601);
+        t601.author = Some("alice".into());
+        t601.stage = Stage::Review;
+        t601.slot_occupied = Some(true);
+
+        let mut d701 = sample_pr(&template, "dashpay/dash", 701);
+        d701.author = Some("alice".into());
+        d701.stage = Stage::Review;
+        d701.slot_occupied = Some(true);
+
+        d.prs = vec![p501, p502, p503, p504, t601, d701];
+        d.closed = vec![
+            ClosedPr {
+                key: format!("{PLATFORM}#501"),
+                repo: PLATFORM.into(),
+                number: 501,
+                author: Some("alice".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-10T08:00:00Z"),
+                ready_at: Some(ts("2026-12-10T08:00:00Z")),
+                merged_at: Some(ts("2026-12-16T07:59:00Z")),
+                closed_at: ts("2026-12-16T07:59:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: format!("{PLATFORM}#503"),
+                repo: PLATFORM.into(),
+                number: 503,
+                author: Some("alice".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-10T08:00:00Z"),
+                ready_at: Some(ts("2026-12-10T08:00:00Z")),
+                merged_at: None,
+                closed_at: ts("2026-12-16T07:59:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: format!("{PLATFORM}#504"),
+                repo: PLATFORM.into(),
+                number: 504,
+                author: Some("alice".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-10T08:00:00Z"),
+                ready_at: Some(ts("2026-12-10T08:00:00Z")),
+                merged_at: None,
+                closed_at: ts("2026-12-16T07:59:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: "dashpay/tenderdash#601".into(),
+                repo: "dashpay/tenderdash".into(),
+                number: 601,
+                author: Some("alice".into()),
+                author_id: Some(1),
+                created_at: ts("2026-12-10T08:00:00Z"),
+                ready_at: Some(ts("2026-12-10T08:00:00Z")),
+                merged_at: Some(ts("2026-12-16T07:59:00Z")),
+                closed_at: ts("2026-12-16T07:59:00Z"),
+                reviews: vec![],
+            },
+        ];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored = d.prs.iter().map(|p| p.key.clone()).collect();
+        refresh_review_slots(&mut d.people, &d.prs);
+
+        let view = build_view(&d, 1);
+        let person = view.person("alice").unwrap();
+        // Raw View.people keeps pre-exclusion counts for legacy endpoints.
+        assert_eq!(person.review_slots[PLATFORM].occupied, 2);
+        assert_eq!(person.review_slots[PLATFORM].queued, 1);
+        assert!(!person.review_slots[PLATFORM].complete);
+        assert_eq!(person.review_slots["dashpay/tenderdash"].occupied, 1);
+
+        let payload = personal_blocks_v2(&view, person, &history_from(Some(&d), None, None), BOARD);
+        assert_v2_invariants(&payload);
+        let blocks_json = payload["blocks"].to_string();
+        let text = payload["text"].as_str().unwrap();
+
+        for rendered in [blocks_json.as_str(), text] {
+            assert!(
+                rendered.contains("dashpay/platform: 1 of 5 review slots occupied; 0 queued"),
+                "platform slots must exclude merged #501, queued-closed #503, and incomplete-closed #504: {rendered}"
+            );
+            assert!(
+                !rendered.contains("(observed; partial evidence)"),
+                "closing the only slot_occupied:None PR must restore complete evidence: {rendered}"
+            );
+            assert!(
+                !rendered.contains("dashpay/tenderdash:"),
+                "repo whose only governed PR closed must be omitted from v2 slot footer: {rendered}"
+            );
+            assert!(
+                rendered.contains("dashpay/dash: 1 of 5 review slots occupied; 0 queued"),
+                "unaffected repo slot line must stay intact: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn has_qualifying_work_reflects_closure_filtered_lists() {
+        use pr_hygiene::dashboard::ClosedPr;
+
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        d.closed_since = Some(d.generated_at - TimeDelta::days(30));
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+
+        let mut closed_queued = sample_pr(&template, PLATFORM, 910);
+        closed_queued.author = Some("alice".into());
+        closed_queued.stage = Stage::Queued;
+        closed_queued.slot_occupied = Some(false);
+
+        let mut open_draft = sample_pr(&template, PLATFORM, 911);
+        open_draft.author = Some("alice".into());
+        open_draft.stage = Stage::Draft;
+
+        d.prs = vec![closed_queued.clone(), open_draft.clone()];
+        d.closed = vec![ClosedPr {
+            key: closed_queued.key.clone(),
+            repo: PLATFORM.into(),
+            number: 910,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T08:00:00Z"),
+            ready_at: Some(ts("2026-12-10T08:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:59:00Z")),
+            closed_at: ts("2026-12-16T07:59:00Z"),
+            reviews: vec![],
+        }];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored = vec![closed_queued.key.clone(), open_draft.key.clone()];
+
+        let view = build_view(&d, 1);
+        let person = view.person("alice").unwrap();
+        let closed_only =
+            personal_blocks_v2(&view, person, &history_from(Some(&d), None, None), BOARD);
+        assert_v2_invariants(&closed_only);
+        assert_eq!(
+            closed_only["has_qualifying_work"],
+            json!(false),
+            "closing the only queued PR leaves zero qualifying work: {closed_only}"
+        );
+
+        // Positive control: an open queued PR keeps has_qualifying_work true.
+        let mut open_queued = sample_pr(&template, PLATFORM, 912);
+        open_queued.author = Some("alice".into());
+        open_queued.stage = Stage::Queued;
+        open_queued.slot_occupied = Some(false);
+        d.prs.push(open_queued.clone());
+        d.people
+            .iter_mut()
+            .find(|p| p.login == "alice")
+            .unwrap()
+            .authored
+            .push(open_queued.key.clone());
+
+        let view_pos = build_view(&d, 2);
+        let person_pos = view_pos.person("alice").unwrap();
+        let positive = personal_blocks_v2(
+            &view_pos,
+            person_pos,
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&positive);
+        assert_eq!(
+            positive["has_qualifying_work"],
+            json!(true),
+            "open queued PR must report qualifying work: {positive}"
+        );
     }
 }

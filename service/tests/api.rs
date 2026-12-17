@@ -675,9 +675,23 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     idle_user.login = "idleuser".into();
     idle_user.owes.clear();
     idle_user.authored.clear();
+    let mut stale_queued_pr = template.clone();
+    stale_queued_pr.key = format!("{PLATFORM}#9998");
+    stale_queued_pr.number = 9998;
+    stale_queued_pr.author = Some("stalequeued".into());
+    stale_queued_pr.stage = pr_hygiene::dashboard::Stage::Queued;
+    stale_queued_pr.slot_occupied = Some(false);
+    stale_queued_pr.since = Some(data.generated_at - chrono::TimeDelta::hours(4));
+    data.prs.push(stale_queued_pr.clone());
+    let mut stale_queued = alice.clone();
+    stale_queued.login = "stalequeued".into();
+    stale_queued.owes.clear();
+    stale_queued.authored = vec![stale_queued_pr.key.clone()];
+    stale_queued.review_slots.clear();
     data.people
         .retain(|p| !p.login.eq_ignore_ascii_case("shumkov"));
-    data.people.extend([short, busy, solo, shumkov, idle_user]);
+    data.people
+        .extend([short, busy, solo, shumkov, idle_user, stale_queued]);
     // Seed a comparable prior morning snapshot and one in-window merge for idleuser
     // so v2 reports nonzero merged progress while the scheduled sender still skips them.
     {
@@ -722,6 +736,20 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
             closed_at: ts("2026-12-15T15:00:00Z"),
             reviews: vec![],
         });
+        // Confirm closure for stalequeued's sole retained queued PR so legacy JSON
+        // still admits stalequeued while v2 excludes the PR and reports no qualifying work.
+        data.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#9998"),
+            repo: PLATFORM.into(),
+            number: 9998,
+            author: Some("stalequeued".into()),
+            author_id: Some(78),
+            created_at: ts("2026-12-14T10:00:00Z"),
+            ready_at: Some(ts("2026-12-14T10:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:04:00Z")),
+            closed_at: ts("2026-12-16T07:04:00Z"),
+            reviews: vec![],
+        });
         store
             .import(
                 &data,
@@ -738,11 +766,15 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
         "/api/v1/people/shumkov?format=slack-blocks-v2".into(),
         "/api/v1/people/idleuser".into(),
         "/api/v1/people/idleuser?format=slack-blocks-v2".into(),
+        "/api/v1/people/stalequeued".into(),
+        "/api/v1/people/stalequeued?format=slack".into(),
+        "/api/v1/people/stalequeued?format=slack-blocks-v2".into(),
     ];
     for login in ["alice", "short", "busy", "newcomer", "solo"] {
         paths.push(format!("/api/v1/people/{login}"));
         paths.push(format!("/api/v1/people/{login}?format=slack"));
         paths.push(format!("/api/v1/people/{login}?format=slack-blocks"));
+        paths.push(format!("/api/v1/people/{login}?format=slack-blocks-v2"));
     }
     for path in paths {
         let response = get(&app, &path).await;
@@ -5091,4 +5123,137 @@ async fn personal_blocks_v2_your_prs_table_matches_team_predicates_and_separate_
             _ => unreachable!(),
         }
     }
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_review_slot_footer_excludes_closed_overlaps_while_legacy_stays_unchanged(
+) {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::{refresh_review_slots, ClosedPr, RepoOut, Stage};
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    let mut d = snapshot(6);
+    d.generated_at = ts("2026-12-16T08:00:00Z");
+    d.closed_since = Some(d.generated_at - TimeDelta::days(30));
+    for r in &mut d.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    if !d.repos.iter().any(|r| r.repo == "dashpay/tenderdash") {
+        d.repos.push(RepoOut {
+            repo: "dashpay/tenderdash".into(),
+            engine_state_available: true,
+            fetch_error: None,
+            stage_times_error: None,
+            slot_limit: 5,
+            closed_error: None,
+        });
+    }
+    let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+    let mut p501 = template.clone();
+    p501.key = format!("{PLATFORM}#501");
+    p501.repo = PLATFORM.into();
+    p501.number = 501;
+    p501.author = Some("alice".into());
+    p501.stage = Stage::Review;
+    p501.slot_occupied = Some(true);
+
+    let mut p502 = p501.clone();
+    p502.key = format!("{PLATFORM}#502");
+    p502.number = 502;
+
+    let mut t601 = p501.clone();
+    t601.key = "dashpay/tenderdash#601".into();
+    t601.repo = "dashpay/tenderdash".into();
+    t601.number = 601;
+
+    d.prs = vec![p501, p502, t601];
+    d.closed = vec![
+        ClosedPr {
+            key: format!("{PLATFORM}#501"),
+            repo: PLATFORM.into(),
+            number: 501,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T08:00:00Z"),
+            ready_at: Some(ts("2026-12-10T08:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:59:00Z")),
+            closed_at: ts("2026-12-16T07:59:00Z"),
+            reviews: vec![],
+        },
+        ClosedPr {
+            key: "dashpay/tenderdash#601".into(),
+            repo: "dashpay/tenderdash".into(),
+            number: 601,
+            author: Some("alice".into()),
+            author_id: Some(1),
+            created_at: ts("2026-12-10T08:00:00Z"),
+            ready_at: Some(ts("2026-12-10T08:00:00Z")),
+            merged_at: Some(ts("2026-12-16T07:59:00Z")),
+            closed_at: ts("2026-12-16T07:59:00Z"),
+            reviews: vec![],
+        },
+    ];
+    let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+    alice.owes.clear();
+    alice.authored = d.prs.iter().map(|p| p.key.clone()).collect();
+    refresh_review_slots(&mut d.people, &d.prs);
+    store
+        .import(&d, &serde_json::to_string(&d).unwrap(), d.generated_at)
+        .unwrap();
+    drop(store);
+
+    let (st_v2, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(st_v2, StatusCode::OK, "{v2}");
+    assert_eq!(v2["blocks"][0]["rows"][1][1]["text"], "1", "{v2}");
+    let v2_blocks = v2["blocks"].to_string();
+    let v2_text = v2["text"].as_str().unwrap();
+    assert!(
+        v2_blocks.contains("dashpay/platform: 1 of 5 review slots occupied; 0 queued"),
+        "{v2_blocks}"
+    );
+    assert!(
+        v2_text.contains("dashpay/platform: 1 of 5 review slots occupied; 0 queued"),
+        "{v2_text}"
+    );
+    assert!(!v2_blocks.contains("dashpay/tenderdash:"), "{v2_blocks}");
+    assert!(!v2_text.contains("dashpay/tenderdash:"), "{v2_text}");
+
+    // Legacy plain Slack, v1 blocks, and JSON keep View.people untouched.
+    let slack_res = get(&app, "/api/v1/people/alice?format=slack").await;
+    assert_eq!(slack_res.status(), StatusCode::OK);
+    let slack_text = text_body(slack_res).await;
+    assert!(
+        slack_text.contains("dashpay/platform: 2 of 5 review slots occupied; 0 queued"),
+        "{slack_text}"
+    );
+    assert!(
+        slack_text.contains("dashpay/tenderdash: 1 of 5 review slots occupied; 0 queued"),
+        "{slack_text}"
+    );
+
+    let (st_v1, v1) = get_json(&app, "/api/v1/people/alice?format=slack-blocks").await;
+    assert_eq!(st_v1, StatusCode::OK);
+    assert!(v1["blocks"]
+        .to_string()
+        .contains("dashpay/platform: 2 of 5 review slots occupied; 0 queued"));
+    assert!(v1["blocks"]
+        .to_string()
+        .contains("dashpay/tenderdash: 1 of 5 review slots occupied; 0 queued"));
+
+    let (st_json, person_json) = get_json(&app, "/api/v1/people/alice").await;
+    assert_eq!(st_json, StatusCode::OK);
+    assert_eq!(
+        person_json["person"]["review_slots"][PLATFORM]["occupied"],
+        2
+    );
+    assert_eq!(
+        person_json["person"]["review_slots"]["dashpay/tenderdash"]["occupied"],
+        1
+    );
 }

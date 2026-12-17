@@ -513,10 +513,16 @@ commit type and are cut to about 70 characters. Links are Slack's
 `<url|label>`, built only from a PR's repository and number or the board's
 own address; everything from GitHub is cleaned as in the text digests.
 
-For a personal DM, `?format=slack-blocks` returns `{"text": ..., "blocks": [...]}`.
-Each overflowing list has a natively collapsible container after its first three rows.
-The text field includes all rows when they fit, otherwise a summary with the personal
-dashboard link. An empty blocks array selects a text-only message. See the
+For a personal DM, `?format=slack-blocks-v2` returns
+`{"text": ..., "blocks": [...], "has_qualifying_work": true | false}` with the 4×3
+`Your PRs` scorecard, interval and authored-merge summary, optional `Best next action`,
+expandable work lists with zero dividers, review-slot capacity excluding reconciled
+closed overlaps, and dashboard link (`has_qualifying_work` reflects whether any rendered
+closure-filtered work list is non-empty so scheduled runs never send stats-only DMs);
+legacy `?format=slack-blocks` remains served unchanged (each overflowing list has a
+natively collapsible container after its first three rows, `text` includes all rows when
+they fit or a summary with the personal dashboard link, and an empty blocks array selects
+a text-only message). See the
 [Slack rollout guide](../guides/PR_REVIEW_OPERATIONS.md#expandable-personal-digests).
 
 ## Trying it locally
