@@ -24,6 +24,7 @@ Standard library only.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import fcntl
 from http.client import HTTPException
 import json
 import os
@@ -595,6 +596,8 @@ def write_pilot_artifact(path, artifact):
         ) as tmp:
             tmp_path = Path(tmp.name)
             tmp.write(json.dumps(artifact, indent=2) + '\n')
+            tmp.flush()
+            os.fsync(tmp.fileno())
         os.replace(tmp_path, dest)
         tmp_path = None
     finally:
@@ -623,6 +626,27 @@ def _same_file(path_a, path_b):
     return bool(path_a and path_b) and os.path.realpath(path_a) == os.path.realpath(path_b)
 
 
+def _has_prior_send_evidence(path):
+    """True when `path` already exists and records a prior send attempt,
+    delivery, receipt, or unreadable state that must not be overwritten."""
+    if not path:
+        return False
+    p = Path(path)
+    if not p.exists():
+        return False
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return True
+    if not isinstance(data, dict):
+        return True
+    return bool(
+        data.get('sent') is True
+        or data.get('send_attempted') not in (None, False)
+        or data.get('receipt') is not None
+    )
+
+
 def load_prepared_personal_payload(path, recipient_uid):
     """Load and verify an untouched dry-run personal-blocks-pilot artifact
     so live send posts the exact immutable payload uploaded before send."""
@@ -637,6 +661,8 @@ def load_prepared_personal_payload(path, recipient_uid):
         raise Failed('prepared pilot payload has wrong mode')
     if data.get('sent') is not False:
         raise Failed('prepared pilot payload was already sent or lacks sent=false')
+    if data.get('send_attempted') not in (None, False):
+        raise Failed('prepared pilot payload already records a send attempt; do not resend')
     if data.get('error') is not None or data.get('receipt') is not None:
         raise Failed('prepared pilot payload records a prior error or receipt; do not resend')
     if data.get('recipient_login') != PILOT_RECIPIENT:
@@ -680,80 +706,121 @@ def run_personal_blocks_pilot(
     base_error = None
     pre_send_write_failed = False
     send_attempted = False
+    lock_file = None
     try:
-        if poster.send and not artifact_path:
-            pre_send_write_failed = True
-            raise Failed('--personal-blocks-pilot --send requires --pilot-artifact')
-        if prepared_payload_path is not None:
-            try:
-                payload = load_prepared_personal_payload(prepared_payload_path, recipient_uid)
-            except Exception:
-                if _same_file(prepared_payload_path, artifact_path):
+        try:
+            if poster.send:
+                if not artifact_path:
                     pre_send_write_failed = True
-                raise
-            text = payload['text']
-        else:
-            text, blocks = poster.personal_blocks_v2_message()
-            # Construct outbound Slack message strictly locally, ignoring any extra
-            # service fields.
-            payload = {**message(recipient_uid, text), 'blocks': blocks}
-        artifact['payload'] = payload
-        if poster.send:
+                    raise Failed('--personal-blocks-pilot --send requires --pilot-artifact')
+                if prepared_payload_path is not None and not _same_file(prepared_payload_path, artifact_path):
+                    pre_send_write_failed = True
+                    raise Failed('--prepared-payload must match --pilot-artifact (in-place send contract)')
+                real_artifact = Path(os.path.realpath(artifact_path))
+                lock_path = real_artifact.with_name(f'.{real_artifact.name}.lock')
+                try:
+                    lock_path.parent.mkdir(parents=True, exist_ok=True)
+                    lock_file = open(lock_path, 'a+', encoding='utf-8')
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pre_send_write_failed = True
+                    raise Failed(
+                        'another personal pilot send is already in progress for this artifact; do not resend'
+                    ) from None
+                except OSError as e:
+                    pre_send_write_failed = True
+                    raise Failed(f'could not lock pilot artifact before send ({type(e).__name__})') from None
+            if prepared_payload_path is not None:
+                try:
+                    payload = load_prepared_personal_payload(prepared_payload_path, recipient_uid)
+                except Exception:
+                    pre_send_write_failed = True
+                    raise
+                text = payload['text']
+            else:
+                if poster.send and _has_prior_send_evidence(artifact_path):
+                    pre_send_write_failed = True
+                    raise Failed(
+                        'pilot artifact already records a prior send attempt or receipt; do not resend'
+                    )
+                text, blocks = poster.personal_blocks_v2_message()
+                # Construct outbound Slack message strictly locally, ignoring any extra
+                # service fields.
+                payload = {**message(recipient_uid, text), 'blocks': blocks}
+            artifact['payload'] = payload
+            if poster.send:
+                # Persist durable send-attempt guard atomically BEFORE calling Slack so
+                # a crash, timeout, or post-send write error still blocks any resend.
+                artifact['send_attempted'] = True
+                artifact['error'] = (
+                    'FAILED: send attempt in progress or interrupted; delivery unknown; do not resend'
+                )
+                try:
+                    write_pilot_artifact(artifact_path, artifact)
+                except OSError as e:
+                    pre_send_write_failed = True
+                    raise Failed(f'could not persist pilot payload before send ({type(e).__name__})') from None
+                # Single send attempt only: never retry or fall back to legacy/text.
+                send_attempted = True
+                answer = poster.slack('chat.postMessage', payload)
+                raw_channel = answer.get('channel')
+                raw_ts = answer.get('ts')
+                receipt = extract_pilot_receipt(answer, secret=secret)
+                artifact['receipt'] = receipt
+                if not (receipt['ok'] and isinstance(raw_ts, str) and raw_ts.strip() and receipt['ts']):
+                    raise Failed('Slack receipt missing delivery timestamp')
+                if not (isinstance(raw_channel, str) and DM_CHANNEL_ID.fullmatch(raw_channel)):
+                    raise Failed('Slack receipt did not confirm a DM channel')
+                if not receipt['confirmed_blocks']:
+                    raise Failed('Slack accepted the message without native personal blocks')
+                artifact['sent'] = True
+                artifact['error'] = None
+                outcome = f"sent (personal-blocks pilot; ts={receipt['ts']})"
+            else:
+                previews.append((f'{PILOT_RECIPIENT} (personal-blocks pilot)', text))
+                outcome = 'previewed (personal-blocks pilot)'
+        except Exception as e:
+            base_error = sanitize_warning(scrub_secret(failure(e), secret), limit=300) or 'FAILED: unexpected_error'
+            r = artifact.get('receipt')
+            if isinstance(r, dict) and r.get('ok') is True:
+                outcome = f'{base_error} ({format_receipt_summary(r, secret)}); do not resend'
+            elif send_attempted and not isinstance(e, BlocksRejected):
+                outcome = f'{base_error}; delivery unknown; do not resend'
+            else:
+                outcome = base_error
+            artifact['error'] = outcome
+
+        if not pre_send_write_failed:
             try:
                 write_pilot_artifact(artifact_path, artifact)
             except OSError as e:
-                pre_send_write_failed = True
-                raise Failed(f'could not persist pilot payload before send ({type(e).__name__})') from None
-            # Single send attempt only: never retry or fall back to legacy/text.
-            send_attempted = True
-            answer = poster.slack('chat.postMessage', payload)
-            raw_channel = answer.get('channel')
-            raw_ts = answer.get('ts')
-            receipt = extract_pilot_receipt(answer, secret=secret)
-            artifact['receipt'] = receipt
-            if not (receipt['ok'] and isinstance(raw_ts, str) and raw_ts.strip() and receipt['ts']):
-                raise Failed('Slack receipt missing delivery timestamp')
-            if not (isinstance(raw_channel, str) and DM_CHANNEL_ID.fullmatch(raw_channel)):
-                raise Failed('Slack receipt did not confirm a DM channel')
-            if not receipt['confirmed_blocks']:
-                raise Failed('Slack accepted the message without native personal blocks')
-            artifact['sent'] = True
-            outcome = f"sent (personal-blocks pilot; ts={receipt['ts']})"
-        else:
-            previews.append((f'{PILOT_RECIPIENT} (personal-blocks pilot)', text))
-            outcome = 'previewed (personal-blocks pilot)'
-    except Exception as e:
-        base_error = sanitize_warning(scrub_secret(failure(e), secret), limit=300) or 'FAILED: unexpected_error'
-        r = artifact.get('receipt')
-        if isinstance(r, dict) and r.get('ok') is True:
-            outcome = f'{base_error} ({format_receipt_summary(r, secret)}); do not resend'
-        elif send_attempted and not isinstance(e, BlocksRejected):
-            outcome = f'{base_error}; delivery unknown; do not resend'
-        else:
-            outcome = base_error
-        artifact['error'] = outcome
-
-    if not pre_send_write_failed:
-        try:
-            write_pilot_artifact(artifact_path, artifact)
-        except OSError as e:
-            print(f'::error::could not write pilot artifact: {type(e).__name__}')
-            r = artifact.get('receipt')
-            if artifact['sent'] and isinstance(r, dict):
-                outcome = (
-                    f'FAILED: artifact write failed after send '
-                    f'({format_receipt_summary(r, secret)}); do not resend'
-                )
-            elif isinstance(r, dict) and r.get('ok') is True:
-                prefix = base_error or outcome
-                outcome = (
-                    f'{prefix}; artifact write failed '
-                    f'({format_receipt_summary(r, secret)}); do not resend'
-                )
-            elif isinstance(r, dict):
-                outcome = f'{outcome}; artifact write failed ({format_receipt_summary(r, secret)})'
-            elif not outcome.startswith('FAILED'):
-                outcome = f'FAILED: artifact write failed ({type(e).__name__})'
+                print(f'::error::could not write pilot artifact: {type(e).__name__}')
+                r = artifact.get('receipt')
+                if artifact['sent'] and isinstance(r, dict):
+                    outcome = (
+                        f'FAILED: artifact write failed after send '
+                        f'({format_receipt_summary(r, secret)}); do not resend'
+                    )
+                elif isinstance(r, dict) and r.get('ok') is True:
+                    prefix = base_error or outcome
+                    outcome = (
+                        f'{prefix}; artifact write failed '
+                        f'({format_receipt_summary(r, secret)}); do not resend'
+                    )
+                elif isinstance(r, dict):
+                    outcome = f'{outcome}; artifact write failed ({format_receipt_summary(r, secret)})'
+                elif not outcome.startswith('FAILED'):
+                    outcome = f'FAILED: artifact write failed ({type(e).__name__})'
+    finally:
+        if lock_file is not None:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock_file.close()
+            except OSError:
+                pass
 
     rows = [(f'{PILOT_RECIPIENT} (personal-blocks pilot)', outcome)]
     report = [f'## Slack personal-blocks pilot, {now:%a %Y-%m-%d %H:%M} UTC'
@@ -932,7 +999,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
     parser.add_argument('--pilot-artifact', metavar='PATH',
                         help='write non-secret pilot payload and Slack receipt JSON to PATH')
     parser.add_argument('--prepared-payload', metavar='PATH',
-                        help='send the exact immutable payload previously written to PATH by --personal-blocks-pilot')
+                        help='send in-place the exact immutable payload previously written to PATH by --personal-blocks-pilot (must match --pilot-artifact)')
     parser.add_argument('--run-attempt', type=int, default=1,
                         help='workflow run attempt number (live personal pilot refuses attempts > 1)')
     parser.add_argument('--service', default=SERVICE)
@@ -943,6 +1010,8 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
         parser.error('--team-blocks-pilot and --personal-blocks-pilot cannot be combined')
     if args.prepared_payload is not None and not (args.personal_blocks_pilot and args.send):
         parser.error('--prepared-payload requires --personal-blocks-pilot --send')
+    if args.prepared_payload is not None and not _same_file(args.prepared_payload, args.pilot_artifact):
+        parser.error('--prepared-payload must match --pilot-artifact (in-place send contract)')
 
     def summary(text):
         print(text)
@@ -974,7 +1043,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                 f'FAILED: refusing to resend on workflow rerun (run_attempt={args.run_attempt} > 1); '
                 'inspect attempt 1 and Slack DM before a fresh dispatch; do not resend'
             )
-            if not _same_file(args.prepared_payload, args.pilot_artifact):
+            if args.prepared_payload is None and not _has_prior_send_evidence(args.pilot_artifact):
                 try:
                     write_pilot_artifact(args.pilot_artifact, {
                         'mode': 'personal-blocks-pilot',
@@ -992,7 +1061,7 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
             return 1
         if args.send and not token:
             err = 'FAILED: --personal-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'
-            if not _same_file(args.prepared_payload, args.pilot_artifact):
+            if args.prepared_payload is None and not _has_prior_send_evidence(args.pilot_artifact):
                 try:
                     write_pilot_artifact(args.pilot_artifact, {
                         'mode': 'personal-blocks-pilot',

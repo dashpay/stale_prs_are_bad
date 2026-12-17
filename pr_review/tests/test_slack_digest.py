@@ -1024,6 +1024,7 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.summary = Path(self.dir.name) / 'summary.md'
+        self._artifact_seq = 0
 
     def config(self, channel='C0123', users=None):
         path = Path(self.dir.name) / 'slack.json'
@@ -1040,9 +1041,14 @@ class PersonalBlocksPilot(unittest.TestCase):
         now=utc(5, 15),
         service=SERVICE,
         with_artifact=True,
+        artifact_path=None,
     ):
         users = {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'} if users is None else users
-        artifact = Path(self.dir.name) / 'personal-pilot.json'
+        if artifact_path is None:
+            self._artifact_seq += 1
+            artifact = Path(self.dir.name) / f'personal-pilot-{self._artifact_seq}.json'
+        else:
+            artifact = Path(artifact_path)
         env = {'GITHUB_STEP_SUMMARY': str(self.summary)}
         if token:
             env['PR_REVIEW_SLACK_BOT_TOKEN'] = token
@@ -1117,6 +1123,17 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertTrue(data['receipt']['confirmed_blocks'])
         self.assertIn('[REDACTED]', data['receipt']['warning'])
         self.assertIn('[REDACTED]', data['receipt']['response_warnings'][0])
+
+        # Re-running direct live send against the same artifact refuses without contacting
+        # service or Slack and preserves the confirmed receipt byte-for-byte.
+        receipt_bytes = artifact.read_text()
+        code_dup, _, _ = self.run_pilot(
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError('direct repeat must not call service or Slack')),
+            ['--send'],
+            artifact_path=artifact,
+        )
+        self.assertEqual(code_dup, 1)
+        self.assertEqual(artifact.read_text(), receipt_bytes)
 
     def test_personal_pilot_rejects_unsupported_service_base_and_sanitizes_urls(self):
         # sanitize_service_url strips credentials, query, fragment, secrets, and invalid ports.
@@ -1714,8 +1731,15 @@ class PersonalBlocksPilot(unittest.TestCase):
         saved_copy = Path(self.dir.name) / 'prepared-copy.json'
         saved_copy.write_text(prepared_path.read_text())
 
-        # Phase 2 (send --prepared-payload): makes ZERO service GETs and ONE Slack POST with
-        # the exact bit-for-bit prepared payload.
+        # Phase 2 (send --prepared-payload in-place): separate input/output paths are rejected;
+        # in-place send makes ZERO service GETs and ONE Slack POST with the exact prepared payload,
+        # and a repeated invocation on the same file refuses without resending and preserves receipt.
+        with self.assertRaises(SystemExit):
+            self.run_pilot(
+                lambda *a, **kw: (_ for _ in ()).throw(AssertionError('must reject separate paths')),
+                ['--prepared-payload', str(saved_copy), '--send'],
+            )
+
         send_calls = []
         posted = []
 
@@ -1732,16 +1756,125 @@ class PersonalBlocksPilot(unittest.TestCase):
                 }).encode()
             raise AssertionError(f'prepared send must never re-fetch service: {method} {url}')
 
-        code, _, final_artifact = self.run_pilot(
-            send_transport, ['--prepared-payload', str(saved_copy), '--send']
-        )
+        env_live = {
+            'GITHUB_STEP_SUMMARY': str(self.summary),
+            'PR_REVIEW_SLACK_BOT_TOKEN': TOKEN,
+        }
+        with mock.patch('sys.stdout', io.StringIO()):
+            code = digest.main(
+                [
+                    '--service', SERVICE,
+                    '--personal-blocks-pilot',
+                    '--prepared-payload', str(saved_copy),
+                    '--pilot-artifact', str(saved_copy),
+                    '--send',
+                ],
+                env=env_live,
+                http=send_transport,
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
         self.assertEqual(code, 0)
         self.assertEqual(send_calls, [('POST', 'https://slack.com/api/chat.postMessage')])
         self.assertEqual(len(posted), 1)
         self.assertEqual(posted[0], prepared_data['payload'])
-        final_data = json.loads(final_artifact.read_text())
+        final_bytes = saved_copy.read_text()
+        final_data = json.loads(final_bytes)
         self.assertTrue(final_data['sent'])
         self.assertEqual(final_data['payload'], prepared_data['payload'])
+        self.assertEqual(final_data['receipt']['ts'], '1734500000.000100')
+
+        # Repeating the exact same in-place send refuses and preserves receipt byte-for-byte.
+        with mock.patch('sys.stdout', io.StringIO()):
+            code_repeat = digest.main(
+                [
+                    '--service', SERVICE,
+                    '--personal-blocks-pilot',
+                    '--prepared-payload', str(saved_copy),
+                    '--pilot-artifact', str(saved_copy),
+                    '--send',
+                ],
+                env=env_live,
+                http=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('must never resend')),
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
+        self.assertEqual(code_repeat, 1)
+        self.assertEqual(saved_copy.read_text(), final_bytes)
+
+        # Ambiguous failure (timeout) records durable attempt marker on the file so a retry refuses.
+        ambig_copy = Path(self.dir.name) / 'prepared-ambig.json'
+        ambig_copy.write_text(prepared_path.read_text())
+
+        def timeout_transport(method, url, headers, body=None):
+            raise TimeoutError()
+
+        with mock.patch('sys.stdout', io.StringIO()):
+            code_ambig = digest.main(
+                [
+                    '--service', SERVICE,
+                    '--personal-blocks-pilot',
+                    '--prepared-payload', str(ambig_copy),
+                    '--pilot-artifact', str(ambig_copy),
+                    '--send',
+                ],
+                env=env_live,
+                http=timeout_transport,
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
+        self.assertEqual(code_ambig, 1)
+        ambig_bytes = ambig_copy.read_text()
+        ambig_data = json.loads(ambig_bytes)
+        self.assertTrue(ambig_data.get('send_attempted'))
+        self.assertIn('do not resend', ambig_data['error'].lower())
+        with mock.patch('sys.stdout', io.StringIO()):
+            code_ambig_retry = digest.main(
+                [
+                    '--service', SERVICE,
+                    '--personal-blocks-pilot',
+                    '--prepared-payload', str(ambig_copy),
+                    '--pilot-artifact', str(ambig_copy),
+                    '--send',
+                ],
+                env=env_live,
+                http=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('must never resend after ambiguous attempt')),
+                now=utc(5, 15),
+                config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+            )
+        self.assertEqual(code_ambig_retry, 1)
+        self.assertEqual(ambig_copy.read_text(), ambig_bytes)
+
+        # Concurrent invocation while another send holds the lock fails closed without calling Slack.
+        import fcntl
+        conc_copy = Path(self.dir.name) / 'prepared-concurrent.json'
+        conc_bytes = prepared_path.read_text()
+        conc_copy.write_text(conc_bytes)
+        lock_path = conc_copy.with_name(f'.{conc_copy.name}.lock')
+        with open(lock_path, 'w') as lock_f:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                with mock.patch('sys.stdout', io.StringIO()):
+                    code_conc = digest.main(
+                        [
+                            '--service', SERVICE,
+                            '--personal-blocks-pilot',
+                            '--prepared-payload', str(conc_copy),
+                            '--pilot-artifact', str(conc_copy),
+                            '--send',
+                        ],
+                        env=env_live,
+                        http=lambda *a, **kw: (_ for _ in ()).throw(AssertionError('concurrent attempt must not call Slack')),
+                        now=utc(5, 15),
+                        config=self.config('C0123', {'shumkov': 'U8S925N3E', 'alice': 'U0ALICE'}),
+                    )
+            finally:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+        self.assertEqual(code_conc, 1)
+        self.assertEqual(conc_copy.read_text(), conc_bytes)
+
+        # Restore fresh copy for tampering subtests below.
+        saved_copy.write_text(prepared_path.read_text())
 
         # Refuses tampered recipient, already-sent artifact, prior error/receipt, invalid blocks,
         # and live rerun BEFORE calling Slack, and preserves the input file byte-for-byte even when

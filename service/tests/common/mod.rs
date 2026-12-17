@@ -121,6 +121,28 @@ pub fn app_with(cfg: IngestConfig, keys_down: bool, refresh: Duration) -> TestAp
     build(cfg, keys_down, refresh, None)
 }
 
+/// A fresh service router reading an existing SQLite database (no cached view/history).
+pub fn app_for_db(db: &std::path::Path) -> TestApp {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(db).unwrap();
+    let reader = Reader::open(db).unwrap();
+    let keys = Arc::new(TestKeys {
+        fetches: AtomicUsize::new(0),
+        failing: AtomicBool::new(false),
+    });
+    let cache = Arc::new(KeyCache::with_refresh_interval(
+        Box::new(Source(keys.clone())),
+        KEY_REFRESH_INTERVAL,
+    ));
+    let state = Arc::new(AppState::new(config(), cache, store, reader));
+    TestApp {
+        router: app::router(state),
+        keys,
+        db: db.to_path_buf(),
+        _dir: dir,
+    }
+}
+
 /// The origin the test service is configured to be served from.
 pub const ORIGIN: &str = "https://hygiene.example.org";
 pub const CLIENT_ID: &str = "Iv23liTESTCLIENT";

@@ -18,7 +18,7 @@ use rusqlite::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -435,7 +435,21 @@ impl Store {
         }
         speed::record(&tx, d)?;
 
-        let view = view::assemble(d, id, received_at, &kept);
+        let mut view = view::assemble(d, id, received_at, &kept);
+        let mut snapshot_closed_overlap = load_snapshot_closed_overlap(&tx)?;
+        let prune_before = ts(d.generated_at - TimeDelta::days(9));
+        let cutoff_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM snapshots WHERE generated_at < ?1 ORDER BY id DESC LIMIT 1",
+                [prune_before],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(cid) = cutoff_id {
+            snapshot_closed_overlap.retain(|&sid, _| sid > cid);
+        }
+        snapshot_closed_overlap.insert(id, view.closed_overlap.clone());
+        view.snapshot_closed_overlap = snapshot_closed_overlap;
         tx.execute(
             "INSERT INTO view (id, version, body) VALUES (1, ?1, ?2)
              ON CONFLICT (id) DO UPDATE SET version = excluded.version, body = excluded.body",
@@ -896,6 +910,26 @@ fn load_kept(
         );
     }
     Ok((kept, snapshots))
+}
+
+#[derive(serde::Deserialize)]
+struct ViewSnapshotOverlaps {
+    #[serde(default)]
+    snapshot_closed_overlap: BTreeMap<i64, Vec<String>>,
+}
+
+fn load_snapshot_closed_overlap(
+    tx: &Transaction<'_>,
+) -> anyhow::Result<BTreeMap<i64, Vec<String>>> {
+    let body: Option<String> = tx
+        .query_row("SELECT body FROM view WHERE id = 1", [], |row| row.get(0))
+        .optional()?;
+    let Some(body) = body else {
+        return Ok(BTreeMap::new());
+    };
+    let parsed: ViewSnapshotOverlaps =
+        serde_json::from_str(&body).context("stored view snapshot_closed_overlap")?;
+    Ok(parsed.snapshot_closed_overlap)
 }
 
 /// A row when a PR is first seen, or seen in another stage or engine state,
@@ -2121,5 +2155,57 @@ mod tests {
             db.reader.view().unwrap().unwrap().closed_overlap,
             vec![format!("{PLATFORM}#3000")]
         );
+    }
+
+    #[test]
+    fn snapshot_closed_overlap_records_each_snapshot_and_prunes_past_nine_days() {
+        use pr_hygiene::dashboard::ClosedPr;
+
+        let mut db = db();
+
+        // Snapshot 1 (day 0): records closed_overlap [#3000].
+        let mut s1 = snapshot(0);
+        s1.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#3000"),
+            repo: PLATFORM.into(),
+            number: 3000,
+            author: Some("carol".into()),
+            author_id: Some(2),
+            created_at: s1.generated_at,
+            ready_at: Some(s1.generated_at),
+            merged_at: Some(s1.generated_at),
+            closed_at: s1.generated_at,
+            reviews: vec![],
+        });
+        let Outcome::Stored { snapshot: id1, .. } = ingest(&mut db, &s1) else {
+            panic!("expected Stored");
+        };
+
+        // Snapshot 2 (day 5): records empty closed_overlap [] distinctly from absence.
+        let mut s2 = snapshot(0);
+        s2.generated_at = s1.generated_at + TimeDelta::days(5);
+        s2.prs.retain(|p| p.key != format!("{PLATFORM}#3000"));
+        let Outcome::Stored { snapshot: id2, .. } = ingest(&mut db, &s2) else {
+            panic!("expected Stored");
+        };
+
+        let v2 = db.reader.view().unwrap().unwrap();
+        assert_eq!(
+            v2.snapshot_closed_overlap.get(&id1),
+            Some(&vec![format!("{PLATFORM}#3000")])
+        );
+        assert_eq!(v2.snapshot_closed_overlap.get(&id2), Some(&vec![]));
+
+        // Snapshot 3 (day 10): prunes id1 (10 days old > 9 days), retains id2 and id3.
+        let mut s3 = s2.clone();
+        s3.generated_at = s1.generated_at + TimeDelta::days(10);
+        let Outcome::Stored { snapshot: id3, .. } = ingest(&mut db, &s3) else {
+            panic!("expected Stored");
+        };
+
+        let v3 = db.reader.view().unwrap().unwrap();
+        assert!(!v3.snapshot_closed_overlap.contains_key(&id1));
+        assert_eq!(v3.snapshot_closed_overlap.get(&id2), Some(&vec![]));
+        assert_eq!(v3.snapshot_closed_overlap.get(&id3), Some(&vec![]));
     }
 }

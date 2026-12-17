@@ -17,8 +17,7 @@ use crate::slack::{
 use crate::store::Reader;
 use crate::team_progress::{
     format_delta, format_utc_stamp, is_first_open_multi_layer, pick_prev_morning_id, repo_set,
-    repo_word, stack_summaries, stage_owner, sub_days, table_cell, view_repo_set, RawClosedKey,
-    StackSummary,
+    repo_word, stack_summaries, stage_owner, sub_days, table_cell, view_repo_set, StackSummary,
 };
 use crate::view::{self, View};
 use anyhow::Context;
@@ -63,6 +62,13 @@ pub(crate) struct RawPersonalClosedPr {
     pub closed_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RawPriorClosed {
+    pub key: String,
+    #[serde(default)]
+    pub merged_at: Option<DateTime<Utc>>,
+}
+
 /// Lightweight projection of the prior canonical morning snapshot for personal
 /// queue deltas.
 #[derive(Debug, Clone, Deserialize)]
@@ -74,7 +80,7 @@ pub(crate) struct RawPersonalPrior {
     #[serde(default)]
     pub people: Vec<RawPersonalPriorPerson>,
     #[serde(default)]
-    pub closed: Vec<RawClosedKey>,
+    pub closed: Vec<RawPriorClosed>,
 }
 
 fn present_json<'de, D>(d: D) -> Result<Option<Value>, D::Error>
@@ -131,6 +137,7 @@ pub(crate) struct RawPriorOwed {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RawPersonalHistory {
     pub cur_raw: Option<String>,
+    pub prev_cutoff_id: Option<i64>,
     pub prev_cutoff: Option<String>,
     pub expected_morning_missing: Option<NaiveDate>,
     /// Deduplicated `(data_as_of, snapshot_id, raw)` rows for stale repos
@@ -142,6 +149,7 @@ pub(crate) struct RawPersonalHistory {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PersonalHistory {
     pub cur_raw: Option<RawPersonalCurrent>,
+    pub prev_cutoff_id: Option<i64>,
     pub prev_cutoff: Option<RawPersonalPrior>,
     pub expected_morning_missing: Option<NaiveDate>,
     /// Recovered closure evidence keyed by distinct stale `data_as_of`
@@ -163,8 +171,9 @@ pub(crate) fn fetch_raw_personal_history(
     let cur_date = view.generated_at.date_naive();
     let (prev_id, expected_morning_missing) =
         pick_prev_morning_id(&headers, view.version - 1, cur_date);
-    let prev_cutoff = match prev_id {
-        Some((id, _)) => reader.snapshot_raw(id)?,
+    let prev_cutoff_id = prev_id.map(|(id, _)| id);
+    let prev_cutoff = match prev_cutoff_id {
+        Some(id) => reader.snapshot_raw(id)?,
         None => None,
     };
     let stale_repo_raws = if view.closures_reconciled {
@@ -180,6 +189,7 @@ pub(crate) fn fetch_raw_personal_history(
     };
     Ok(RawPersonalHistory {
         cur_raw,
+        prev_cutoff_id,
         prev_cutoff,
         expected_morning_missing,
         stale_repo_raws,
@@ -214,6 +224,7 @@ pub(crate) fn parse_raw_personal_history(
     }
     Ok(PersonalHistory {
         cur_raw,
+        prev_cutoff_id: raw.prev_cutoff_id,
         prev_cutoff,
         expected_morning_missing: raw.expected_morning_missing,
         stale_closed_by_as_of,
@@ -845,32 +856,58 @@ pub(crate) fn personal_blocks_v2(
         {
             return None;
         }
-        let prev_closed: HashSet<&str> = prev_snap.closed.iter().map(|c| c.key.as_str()).collect();
-        let prev_prs: HashMap<&str, &RawPersonalPriorPr> = prev_snap
-            .prs
-            .iter()
-            .filter(|p| !prev_closed.contains(p.key.as_str()))
-            .map(|p| (p.key.as_str(), p))
-            .collect();
         let pp = prev_snap
             .people
             .iter()
             .find(|p| p.login.eq_ignore_ascii_case(&person.login));
-        if let Some(pp) = pp {
-            // An unclosed engine-only PR in the prior morning snapshot may have
-            // been excluded in that morning's live View by carried-forward merge
-            // evidence outside the raw `closed` window; without equivalent
-            // provenance, mark Change unavailable rather than inventing movement.
-            let has_unverified_engine_only = pp
-                .owes
+        let prev_prs: HashMap<&str, &RawPersonalPriorPr> = if let Some(effective_closed) = history
+            .prev_cutoff_id
+            .and_then(|id| view.snapshot_closed_overlap.get(&id))
+        {
+            let excluded: HashSet<&str> = effective_closed.iter().map(String::as_str).collect();
+            prev_snap
+                .prs
                 .iter()
-                .map(|o| o.pr.as_str())
-                .chain(pp.authored.iter().map(String::as_str))
-                .any(|k| prev_prs.get(k).is_some_and(|pr| !pr.github_open_observed()));
-            if has_unverified_engine_only {
-                return None;
+                .filter(|p| !excluded.contains(p.key.as_str()))
+                .map(|p| (p.key.as_str(), p))
+                .collect()
+        } else {
+            // Without recorded effective exclusions for the selected prior
+            // morning (pre-upgrade snapshot), only confirmed merges are
+            // unambiguous; unmerged raw overlaps or unclosed engine-only rows
+            // for this person cannot establish the prior count, so show "—".
+            let mut merged_keys: HashSet<&str> = HashSet::new();
+            let mut unmerged_keys: HashSet<&str> = HashSet::new();
+            for c in &prev_snap.closed {
+                if c.merged_at.is_some() {
+                    merged_keys.insert(c.key.as_str());
+                } else {
+                    unmerged_keys.insert(c.key.as_str());
+                }
             }
-        }
+            let by_key: HashMap<&str, &RawPersonalPriorPr> = prev_snap
+                .prs
+                .iter()
+                .filter(|p| !merged_keys.contains(p.key.as_str()))
+                .map(|p| (p.key.as_str(), p))
+                .collect();
+            if let Some(pp) = pp {
+                let ambiguous = pp
+                    .owes
+                    .iter()
+                    .map(|o| o.pr.as_str())
+                    .chain(pp.authored.iter().map(String::as_str))
+                    .any(|k| {
+                        by_key.get(k).is_some_and(|pr| {
+                            unmerged_keys.contains(k) || !pr.github_open_observed()
+                        })
+                    });
+                if ambiguous {
+                    return None;
+                }
+            }
+            by_key
+        };
         let counts = pp.map_or((0, 0, 0), |pp| {
             let po = pp
                 .owes
@@ -1152,6 +1189,7 @@ mod tests {
     ) -> PersonalHistory {
         parse_raw_personal_history(RawPersonalHistory {
             cur_raw: cur.map(|d| serde_json::to_string(d).unwrap()),
+            prev_cutoff_id: None,
             prev_cutoff: prev.map(|d| serde_json::to_string(d).unwrap()),
             expected_morning_missing: missing,
             stale_repo_raws: vec![],

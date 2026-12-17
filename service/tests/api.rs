@@ -2738,22 +2738,57 @@ async fn personal_blocks_v2_retains_newer_partial_open_activity_even_without_exi
 async fn personal_blocks_v2_marks_change_unavailable_when_prior_morning_has_unverified_engine_only_pr(
 ) {
     use chrono::{DateTime, TimeDelta, Utc};
-    use pr_hygiene::dashboard::Stage;
+    use pr_hygiene::dashboard::{ClosedPr, Stage};
     use pr_hygiene_service::store::Store;
 
     let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
     let app = app();
     let mut store = Store::open(&app.db).unwrap();
 
-    // Prior morning (Dec 15 07:05Z): closed_error is None across all repos, but #1234 (alice's
-    // authored PR) is an engine-only row (!github_open_observed) absent from raw `closed`
-    // (e.g. merged outside the 30-day closed window while carried forward as excluded in live View).
-    let mut prev = snapshot(5);
-    for r in &mut prev.repos {
+    // Prior day baseline (Dec 15 06:00Z): healthy with #1234 open.
+    let mut base = snapshot(5);
+    for r in &mut base.repos {
         r.engine_state_available = true;
         r.fetch_error = None;
         r.closed_error = None;
     }
+    base.generated_at = ts("2026-12-15T06:00:00Z");
+    base.closed_since = Some(base.generated_at - TimeDelta::days(30));
+    store
+        .import(
+            &base,
+            &serde_json::to_string(&base).unwrap(),
+            base.generated_at,
+        )
+        .unwrap();
+
+    // Partial snapshot (Dec 15 06:30Z) records confirmed merge of #1234.
+    let mut partial = base.clone();
+    partial.generated_at = ts("2026-12-15T06:30:00Z");
+    partial.repos[0].engine_state_available = false;
+    partial.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#1234"),
+        repo: PLATFORM.into(),
+        number: 1234,
+        author: Some("alice".into()),
+        author_id: Some(1001),
+        created_at: ts("2026-04-01T10:00:00Z"),
+        ready_at: Some(ts("2026-04-01T10:00:00Z")),
+        merged_at: Some(ts("2026-12-15T06:20:00Z")),
+        closed_at: ts("2026-12-15T06:20:00Z"),
+        reviews: vec![],
+    });
+    store
+        .import(
+            &partial,
+            &serde_json::to_string(&partial).unwrap(),
+            partial.generated_at,
+        )
+        .unwrap();
+
+    // Prior morning (Dec 15 07:05Z): closed_error is None across all repos, #1234 is an
+    // engine-only ghost absent from raw `closed`, excluded via carried-forward merge evidence.
+    let mut prev = base.clone();
     prev.generated_at = ts("2026-12-15T07:05:00Z");
     prev.closed_since = Some(prev.generated_at - TimeDelta::days(30));
     for p in &mut prev.prs {
@@ -2776,13 +2811,8 @@ async fn personal_blocks_v2_marks_change_unavailable_when_prior_morning_has_unve
         )
         .unwrap();
 
-    // Today (Dec 16 07:05Z): healthy, #1234 gone (Your move is 0).
-    let mut today = snapshot(5);
-    for r in &mut today.repos {
-        r.engine_state_available = true;
-        r.fetch_error = None;
-        r.closed_error = None;
-    }
+    // Today (Dec 16 07:05Z): healthy, #1234 gone (Your move is still 0).
+    let mut today = base.clone();
     today.generated_at = ts("2026-12-16T07:05:00Z");
     today.closed_since = Some(today.generated_at - TimeDelta::days(30));
     today.prs.retain(|p| p.key != format!("{PLATFORM}#1234"));
@@ -2796,22 +2826,316 @@ async fn personal_blocks_v2_marks_change_unavailable_when_prior_morning_has_unve
             today.generated_at,
         )
         .unwrap();
+    drop(store);
 
+    // With recorded effective exclusions for Dec 15, Change matches the real 0 -> 0 baseline.
     let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
     assert_eq!(status, StatusCode::OK, "{v2}");
     let rows = v2["blocks"][0]["rows"].as_array().unwrap();
     assert_eq!(rows[2][1]["text"], "0");
     assert_eq!(
-        rows[2][2]["text"], "—",
-        "unverified engine-only PR in prior morning must render em-dash rather than fake -1: {v2}"
+        rows[2][2]["text"], "0",
+        "recorded effective prior exclusions must keep carried-forward merge baseline at 0: {v2}"
+    );
+
+    // Simulate a pre-upgrade prior morning (no snapshot_closed_overlap): without recorded
+    // effective exclusions, the unverified engine-only PR must degrade honestly to em-dash.
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    let view_raw: String = conn
+        .query_row("SELECT body FROM view WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    let mut view_val: Value = serde_json::from_str(&view_raw).unwrap();
+    view_val
+        .as_object_mut()
+        .unwrap()
+        .remove("snapshot_closed_overlap");
+    conn.execute(
+        "UPDATE view SET body = ?1 WHERE id = 1",
+        [serde_json::to_string(&view_val).unwrap()],
+    )
+    .unwrap();
+    drop(conn);
+
+    let fresh = app_for_db(&app.db);
+    let (status_pre, v2_pre) =
+        get_json(&fresh, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_pre, StatusCode::OK, "{v2_pre}");
+    let rows_pre = v2_pre["blocks"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows_pre[2][1]["text"], "0");
+    assert_eq!(
+        rows_pre[2][2]["text"], "—",
+        "unverified engine-only PR without recorded effective exclusions must render em-dash: {v2_pre}"
     );
     assert!(
-        v2["blocks"][1]["elements"][0]["text"]
+        v2_pre["blocks"][1]["elements"][0]["text"]
             .as_str()
             .unwrap()
             .starts_with(
                 "Queue changes unavailable since yesterday morning (incomplete snapshot coverage)"
             ),
-        "{v2}"
+        "{v2_pre}"
+    );
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_healthy_to_healthy_and_partial_to_healthy_reopen_precedence_match() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+
+    for first_run_is_healthy in [true, false] {
+        let app = app();
+        let mut store = Store::open(&app.db).unwrap();
+
+        // Baseline healthy snapshot at 06:55Z so both branches start from identical retained rows.
+        let mut base = snapshot(5);
+        for r in &mut base.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        base.generated_at = ts("2026-12-15T06:55:00Z");
+        base.closed_since = Some(base.generated_at - TimeDelta::days(30));
+        for p in &mut base.prs {
+            p.updated_at = Some(ts("2026-12-15T06:50:00Z"));
+        }
+        store
+            .import(
+                &base,
+                &serde_json::to_string(&base).unwrap(),
+                base.generated_at,
+            )
+            .unwrap();
+
+        // Run A (started 07:00Z, healthy OR partial): observes #3000 and #1234 open at 07:06Z.
+        let mut run_a = base.clone();
+        run_a.generated_at = ts("2026-12-15T07:00:00Z");
+        run_a.repos[0].engine_state_available = first_run_is_healthy;
+        for p in &mut run_a.prs {
+            if p.key == format!("{PLATFORM}#3000") || p.key == format!("{PLATFORM}#1234") {
+                p.updated_at = Some(ts("2026-12-15T07:06:00Z"));
+            }
+        }
+        store
+            .import(
+                &run_a,
+                &serde_json::to_string(&run_a).unwrap(),
+                run_a.generated_at,
+            )
+            .unwrap();
+
+        // Run B (started 07:02Z > 07:00Z, healthy): read #3000 open at 07:03Z and closed without
+        // merge at 07:04Z (< 07:06Z reopen), AND read a confirmed merge of #1234 at 07:04Z.
+        let mut run_b = base.clone();
+        run_b.generated_at = ts("2026-12-15T07:02:00Z");
+        for p in &mut run_b.prs {
+            if p.key == format!("{PLATFORM}#3000") || p.key == format!("{PLATFORM}#1234") {
+                p.updated_at = Some(ts("2026-12-15T07:03:00Z"));
+            }
+        }
+        run_b.closed = vec![
+            ClosedPr {
+                key: format!("{PLATFORM}#3000"),
+                repo: PLATFORM.into(),
+                number: 3000,
+                author: Some("carol".into()),
+                author_id: Some(2),
+                created_at: ts("2026-04-15T00:00:00Z"),
+                ready_at: Some(ts("2026-04-15T00:00:00Z")),
+                merged_at: None,
+                closed_at: ts("2026-12-15T07:04:00Z"),
+                reviews: vec![],
+            },
+            ClosedPr {
+                key: format!("{PLATFORM}#1234"),
+                repo: PLATFORM.into(),
+                number: 1234,
+                author: Some("alice".into()),
+                author_id: Some(1001),
+                created_at: ts("2026-04-01T10:00:00Z"),
+                ready_at: Some(ts("2026-04-01T10:00:00Z")),
+                merged_at: Some(ts("2026-12-15T07:04:00Z")),
+                closed_at: ts("2026-12-15T07:04:00Z"),
+                reviews: vec![],
+            },
+        ];
+        store
+            .import(
+                &run_b,
+                &serde_json::to_string(&run_b).unwrap(),
+                run_b.generated_at,
+            )
+            .unwrap();
+
+        let (_, v2_b) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(
+            v2_b["blocks"][0]["rows"][1][1]["text"], "1",
+            "first_run_is_healthy={first_run_is_healthy}: 07:06Z reopen must beat 07:04Z unmerged closure: {v2_b}"
+        );
+        assert_eq!(
+            v2_b["blocks"][0]["rows"][2][1]["text"], "0",
+            "first_run_is_healthy={first_run_is_healthy}: confirmed merge #1234 must win over 07:06Z open activity: {v2_b}"
+        );
+
+        // Run C (07:08Z, healthy): strictly newer 07:07Z unmerged closure for #3000 (> 07:06Z)
+        // must take effect identically in both branches.
+        let mut run_c = base.clone();
+        run_c.generated_at = ts("2026-12-15T07:08:00Z");
+        run_c.closed = vec![ClosedPr {
+            key: format!("{PLATFORM}#3000"),
+            repo: PLATFORM.into(),
+            number: 3000,
+            author: Some("carol".into()),
+            author_id: Some(2),
+            created_at: ts("2026-04-15T00:00:00Z"),
+            ready_at: Some(ts("2026-04-15T00:00:00Z")),
+            merged_at: None,
+            closed_at: ts("2026-12-15T07:07:00Z"),
+            reviews: vec![],
+        }];
+        store
+            .import(
+                &run_c,
+                &serde_json::to_string(&run_c).unwrap(),
+                run_c.generated_at,
+            )
+            .unwrap();
+        let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+        assert_eq!(
+            v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+            "first_run_is_healthy={first_run_is_healthy}: newer 07:07Z closure must exclude #3000: {v2_c}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_change_uses_effective_prior_morning_exclusions_and_degrades_when_missing(
+) {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    // Dec 15 06:55Z baseline.
+    let mut base = snapshot(5);
+    for r in &mut base.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    base.generated_at = ts("2026-12-15T06:55:00Z");
+    base.closed_since = Some(base.generated_at - TimeDelta::days(30));
+    store
+        .import(
+            &base,
+            &serde_json::to_string(&base).unwrap(),
+            base.generated_at,
+        )
+        .unwrap();
+
+    // Dec 15 07:00Z partial run records #3000 reopened at 07:06Z.
+    let mut run_a = base.clone();
+    run_a.generated_at = ts("2026-12-15T07:00:00Z");
+    run_a.repos[0].engine_state_available = false;
+    for p in &mut run_a.prs {
+        if p.key == format!("{PLATFORM}#3000") {
+            p.updated_at = Some(ts("2026-12-15T07:06:00Z"));
+        }
+    }
+    store
+        .import(
+            &run_a,
+            &serde_json::to_string(&run_a).unwrap(),
+            run_a.generated_at,
+        )
+        .unwrap();
+
+    // Dec 15 07:02Z healthy run (selected as Dec 15 canonical morning!): raw `closed` has
+    // older 07:04Z unmerged closure for #3000, which carry-forward rejects so Dec 15's
+    // effective Reviews you owe count is 1.
+    let mut run_b = base.clone();
+    run_b.generated_at = ts("2026-12-15T07:02:00Z");
+    for p in &mut run_b.prs {
+        if p.key == format!("{PLATFORM}#3000") {
+            p.updated_at = Some(ts("2026-12-15T07:03:00Z"));
+        }
+    }
+    run_b.closed = vec![ClosedPr {
+        key: format!("{PLATFORM}#3000"),
+        repo: PLATFORM.into(),
+        number: 3000,
+        author: Some("carol".into()),
+        author_id: Some(2),
+        created_at: ts("2026-04-15T00:00:00Z"),
+        ready_at: Some(ts("2026-04-15T00:00:00Z")),
+        merged_at: None,
+        closed_at: ts("2026-12-15T07:04:00Z"),
+        reviews: vec![],
+    }];
+    store
+        .import(
+            &run_b,
+            &serde_json::to_string(&run_b).unwrap(),
+            run_b.generated_at,
+        )
+        .unwrap();
+
+    // Dec 16 07:05Z healthy run: queue is unchanged (Reviews you owe is still 1).
+    let mut today = base.clone();
+    today.generated_at = ts("2026-12-16T07:05:00Z");
+    today.closed_since = Some(today.generated_at - TimeDelta::days(30));
+    store
+        .import(
+            &today,
+            &serde_json::to_string(&today).unwrap(),
+            today.generated_at,
+        )
+        .unwrap();
+    drop(store);
+
+    let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status, StatusCode::OK, "{v2}");
+    let rows = v2["blocks"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows[1][1]["text"], "1");
+    assert_eq!(
+        rows[1][2]["text"], "0",
+        "unchanged queue after rejected raw unmerged closure must show 0, not +1: {v2}"
+    );
+    assert_eq!(
+        v2["blocks"][1]["elements"][0]["text"],
+        "Changes since yesterday morning · 0 of your PRs merged."
+    );
+
+    // When effective exclusions for the selected prior morning are absent (pre-upgrade View
+    // without snapshot_closed_overlap) and the prior raw snapshot has an unmerged overlap for
+    // alice, degrade honestly to em-dash instead of inventing +1.
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    let view_raw: String = conn
+        .query_row("SELECT body FROM view WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    let mut view_val: Value = serde_json::from_str(&view_raw).unwrap();
+    view_val
+        .as_object_mut()
+        .unwrap()
+        .remove("snapshot_closed_overlap");
+    conn.execute(
+        "UPDATE view SET body = ?1 WHERE id = 1",
+        [serde_json::to_string(&view_val).unwrap()],
+    )
+    .unwrap();
+    drop(conn);
+
+    let fresh = app_for_db(&app.db);
+    let (status_pre, v2_pre) =
+        get_json(&fresh, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status_pre, StatusCode::OK, "{v2_pre}");
+    assert_eq!(
+        v2_pre["blocks"][0]["rows"][1][2]["text"], "—",
+        "missing effective prior exclusions with raw unmerged overlap must degrade to em-dash: {v2_pre}"
     );
 }
