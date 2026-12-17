@@ -1534,7 +1534,8 @@ class PersonalBlocksPilot(unittest.TestCase):
             return '\n'.join(body)
 
         team_step_run = extract_step_run('Post team Blocks pilot DM to shumkov')
-        personal_step_run = extract_step_run('Post personal Blocks pilot DM to shumkov')
+        personal_step_run = extract_step_run('Prepare personal Blocks pilot payload')
+        personal_send_run = extract_step_run('Send personal Blocks pilot DM to shumkov')
 
         # Create a portable fixed-shell python3 stub inside a spaced directory to capture
         # exact NUL-delimited CLI args without depending on sys.executable in a shebang.
@@ -1610,10 +1611,23 @@ class PersonalBlocksPilot(unittest.TestCase):
                         '--personal-blocks-pilot',
                         '--pilot-artifact', 'pilot-personal-blocks.json',
                         '--run-attempt', '1',
-                        '--send',
                     ],
                 )
                 self.assertNotIn('--only', invoked)
+                rc_s, out_s, invoked_s = run_pilot_guard(personal_send_run, send=True, only=only_val, run_attempt='1')
+                self.assertEqual(rc_s, 0, f'personal send step failed: {out_s}')
+                self.assertEqual(
+                    invoked_s,
+                    [
+                        '.github/scripts/slack_digest.py',
+                        '--personal-blocks-pilot',
+                        '--prepared-payload', 'pilot-personal-blocks.json',
+                        '--pilot-artifact', 'pilot-personal-blocks.json',
+                        '--run-attempt', '1',
+                        '--send',
+                    ],
+                )
+                self.assertNotIn('--only', invoked_s)
 
                 self.assertEqual(
                     eval_group('workflow_dispatch', team=True, send=True, only=only_val),
@@ -1651,7 +1665,22 @@ class PersonalBlocksPilot(unittest.TestCase):
                 got = eval_group('workflow_dispatch', **kwargs)
                 self.assertNotIn(got, valid_queues, f'{label} must not displace a valid queue: {got}')
                 self.assertTrue(got.startswith('slack-digest-rejected-'), got)
-                if label != 'live_personal_rerun':
+                if label == 'live_personal_rerun':
+                    rc, _, invoked = run_pilot_guard(
+                        personal_step_run, send=True, run_attempt='2'
+                    )
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(
+                        invoked,
+                        [
+                            '.github/scripts/slack_digest.py',
+                            '--personal-blocks-pilot',
+                            '--pilot-artifact', 'pilot-personal-blocks.json',
+                            '--run-attempt', '2',
+                            '--send',
+                        ],
+                    )
+                else:
                     step_run = personal_step_run if kwargs.get('personal') else team_step_run
                     other_pilot = bool(kwargs.get('team') and kwargs.get('personal'))
                     rc, _, invoked = run_pilot_guard(
@@ -1665,6 +1694,88 @@ class PersonalBlocksPilot(unittest.TestCase):
                     )
                     self.assertEqual(rc, 1, f'{label}: Bash guard must reject')
                     self.assertIsNone(invoked, f'{label}: Bash guard must not invoke python3')
+
+    def test_personal_pilot_prepared_payload_sends_exact_uploaded_payload_without_refetch_and_rejects_tampering(self):
+        payload = valid_personal_v2_payload()
+
+        # Phase 1 (prepare / dry run): fetches service once, writes exact outbound payload, never touches Slack.
+        prepare_calls = []
+
+        def prepare_transport(method, url, headers, body=None):
+            prepare_calls.append((method, url))
+            self.assertEqual(url, SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2')
+            return 200, json.dumps(payload).encode()
+
+        code, _, prepared_path = self.run_pilot(prepare_transport, [], token='', channel=None)
+        self.assertEqual(code, 0)
+        self.assertEqual(prepare_calls, [('GET', SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2')])
+        prepared_data = json.loads(prepared_path.read_text())
+        self.assertFalse(prepared_data['sent'])
+        saved_copy = Path(self.dir.name) / 'prepared-copy.json'
+        saved_copy.write_text(prepared_path.read_text())
+
+        # Phase 2 (send --prepared-payload): makes ZERO service GETs and ONE Slack POST with
+        # the exact bit-for-bit prepared payload.
+        send_calls = []
+        posted = []
+
+        def send_transport(method, url, headers, body=None):
+            send_calls.append((method, url))
+            if url.endswith('/chat.postMessage'):
+                sent = json.loads(body)
+                posted.append(sent)
+                return 200, json.dumps({
+                    'ok': True,
+                    'channel': 'D8S925DM',
+                    'ts': '1734500000.000100',
+                    'message': {'blocks': sent['blocks']},
+                }).encode()
+            raise AssertionError(f'prepared send must never re-fetch service: {method} {url}')
+
+        code, _, final_artifact = self.run_pilot(
+            send_transport, ['--prepared-payload', str(saved_copy), '--send']
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(send_calls, [('POST', 'https://slack.com/api/chat.postMessage')])
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0], prepared_data['payload'])
+        final_data = json.loads(final_artifact.read_text())
+        self.assertTrue(final_data['sent'])
+        self.assertEqual(final_data['payload'], prepared_data['payload'])
+
+        # Refuses tampered recipient, already-sent artifact, invalid blocks, and live rerun
+        # BEFORE calling Slack.
+        for label, mutate, extra_argv in (
+            ('wrong_channel', lambda d: d['payload'].update(channel='U0ALICE'), []),
+            ('already_sent', lambda d: d.update(sent=True), []),
+            ('extra_field', lambda d: d['payload'].update(username='spoof'), []),
+            ('bad_blocks', lambda d: d['payload']['blocks'].append({'type': 'divider'}), []),
+            ('live_rerun', lambda d: None, ['--run-attempt', '2']),
+        ):
+            with self.subTest(label=label):
+                tampered = Path(self.dir.name) / f'tampered-{label}.json'
+                obj = json.loads(saved_copy.read_text())
+                mutate(obj)
+                tampered.write_text(json.dumps(obj))
+                bad_calls = []
+
+                def never_call(method, url, headers, body=None):
+                    bad_calls.append((method, url))
+                    raise AssertionError(f'{label}: must never call service or Slack')
+
+                code, _, _ = self.run_pilot(
+                    never_call, ['--prepared-payload', str(tampered), '--send', *extra_argv]
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(bad_calls, [])
+
+        # Workflow must upload the durable pre-send payload BEFORE the live Slack send step.
+        workflow_text = (Path(__file__).resolve().parents[2] / '.github/workflows/slack-digest.yml').read_text()
+        pre_upload_pos = workflow_text.find('name: personal-blocks-pilot-prepared')
+        send_step_pos = workflow_text.find('--prepared-payload pilot-personal-blocks.json')
+        self.assertNotEqual(pre_upload_pos, -1, 'workflow must upload durable personal-blocks-pilot-prepared artifact')
+        self.assertNotEqual(send_step_pos, -1, 'live send step must send the immutable --prepared-payload')
+        self.assertLess(pre_upload_pos, send_step_pos, 'pre-send durable upload must occur BEFORE live Slack send')
 
 
 if __name__ == '__main__':

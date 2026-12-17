@@ -619,7 +619,39 @@ def format_receipt_summary(receipt, secret=''):
     return f"channel={channel}, ts={ts}, confirmed_blocks={receipt.get('confirmed_blocks')}"
 
 
-def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path=None):
+def load_prepared_personal_payload(path, recipient_uid):
+    """Load and verify a previously prepared personal-blocks-pilot artifact
+    so live send posts the exact immutable payload uploaded before send."""
+    try:
+        raw = Path(path).read_text(encoding='utf-8')
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise Failed(f'invalid prepared pilot payload ({type(e).__name__})') from None
+    if not isinstance(data, dict):
+        raise Failed('prepared pilot payload must be a JSON object')
+    if data.get('mode') != 'personal-blocks-pilot':
+        raise Failed('prepared pilot payload has wrong mode')
+    if data.get('sent') is not False:
+        raise Failed('prepared pilot payload was already sent or lacks sent=false')
+    if data.get('recipient_login') != PILOT_RECIPIENT:
+        raise Failed('prepared pilot payload has wrong recipient_login')
+    if data.get('endpoint') != PERSONAL_BLOCKS_V2_ENDPOINT:
+        raise Failed('prepared pilot payload has wrong endpoint')
+    payload = data.get('payload')
+    if not isinstance(payload, dict):
+        raise Failed('prepared pilot payload is missing outbound payload')
+    text = payload.get('text')
+    blocks = payload.get('blocks')
+    validate_personal_v2_blocks(blocks, text)
+    expected = {**message(recipient_uid, text), 'blocks': blocks}
+    if payload != expected:
+        raise Failed('prepared pilot payload does not match canonical outbound contract')
+    return expected
+
+
+def run_personal_blocks_pilot(
+    now, recipient_uid, poster, summary, artifact_path=None, prepared_payload_path=None
+):
     """Send or preview ONLY the personal Blocks v2 digest (queue table + best next action)
     as a single DM to configured shumkov (no team digest, no channel, no fallback, no retry)."""
     if not (isinstance(recipient_uid, str) and USER_ID.fullmatch(recipient_uid)):
@@ -646,10 +678,14 @@ def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path
         if poster.send and not artifact_path:
             pre_send_write_failed = True
             raise Failed('--personal-blocks-pilot --send requires --pilot-artifact')
-        text, blocks = poster.personal_blocks_v2_message()
-        # Construct outbound Slack message strictly locally, ignoring any extra
-        # service fields.
-        payload = {**message(recipient_uid, text), 'blocks': blocks}
+        if prepared_payload_path is not None:
+            payload = load_prepared_personal_payload(prepared_payload_path, recipient_uid)
+            text = payload['text']
+        else:
+            text, blocks = poster.personal_blocks_v2_message()
+            # Construct outbound Slack message strictly locally, ignoring any extra
+            # service fields.
+            payload = {**message(recipient_uid, text), 'blocks': blocks}
         artifact['payload'] = payload
         if poster.send:
             try:
@@ -884,6 +920,8 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                         help='pilot mode: send only the personal Blocks v2 digest as a single DM to configured shumkov')
     parser.add_argument('--pilot-artifact', metavar='PATH',
                         help='write non-secret pilot payload and Slack receipt JSON to PATH')
+    parser.add_argument('--prepared-payload', metavar='PATH',
+                        help='send the exact immutable payload previously written to PATH by --personal-blocks-pilot')
     parser.add_argument('--run-attempt', type=int, default=1,
                         help='workflow run attempt number (live personal pilot refuses attempts > 1)')
     parser.add_argument('--service', default=SERVICE)
@@ -892,6 +930,8 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
         parser.error('--run-attempt must be >= 1')
     if args.team_blocks_pilot and args.personal_blocks_pilot:
         parser.error('--team-blocks-pilot and --personal-blocks-pilot cannot be combined')
+    if args.prepared_payload is not None and not (args.personal_blocks_pilot and args.send):
+        parser.error('--prepared-payload requires --personal-blocks-pilot --send')
 
     def summary(text):
         print(text)
@@ -957,7 +997,12 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
             return 1
         poster = Poster(http, service_base, token, bool(args.send), dm_blocks=False)
         rows = run_personal_blocks_pilot(
-            now or datetime.now(timezone.utc), recipient_uid, poster, summary, args.pilot_artifact
+            now or datetime.now(timezone.utc),
+            recipient_uid,
+            poster,
+            summary,
+            args.pilot_artifact,
+            prepared_payload_path=args.prepared_payload,
         )
         failed = [target for target, outcome in rows if outcome.startswith('FAILED')]
         if failed:

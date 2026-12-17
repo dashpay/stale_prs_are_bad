@@ -1094,32 +1094,37 @@ impl Reader {
             .flatten())
     }
 
-    /// For each stale repository in a view, fetch its retained raw snapshot
-    /// JSON when the stored `repos` row still matches that view's `data_as_of`
-    /// and predates `before_version`. Returns `(repo, snapshot_id, raw)` rows.
+    /// For each distinct `data_as_of` timestamp among stale repositories in a
+    /// captured view, fetch the matching immutable raw snapshot strictly before
+    /// `before_version` (without reading the mutable `repos` table and without
+    /// duplicating raw JSON reads when multiple stale repos share a snapshot).
+    /// Returns `(data_as_of, snapshot_id, raw)` rows.
     pub fn stale_repo_raw_snapshots(
         &self,
-        stale_repos: &[(&str, DateTime<Utc>)],
+        stale_as_of: &[DateTime<Utc>],
         before_version: i64,
-    ) -> anyhow::Result<Vec<(String, i64, String)>> {
-        if stale_repos.is_empty() {
+    ) -> anyhow::Result<Vec<(DateTime<Utc>, i64, String)>> {
+        if stale_as_of.is_empty() {
             return Ok(vec![]);
         }
+        let unique: std::collections::BTreeSet<DateTime<Utc>> =
+            stale_as_of.iter().copied().collect();
         let mut stmt = self.conn.prepare_cached(
-            "SELECT r.snapshot_id, s.raw
-             FROM repos r
-             JOIN snapshots s ON s.id = r.snapshot_id
-             WHERE r.repo = ?1 AND r.snapshot_id < ?2 AND r.good_at = ?3 AND s.raw IS NOT NULL",
+            "SELECT id, raw
+             FROM snapshots
+             WHERE id < ?1 AND generated_at = ?2 AND raw IS NOT NULL
+             ORDER BY id DESC
+             LIMIT 1",
         )?;
-        let mut out = vec![];
-        for &(repo, data_as_of) in stale_repos {
+        let mut out = Vec::with_capacity(unique.len());
+        for as_of in unique {
             let row: Option<(i64, String)> = stmt
-                .query_row(params![repo, before_version, ts(data_as_of)], |row| {
+                .query_row(params![before_version, ts(as_of)], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
                 })
                 .optional()?;
             if let Some((snapshot_id, raw)) = row {
-                out.push((repo.to_string(), snapshot_id, raw));
+                out.push((as_of, snapshot_id, raw));
             }
         }
         Ok(out)

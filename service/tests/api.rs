@@ -1299,11 +1299,16 @@ async fn personal_blocks_v2_preserves_closed_overlap_across_failed_fetches_and_c
     assert!(!v2_c["blocks"].to_string().contains("platform#3000"));
     assert!(!v2_c["text"].as_str().unwrap().contains("platform#3000"));
 
-    // Snapshot D: healthy refresh for platform where platform#3000 is open and NOT in `closed`.
-    // Retained closed-overlap evidence must be cleared on refresh.
+    // Snapshot D: healthy refresh for platform where platform#3000 is genuinely reopened
+    // (updated_at > closed_at) and NOT in `closed`. Retained closed-overlap evidence must clear.
     let mut snap_d = snap_a.clone();
     snap_d.generated_at = ts("2026-12-16T10:05:00Z");
     snap_d.closed.clear();
+    for p in &mut snap_d.prs {
+        if p.key == format!("{PLATFORM}#3000") {
+            p.updated_at = Some(ts("2026-12-16T10:00:00Z"));
+        }
+    }
     let mut store = Store::open(&app.db).unwrap();
     store
         .import(
@@ -1581,11 +1586,17 @@ async fn personal_blocks_v2_retains_closures_observed_during_partial_stale_snaps
         .unwrap()
         .contains("platform#3000"));
 
-    // Snapshot E: healthy refresh on platform where #3000 is reopened (open, not in `closed`)
-    // and #1234 is gone. Stale closure evidence must be superseded and good_at advanced.
+    // Snapshot E: healthy refresh on platform where #3000 is genuinely reopened
+    // (updated_at > closed_at, not in `closed`) and #1234 is gone. Stale closure evidence must
+    // be superseded and good_at advanced.
     let mut snap_e = snap_a.clone();
     snap_e.generated_at = ts("2026-12-16T11:05:00Z");
     snap_e.closed.clear();
+    for p in &mut snap_e.prs {
+        if p.key == format!("{PLATFORM}#3000") {
+            p.updated_at = Some(ts("2026-12-16T11:00:00Z"));
+        }
+    }
     snap_e.prs.retain(|p| p.key != format!("{PLATFORM}#1234"));
     for p in &mut snap_e.people {
         p.authored.retain(|k| k != &format!("{PLATFORM}#1234"));
@@ -2110,4 +2121,373 @@ async fn personal_blocks_v2_preserves_known_closure_on_engine_only_refresh_with_
     drop(conn);
     assert!(!persisted.contains("closed_overlap"));
     assert!(!persisted.contains("merged_overlap"));
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_marks_change_unavailable_when_prior_morning_had_closed_error() {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::{ClosedPr, Stage};
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    // Prior day snapshot 0: healthy baseline with #1234 (alice's move).
+    let mut prev_0 = snapshot(5);
+    for r in &mut prev_0.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    prev_0.generated_at = ts("2026-12-15T06:00:00Z");
+    prev_0.closed_since = Some(prev_0.generated_at - TimeDelta::days(30));
+    store
+        .import(
+            &prev_0,
+            &serde_json::to_string(&prev_0).unwrap(),
+            prev_0.generated_at,
+        )
+        .unwrap();
+
+    // Partial snapshot records #1234 merged before morning cutoff.
+    let mut partial = prev_0.clone();
+    partial.generated_at = ts("2026-12-15T06:30:00Z");
+    partial.repos[0].engine_state_available = false;
+    partial.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#1234"),
+        repo: PLATFORM.into(),
+        number: 1234,
+        author: Some("alice".into()),
+        author_id: Some(1001),
+        created_at: ts("2026-04-01T10:00:00Z"),
+        ready_at: Some(ts("2026-04-01T10:00:00Z")),
+        merged_at: Some(ts("2026-12-15T06:20:00Z")),
+        closed_at: ts("2026-12-15T06:20:00Z"),
+        reviews: vec![],
+    });
+    store
+        .import(
+            &partial,
+            &serde_json::to_string(&partial).unwrap(),
+            partial.generated_at,
+        )
+        .unwrap();
+
+    // Prior morning cutoff (Dec 15 07:05 UTC): healthy engine + open fetch, but closed_error failed
+    // while #1234 lingered as an engine-only ghost (so Dec 15's real Your move count was 0).
+    let mut prev_morning = prev_0.clone();
+    prev_morning.generated_at = ts("2026-12-15T07:05:00Z");
+    prev_morning.repos[0].closed_error = Some("502 Bad Gateway".into());
+    for p in &mut prev_morning.prs {
+        if p.key == format!("{PLATFORM}#1234") {
+            p.tracked = false;
+            p.created_at = None;
+            p.updated_at = None;
+            p.milestone = None;
+            p.priority = None;
+            p.author_id = None;
+            p.stage = Stage::Mergeable;
+            p.engine_state = Some("ready-to-merge".into());
+        }
+    }
+    store
+        .import(
+            &prev_morning,
+            &serde_json::to_string(&prev_morning).unwrap(),
+            prev_morning.generated_at,
+        )
+        .unwrap();
+
+    // Today's morning (Dec 16 07:05 UTC): healthy, #1234 gone (Your move is still 0).
+    let mut today = prev_0.clone();
+    today.generated_at = ts("2026-12-16T07:05:00Z");
+    today.closed_since = Some(today.generated_at - TimeDelta::days(30));
+    today.prs.retain(|p| p.key != format!("{PLATFORM}#1234"));
+    for p in &mut today.people {
+        p.authored.retain(|k| k != &format!("{PLATFORM}#1234"));
+    }
+    store
+        .import(
+            &today,
+            &serde_json::to_string(&today).unwrap(),
+            today.generated_at,
+        )
+        .unwrap();
+
+    let (status, v2) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(status, StatusCode::OK, "{v2}");
+    let rows = v2["blocks"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows[2][1]["text"], "0");
+    assert_eq!(
+        rows[2][2]["text"], "—",
+        "incomplete prior morning closed_error must render em-dash instead of fake -1 movement: {v2}"
+    );
+    assert!(
+        v2["blocks"][1]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(
+                "Queue changes unavailable since yesterday morning (incomplete snapshot coverage)"
+            ),
+        "Block 1 must honestly state incomplete snapshot coverage: {v2}"
+    );
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_keeps_unmerged_closure_on_older_open_read_and_clears_on_newer_partial_or_healthy_reopen(
+) {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::Store;
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    // Snapshot A (10:00Z): healthy baseline with #3000 (alice owes) and #1234 (alice's move).
+    let mut snap_a = snapshot(5);
+    for r in &mut snap_a.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    snap_a.generated_at = ts("2026-12-16T10:00:00Z");
+    snap_a.closed_since = Some(snap_a.generated_at - TimeDelta::days(30));
+    for p in &mut snap_a.prs {
+        p.updated_at = Some(ts("2026-12-16T09:50:00Z"));
+    }
+    store
+        .import(
+            &snap_a,
+            &serde_json::to_string(&snap_a).unwrap(),
+            snap_a.generated_at,
+        )
+        .unwrap();
+
+    // Snapshot B (10:04Z): partial run records unmerged closure of #3000 at 10:04Z and
+    // confirmed merge of #1234 at 10:04Z.
+    let mut snap_b = snap_a.clone();
+    snap_b.generated_at = ts("2026-12-16T10:04:00Z");
+    snap_b.repos[0].engine_state_available = false;
+    snap_b.closed = vec![
+        ClosedPr {
+            key: format!("{PLATFORM}#3000"),
+            repo: PLATFORM.into(),
+            number: 3000,
+            author: Some("carol".into()),
+            author_id: Some(2),
+            created_at: ts("2026-04-15T00:00:00Z"),
+            ready_at: Some(ts("2026-04-15T00:00:00Z")),
+            merged_at: None,
+            closed_at: ts("2026-12-16T10:04:00Z"),
+            reviews: vec![],
+        },
+        ClosedPr {
+            key: format!("{PLATFORM}#1234"),
+            repo: PLATFORM.into(),
+            number: 1234,
+            author: Some("alice".into()),
+            author_id: Some(1001),
+            created_at: ts("2026-04-01T10:00:00Z"),
+            ready_at: Some(ts("2026-04-01T10:00:00Z")),
+            merged_at: Some(ts("2026-12-16T10:04:00Z")),
+            closed_at: ts("2026-12-16T10:04:00Z"),
+            reviews: vec![],
+        },
+    ];
+    store
+        .import(
+            &snap_b,
+            &serde_json::to_string(&snap_b).unwrap(),
+            snap_b.generated_at,
+        )
+        .unwrap();
+
+    // Snapshot C (10:05Z): overlapping healthy run that read #3000 open at 10:02Z (< 10:04Z)
+    // and then failed its closed-PR fetch. Must NOT clear #3000's 10:04Z closure!
+    let mut snap_c = snap_a.clone();
+    snap_c.generated_at = ts("2026-12-16T10:05:00Z");
+    snap_c.closed.clear();
+    snap_c.repos[0].closed_error = Some("502 Bad Gateway".into());
+    for p in &mut snap_c.prs {
+        if p.key == format!("{PLATFORM}#3000") {
+            p.updated_at = Some(ts("2026-12-16T10:02:00Z"));
+        }
+    }
+    store
+        .import(
+            &snap_c,
+            &serde_json::to_string(&snap_c).unwrap(),
+            snap_c.generated_at,
+        )
+        .unwrap();
+
+    let (_, v2_c) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(
+        v2_c["blocks"][0]["rows"][1][1]["text"], "0",
+        "open read at 10:02Z predating 10:04Z unmerged closure must NOT clear exclusion: {v2_c}"
+    );
+    assert_eq!(
+        v2_c["blocks"][0]["rows"][2][1]["text"], "0",
+        "confirmed merge #1234 must stay excluded: {v2_c}"
+    );
+
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    let (sid_c, good_c): (i64, String) = conn
+        .query_row(
+            "SELECT snapshot_id, good_at FROM repos WHERE repo = ?1",
+            [PLATFORM],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    drop(conn);
+
+    // Snapshot D (10:07Z): partial run (fetch_error = None, engine_state_available = false)
+    // sees #3000 reopened at 10:06Z (> 10:04Z) and also lists #1234 with 10:06Z.
+    // Must clear unmerged #3000 WITHOUT advancing good_at/snapshot_id, and NEVER clear merged #1234!
+    let mut snap_d = snap_a.clone();
+    snap_d.generated_at = ts("2026-12-16T10:07:00Z");
+    snap_d.closed.clear();
+    snap_d.repos[0].engine_state_available = false;
+    for p in &mut snap_d.prs {
+        if p.key == format!("{PLATFORM}#3000") || p.key == format!("{PLATFORM}#1234") {
+            p.updated_at = Some(ts("2026-12-16T10:06:00Z"));
+        }
+    }
+    store
+        .import(
+            &snap_d,
+            &serde_json::to_string(&snap_d).unwrap(),
+            snap_d.generated_at,
+        )
+        .unwrap();
+
+    let (_, v2_d) = get_json(&app, "/api/v1/people/alice?format=slack-blocks-v2").await;
+    assert_eq!(
+        v2_d["blocks"][0]["rows"][1][1]["text"], "1",
+        "partial run with newer 10:06Z GitHub reopen must clear 10:04Z unmerged closure: {v2_d}"
+    );
+    assert_eq!(
+        v2_d["blocks"][0]["rows"][2][1]["text"], "0",
+        "partial run reopen observation must NEVER clear confirmed merge #1234: {v2_d}"
+    );
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    let (sid_d, good_d): (i64, String) = conn
+        .query_row(
+            "SELECT snapshot_id, good_at FROM repos WHERE repo = ?1",
+            [PLATFORM],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    drop(conn);
+    assert_eq!(sid_d, sid_c, "partial reopen must not advance snapshot_id");
+    assert_eq!(good_d, good_c, "partial reopen must not advance good_at");
+}
+
+#[tokio::test]
+async fn personal_blocks_v2_stale_recovery_resolves_immutable_snapshot_even_after_concurrent_refresh_and_deduplicates_reads(
+) {
+    use chrono::{DateTime, TimeDelta, Utc};
+    use pr_hygiene::dashboard::ClosedPr;
+    use pr_hygiene_service::store::{Reader, Store};
+
+    let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+    let app = app();
+    let mut store = Store::open(&app.db).unwrap();
+
+    // Snapshot A (07:05Z): both repos healthy; platform#3000 merged mid-run.
+    let mut snap_a = snapshot(5);
+    for r in &mut snap_a.repos {
+        r.engine_state_available = true;
+        r.fetch_error = None;
+        r.closed_error = None;
+    }
+    snap_a.generated_at = ts("2026-12-16T07:05:00Z");
+    snap_a.closed_since = Some(snap_a.generated_at - TimeDelta::days(30));
+    snap_a.closed.push(ClosedPr {
+        key: format!("{PLATFORM}#3000"),
+        repo: PLATFORM.into(),
+        number: 3000,
+        author: Some("carol".into()),
+        author_id: Some(2),
+        created_at: ts("2026-12-10T00:00:00Z"),
+        ready_at: Some(ts("2026-12-10T00:00:00Z")),
+        merged_at: Some(ts("2026-12-16T07:04:00Z")),
+        closed_at: ts("2026-12-16T07:04:00Z"),
+        reviews: vec![],
+    });
+    store
+        .import(
+            &snap_a,
+            &serde_json::to_string(&snap_a).unwrap(),
+            snap_a.generated_at,
+        )
+        .unwrap();
+
+    // Snapshot B (08:05Z): BOTH repos fail fetch, sharing data_as_of = 07:05Z.
+    let mut snap_b = snap_a.clone();
+    snap_b.generated_at = ts("2026-12-16T08:05:00Z");
+    snap_b.prs.clear();
+    snap_b.closed.clear();
+    for r in &mut snap_b.repos {
+        r.fetch_error = Some("502".into());
+        r.engine_state_available = false;
+    }
+    store
+        .import(
+            &snap_b,
+            &serde_json::to_string(&snap_b).unwrap(),
+            snap_b.generated_at,
+        )
+        .unwrap();
+
+    // Strip closed_overlap from view B to simulate a pre-upgrade captured View.
+    let conn = rusqlite::Connection::open(&app.db).unwrap();
+    let view_raw: String = conn
+        .query_row("SELECT body FROM view WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    let mut view_val: Value = serde_json::from_str(&view_raw).unwrap();
+    view_val.as_object_mut().unwrap().remove("closed_overlap");
+    conn.execute(
+        "UPDATE view SET body = ?1 WHERE id = 1",
+        [serde_json::to_string(&view_val).unwrap()],
+    )
+    .unwrap();
+    drop(conn);
+
+    // Capture View B, THEN concurrently ingest healthy Snapshot C (09:05Z) replacing `repos` rows.
+    let reader = Reader::open(&app.db).unwrap();
+    let view_b = reader.view().unwrap().unwrap();
+    assert_eq!(view_b.stale_repos().len(), 2);
+
+    let mut snap_c = snap_a.clone();
+    snap_c.generated_at = ts("2026-12-16T09:05:00Z");
+    snap_c.closed.clear();
+    store
+        .import(
+            &snap_c,
+            &serde_json::to_string(&snap_c).unwrap(),
+            snap_c.generated_at,
+        )
+        .unwrap();
+
+    // Lookup against immutable `snapshots` must still find Snapshot A once (deduplicated
+    // across both stale repos sharing data_as_of = 07:05Z) even though `repos` moved to C.
+    let stale_as_of: Vec<DateTime<Utc>> = view_b
+        .repos
+        .iter()
+        .filter(|r| r.stale)
+        .filter_map(|r| r.data_as_of)
+        .collect();
+    let rows = reader
+        .stale_repo_raw_snapshots(&stale_as_of, view_b.version)
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "stale recovery must resolve immutable Snapshot A after concurrent refresh and deduplicate shared data_as_of"
+    );
+    assert_eq!(rows[0].0, snap_a.generated_at);
+    assert!(rows[0].2.contains(&format!("{PLATFORM}#3000")));
 }

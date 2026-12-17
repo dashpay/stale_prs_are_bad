@@ -103,9 +103,9 @@ pub(crate) struct RawPersonalHistory {
     pub cur_raw: Option<String>,
     pub prev_cutoff: Option<String>,
     pub expected_morning_missing: Option<NaiveDate>,
-    /// `(repo, snapshot_id, raw)` for stale repos whose retained pre-upgrade
-    /// raw snapshot is still on disk and predates `view.version`.
-    pub stale_repo_raws: Vec<(String, i64, String)>,
+    /// Deduplicated `(data_as_of, snapshot_id, raw)` rows for stale repos
+    /// resolved against immutable `snapshots` strictly before `view.version`.
+    pub stale_repo_raws: Vec<(DateTime<Utc>, i64, String)>,
 }
 
 /// Parsed snapshot-level history shared across all logins for `view.version`.
@@ -114,14 +114,15 @@ pub(crate) struct PersonalHistory {
     pub cur_raw: Option<RawPersonalCurrent>,
     pub prev_cutoff: Option<RawPersonalPrior>,
     pub expected_morning_missing: Option<NaiveDate>,
-    /// Recovered closure evidence per stale repository from its retained raw
-    /// snapshot (`repos.snapshot_id`).
-    pub stale_repo_closed: Vec<(String, Vec<view::ClosureEvidence>)>,
+    /// Recovered closure evidence keyed by distinct stale `data_as_of`
+    /// timestamp (parsed once and shared across all stale repos from that
+    /// snapshot).
+    pub stale_closed_by_as_of: HashMap<DateTime<Utc>, Vec<view::ClosureEvidence>>,
 }
 
 /// Fetch at most two raw snapshot JSON strings (`cur_raw` and prior canonical
-/// UTC morning `prev_cutoff`) plus retained raw snapshots for any stale repos
-/// while holding the read-only SQLite lock.
+/// UTC morning `prev_cutoff`) plus one deduplicated retained raw snapshot per
+/// distinct stale `data_as_of` while holding the read-only SQLite lock.
 pub(crate) fn fetch_raw_personal_history(
     reader: &Reader,
     view: &View,
@@ -136,13 +137,13 @@ pub(crate) fn fetch_raw_personal_history(
         Some((id, _)) => reader.snapshot_raw(id)?,
         None => None,
     };
-    let stale: Vec<(&str, DateTime<Utc>)> = view
+    let stale_as_of: Vec<DateTime<Utc>> = view
         .repos
         .iter()
         .filter(|r| r.stale)
-        .filter_map(|r| Some((r.repo.as_str(), r.data_as_of?)))
+        .filter_map(|r| r.data_as_of)
         .collect();
-    let stale_repo_raws = reader.stale_repo_raw_snapshots(&stale, view.version)?;
+    let stale_repo_raws = reader.stale_repo_raw_snapshots(&stale_as_of, view.version)?;
     Ok(RawPersonalHistory {
         cur_raw,
         prev_cutoff,
@@ -171,25 +172,17 @@ pub(crate) fn parse_raw_personal_history(
         .as_deref()
         .map(|s| serde_json::from_str::<RawPersonalPrior>(s).context("prior raw snapshot"))
         .transpose()?;
-    let mut parsed_by_id: HashMap<i64, Vec<view::ClosureEvidence>> = HashMap::new();
-    let mut stale_repo_closed = Vec::with_capacity(raw.stale_repo_raws.len());
-    for (repo, snapshot_id, body) in raw.stale_repo_raws {
-        let closed = match parsed_by_id.get(&snapshot_id) {
-            Some(cached) => cached.clone(),
-            None => {
-                let parsed: RawClosedSnapshot = serde_json::from_str(&body)
-                    .with_context(|| format!("retained raw snapshot {snapshot_id}"))?;
-                parsed_by_id.insert(snapshot_id, parsed.closed.clone());
-                parsed.closed
-            }
-        };
-        stale_repo_closed.push((repo, closed));
+    let mut stale_closed_by_as_of = HashMap::with_capacity(raw.stale_repo_raws.len());
+    for (as_of, snapshot_id, body) in raw.stale_repo_raws {
+        let parsed: RawClosedSnapshot = serde_json::from_str(&body)
+            .with_context(|| format!("retained raw snapshot {snapshot_id}"))?;
+        stale_closed_by_as_of.insert(as_of, parsed.closed);
     }
     Ok(PersonalHistory {
         cur_raw,
         prev_cutoff,
         expected_morning_missing: raw.expected_morning_missing,
-        stale_repo_closed,
+        stale_closed_by_as_of,
     })
 }
 
@@ -774,12 +767,17 @@ pub(crate) fn personal_blocks_v2(
             }
         }
     }
-    for (repo, closed_list) in &history.stale_repo_closed {
-        for c in closed_list {
-            if view_prs_by_key.get(c.key.as_str()).is_some_and(|pr| {
-                pr.repo == *repo && view::closure_supersedes_open(pr, c.merged_at, c.closed_at)
-            }) {
-                closed_keys.insert(c.key.as_str());
+    for r in view.repos.iter().filter(|r| r.stale) {
+        if let Some(closed_list) = r
+            .data_as_of
+            .and_then(|as_of| history.stale_closed_by_as_of.get(&as_of))
+        {
+            for c in closed_list {
+                if view_prs_by_key.get(c.key.as_str()).is_some_and(|pr| {
+                    pr.repo == r.repo && view::closure_supersedes_open(pr, c.merged_at, c.closed_at)
+                }) {
+                    closed_keys.insert(c.key.as_str());
+                }
             }
         }
     }
@@ -804,7 +802,10 @@ pub(crate) fn personal_blocks_v2(
 
     let cur_repos = view_repo_set(view);
     let queue_comparable = match (history.prev_cutoff.as_ref(), &cur_repos) {
-        (Some(prev_snap), Some(cur_set)) => repo_set(&prev_snap.repos).as_ref() == Some(cur_set),
+        (Some(prev_snap), Some(cur_set)) => {
+            prev_snap.repos.iter().all(|r| r.closed_error.is_none())
+                && repo_set(&prev_snap.repos).as_ref() == Some(cur_set)
+        }
         _ => false,
     };
 

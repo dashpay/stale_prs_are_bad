@@ -112,10 +112,9 @@ jobs:
           path: pilot-team-blocks.json
           retention-days: 7
           if-no-files-found: error
-      - name: Post personal Blocks pilot DM to shumkov
+      - name: Prepare personal Blocks pilot payload
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot }}
         env:
-          PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
           SEND: ${{ inputs.send }}
           FORCE: ${{ inputs.force }}
           ONLY: ${{ inputs.only }}
@@ -129,8 +128,26 @@ jobs:
             exit 1
           fi
           args=(--personal-blocks-pilot --pilot-artifact pilot-personal-blocks.json --run-attempt "$RUN_ATTEMPT")
-          if [[ "$SEND" == true ]]; then args+=(--send); fi
+          if [[ "$SEND" == true && "$RUN_ATTEMPT" != 1 ]]; then
+            args+=(--send)
+          fi
           python3 .github/scripts/slack_digest.py "${args[@]}"
+      - name: Upload durable pre-send personal pilot payload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot && inputs.send }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: personal-blocks-pilot-prepared
+          path: pilot-personal-blocks.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Send personal Blocks pilot DM to shumkov
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot && inputs.send }}
+        env:
+          PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/slack_digest.py --personal-blocks-pilot --prepared-payload pilot-personal-blocks.json --pilot-artifact pilot-personal-blocks.json --run-attempt "$RUN_ATTEMPT" --send
       - name: Upload non-secret personal pilot payload artifact
         if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
