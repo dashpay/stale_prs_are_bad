@@ -176,8 +176,40 @@ pub(crate) fn pick_morning_for_date(
         })
 }
 
-fn sub_days(day: NaiveDate, n: u64) -> Option<NaiveDate> {
+pub(crate) fn sub_days(day: NaiveDate, n: u64) -> Option<NaiveDate> {
     day.checked_sub_days(Days::new(n))
+}
+
+/// Select the prior canonical UTC morning snapshot ID for `cur_date` from
+/// `headers` with `id <= prev_max_id`, returning the matched `(id, at)` and
+/// the expected UTC date if a fallback morning was used instead.
+pub(crate) fn pick_prev_morning_id(
+    headers: &[(i64, DateTime<Utc>)],
+    prev_max_id: i64,
+    cur_date: NaiveDate,
+) -> (Option<(i64, DateTime<Utc>)>, Option<NaiveDate>) {
+    let expected_days = if cur_date.weekday() == Weekday::Mon {
+        3
+    } else {
+        1
+    };
+    let expected_date = sub_days(cur_date, expected_days);
+    let mut prev_id = expected_date.and_then(|d| pick_morning_for_date(headers, prev_max_id, d));
+    let mut expected_morning_missing = None;
+    if prev_id.is_none() {
+        // Prefer earlier mornings (`expected_days + 1 ..= 7`) before later ones
+        // (`1 .. expected_days`) so weekend/gap work is not dropped.
+        for offset in ((expected_days + 1)..=7).chain(1..expected_days) {
+            if let Some(day) = sub_days(cur_date, offset) {
+                if let Some(found) = pick_morning_for_date(headers, prev_max_id, day) {
+                    prev_id = Some(found);
+                    expected_morning_missing = expected_date;
+                    break;
+                }
+            }
+        }
+    }
+    (prev_id, expected_morning_missing)
 }
 
 /// Fetch only the raw JSON strings needed for `view` (at most 8 SQLite rows)
@@ -205,27 +237,7 @@ pub(crate) fn fetch_raw_history(reader: &Reader, view: &View) -> anyhow::Result<
     };
 
     let prev_max_id = view.version - 1;
-    let expected_days = if cur_date.weekday() == Weekday::Mon {
-        3
-    } else {
-        1
-    };
-    let expected_date = sub_days(cur_date, expected_days);
-    let mut prev_id = expected_date.and_then(|d| pick_morning_for_date(&headers, prev_max_id, d));
-    let mut expected_morning_missing = None;
-    if prev_id.is_none() {
-        // Prefer earlier mornings (`expected_days + 1 ..= 7`) before later ones
-        // (`1 .. expected_days`) so weekend/gap work is not dropped.
-        for offset in ((expected_days + 1)..=7).chain(1..expected_days) {
-            if let Some(day) = sub_days(cur_date, offset) {
-                if let Some(found) = pick_morning_for_date(&headers, prev_max_id, day) {
-                    prev_id = Some(found);
-                    expected_morning_missing = expected_date;
-                    break;
-                }
-            }
-        }
-    }
+    let (prev_id, expected_morning_missing) = pick_prev_morning_id(&headers, prev_max_id, cur_date);
 
     let prev_cutoff = match prev_id {
         Some((id, _)) => load_raw(id)?,
@@ -367,7 +379,7 @@ struct Report {
     dashboard_review_url: String,
 }
 
-fn stage_owner(stages: &[StageOut], stage: Stage) -> Option<Owner> {
+pub(crate) fn stage_owner(stages: &[StageOut], stage: Stage) -> Option<Owner> {
     stages
         .iter()
         .find(|s| s.stage == stage && s.in_flow)
@@ -379,14 +391,14 @@ fn is_prior_late(pr: &RawPriorPr) -> bool {
         && matches!(pr.lateness, Some(Lateness::Late | Lateness::VeryLate))
 }
 
-fn repo_set(repos: &[RepoOut]) -> Option<BTreeSet<&str>> {
+pub(crate) fn repo_set(repos: &[RepoOut]) -> Option<BTreeSet<&str>> {
     if repos.is_empty() || repos.iter().any(|r| !view::is_good(r)) {
         return None;
     }
     Some(repos.iter().map(|r| r.repo.as_str()).collect())
 }
 
-fn view_repo_set(view: &View) -> Option<BTreeSet<&str>> {
+pub(crate) fn view_repo_set(view: &View) -> Option<BTreeSet<&str>> {
     if view.repos.is_empty() || view.repos.iter().any(|r| r.stale) {
         return None;
     }
@@ -416,7 +428,7 @@ fn pr_word(n: usize) -> &'static str {
     }
 }
 
-fn repo_word(n: usize) -> &'static str {
+pub(crate) fn repo_word(n: usize) -> &'static str {
     if n == 1 {
         "repository"
     } else {
@@ -424,7 +436,7 @@ fn repo_word(n: usize) -> &'static str {
     }
 }
 
-fn format_delta(delta: Option<isize>) -> String {
+pub(crate) fn format_delta(delta: Option<isize>) -> String {
     match delta {
         None => "—".into(),
         Some(0) => "0".into(),
@@ -479,7 +491,7 @@ pub(crate) fn format_duration(secs: i64) -> String {
     }
 }
 
-fn format_utc_stamp(at: DateTime<Utc>) -> String {
+pub(crate) fn format_utc_stamp(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
@@ -658,24 +670,24 @@ fn format_overdue_reason(pr: &PrOut) -> String {
     }
 }
 
-struct StackSummary {
-    min_open_position: u32,
-    observed_open: usize,
-    size: u32,
-    closed: u32,
+pub(crate) struct StackSummary {
+    pub(crate) min_open_position: u32,
+    pub(crate) observed_open: usize,
+    pub(crate) size: u32,
+    pub(crate) closed: u32,
 }
 
 impl StackSummary {
-    fn is_complete(&self) -> bool {
+    pub(crate) fn is_complete(&self) -> bool {
         self.observed_open == self.size.saturating_sub(self.closed) as usize
     }
 
-    fn is_multi_open(&self) -> bool {
+    pub(crate) fn is_multi_open(&self) -> bool {
         self.size.saturating_sub(self.closed) > 1
     }
 }
 
-fn stack_summaries<'a>(
+pub(crate) fn stack_summaries<'a>(
     view: &'a View,
     closed_keys: &HashSet<&str>,
 ) -> HashMap<(&'a str, u32), StackSummary> {
@@ -715,7 +727,10 @@ fn stack_clause(pr: &PrOut, stacks: &HashMap<(&str, u32), StackSummary>) -> Opti
     }
 }
 
-fn is_first_open_multi_layer(pr: &PrOut, stacks: &HashMap<(&str, u32), StackSummary>) -> bool {
+pub(crate) fn is_first_open_multi_layer(
+    pr: &PrOut,
+    stacks: &HashMap<(&str, u32), StackSummary>,
+) -> bool {
     let Some(s) = pr.stack else {
         return false;
     };
@@ -1560,7 +1575,7 @@ fn build_report(view: &View, history: &History, dashboard: &str) -> Report {
     }
 }
 
-fn table_cell(text: &str) -> Value {
+pub(crate) fn table_cell(text: &str) -> Value {
     json!({"type": "raw_text", "text": text})
 }
 

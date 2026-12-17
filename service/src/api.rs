@@ -293,6 +293,10 @@ enum Format {
     /// Accessible text plus native Block Kit blocks (personal DM or team digest).
     #[serde(rename = "slack-blocks")]
     SlackBlocks,
+    /// Personal morning Blocks digest v2 with queue-movement table and
+    /// best next action (`/api/v1/people/{login}` only).
+    #[serde(rename = "slack-blocks-v2")]
+    SlackBlocksV2,
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,6 +318,15 @@ pub async fn person(
     if !is_login(&login) {
         return Err(ApiError::bad_request("not a GitHub login"));
     }
+    if format == Format::SlackBlocksV2 {
+        return match state.personal_blocks_v2(&login).await? {
+            Some(payload) => Ok(json_response(&headers, &payload)),
+            None => Ok(
+                ApiError::not_found(format!("{login} is not in the PR Hygiene data"))
+                    .into_response(),
+            ),
+        };
+    }
     let view = state.view().await?;
     let Some(person) = view.person(&login) else {
         return Ok(match format {
@@ -324,7 +337,7 @@ pub async fn person(
                     digest::VERSION
                 ),
             ),
-            Format::Json | Format::SlackBlocks => {
+            Format::Json | Format::SlackBlocks | Format::SlackBlocksV2 => {
                 ApiError::not_found(format!("{login} is not in the PR Hygiene data"))
                     .into_response()
             }
@@ -339,6 +352,7 @@ pub async fn person(
                 &slack::person_blocks(&view, person, &state.ingest.audience),
             ))
         }
+        Format::SlackBlocksV2 => unreachable!(),
         Format::Json => None,
     };
     if let Some(body) = body {
@@ -376,6 +390,9 @@ pub async fn team_digest(
     q: Result<Query<FormatQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let format = query(q)?.format.unwrap_or(Format::Text);
+    if matches!(format, Format::Json | Format::SlackBlocksV2) {
+        return Err(ApiError::bad_request("format: text, slack or slack-blocks"));
+    }
     if format == Format::SlackBlocks {
         let payload = state.team_blocks().await?;
         return Ok(json_response(&headers, &payload));
@@ -384,8 +401,7 @@ pub async fn team_digest(
     let body = match format {
         Format::Text => digest::team(&view, &state.ingest.audience),
         Format::Slack => slack::team(&view, &state.ingest.audience),
-        Format::Json => return Err(ApiError::bad_request("format: text, slack or slack-blocks")),
-        Format::SlackBlocks => unreachable!(),
+        Format::Json | Format::SlackBlocks | Format::SlackBlocksV2 => unreachable!(),
     };
     Ok(cacheable(
         &headers,

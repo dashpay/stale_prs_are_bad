@@ -82,6 +82,7 @@ pub fn overlay(
         if let (Some(v), Some(as_of)) = (pushed, data_as_of.get(p.repo.as_str())) {
             let was = p.stage;
             apply(p, v, *as_of, &view.stages, now);
+            out.verdict_overlaid.insert(p.key.clone());
             changed.push((was, p.clone(), *v));
         }
         true
@@ -96,6 +97,7 @@ pub fn overlay(
             .is_some_and(|s| changed_stacks.contains(&(p.repo.as_str(), s.number)))
         {
             p.stack = None;
+            out.stack_invalidated.insert(p.key.clone());
         }
     }
 

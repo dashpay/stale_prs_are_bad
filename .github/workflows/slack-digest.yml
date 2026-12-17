@@ -28,10 +28,26 @@ on:
         description: Send only the new team Blocks digest as a single DM to shumkov (no personal DM, no channel post)
         type: boolean
         default: false
+      personal_blocks_pilot:
+        description: Send only the personal Blocks v2 digest as a single DM to shumkov (no team DM, no channel post)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot) && 'slack-digest-pilot' || 'slack-digest' }}
+  group: >-
+    ${{
+      github.event_name == 'workflow_dispatch' && (inputs.team_blocks_pilot || inputs.personal_blocks_pilot) && (
+        (inputs.team_blocks_pilot && inputs.personal_blocks_pilot)
+        || inputs.force
+        || inputs.blocks
+        || (inputs.only != '' && inputs.only != 'shumkov')
+        || (inputs.personal_blocks_pilot && inputs.send && github.run_attempt != '1')
+      ) && format('slack-digest-rejected-{0}-{1}', github.run_id, github.run_attempt)
+      || (github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && 'slack-digest-personal-pilot')
+      || (github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot && 'slack-digest-pilot')
+      || 'slack-digest'
+    }}
   cancel-in-progress: false
 jobs:
   post:
@@ -57,7 +73,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Post what is due
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot) }}
+        if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.team_blocks_pilot || inputs.personal_blocks_pilot)) }}
         env:
           PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
           PR_REVIEW_SLACK_DM_BLOCKS: ${{ vars.PR_REVIEW_SLACK_DM_BLOCKS == 'true' || (inputs.only != '' && inputs.blocks) }}
@@ -78,20 +94,65 @@ jobs:
           FORCE: ${{ inputs.force }}
           ONLY: ${{ inputs.only }}
           BLOCKS: ${{ inputs.blocks }}
+          PERSONAL_PILOT: ${{ inputs.personal_blocks_pilot }}
         run: |
           set -euo pipefail
-          if [[ "$FORCE" == true || "$BLOCKS" == true || ( -n "$ONLY" && "$ONLY" != shumkov ) ]]; then
-            echo "::error::team_blocks_pilot cannot be combined with force, blocks, or another only recipient"
+          if [[ "$FORCE" == true || "$BLOCKS" == true || "$PERSONAL_PILOT" == true || ( -n "$ONLY" && "$ONLY" != [Ss][Hh][Uu][Mm][Kk][Oo][Vv] ) ]]; then
+            echo "::error::team_blocks_pilot cannot be combined with force, blocks, personal_blocks_pilot, or another only recipient"
             exit 1
           fi
           args=(--team-blocks-pilot --pilot-artifact pilot-team-blocks.json)
           if [[ "$SEND" == true ]]; then args+=(--send); fi
           python3 .github/scripts/slack_digest.py "${args[@]}"
       - name: Upload non-secret pilot payload artifact
-        if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot }}
+        if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot && !inputs.personal_blocks_pilot }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: team-blocks-pilot
           path: pilot-team-blocks.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Prepare personal Blocks pilot payload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot }}
+        env:
+          SEND: ${{ inputs.send }}
+          FORCE: ${{ inputs.force }}
+          ONLY: ${{ inputs.only }}
+          BLOCKS: ${{ inputs.blocks }}
+          TEAM_PILOT: ${{ inputs.team_blocks_pilot }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORCE" == true || "$BLOCKS" == true || "$TEAM_PILOT" == true || ( -n "$ONLY" && "$ONLY" != [Ss][Hh][Uu][Mm][Kk][Oo][Vv] ) ]]; then
+            echo "::error::personal_blocks_pilot cannot be combined with force, blocks, team_blocks_pilot, or another only recipient"
+            exit 1
+          fi
+          args=(--personal-blocks-pilot --pilot-artifact pilot-personal-blocks.json --run-attempt "$RUN_ATTEMPT")
+          if [[ "$SEND" == true && "$RUN_ATTEMPT" != 1 ]]; then
+            args+=(--send)
+          fi
+          python3 .github/scripts/slack_digest.py "${args[@]}"
+      - name: Upload durable pre-send personal pilot payload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot && inputs.send }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: personal-blocks-pilot-prepared
+          path: pilot-personal-blocks.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Send personal Blocks pilot DM to shumkov
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot && inputs.send }}
+        env:
+          PR_REVIEW_SLACK_BOT_TOKEN: ${{ secrets.PR_REVIEW_SLACK_BOT_TOKEN }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/slack_digest.py --personal-blocks-pilot --prepared-payload pilot-personal-blocks.json --pilot-artifact pilot-personal-blocks.json --run-attempt "$RUN_ATTEMPT" --send
+      - name: Upload non-secret personal pilot payload artifact
+        if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: personal-blocks-pilot
+          path: pilot-personal-blocks.json
           retention-days: 7
           if-no-files-found: error

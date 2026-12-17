@@ -13,12 +13,13 @@ use crate::digest::{
 };
 use crate::view::View;
 use chrono::{DateTime, Utc};
-use pr_hygiene::dashboard::{Owner, PersonOut, PrOut, Priority, SinceBasis, Stage};
+use pr_hygiene::dashboard::{Owed, Owner, PersonOut, PrOut, Priority, SinceBasis, Stage};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// The number of PRs initially visible in a personal digest section.
-const SECTION_ITEMS: usize = 3;
+pub(crate) const SECTION_ITEMS: usize = 3;
 /// The most late PRs the channel summary lists; the rest are on the board.
 const CHANNEL_ITEMS: usize = 3;
 /// Slack limits each section text object to 3,000 characters.
@@ -79,7 +80,7 @@ const CRITICAL_MARKER: &str = "[critical] ";
 /// never longer than the longest unmarked one. In a disclosure, where rows
 /// are packed into sections, `marked_titles` gives the shorter forms that
 /// keep the packing the unmarked rows would have.
-fn listed_title(pr: &PrOut) -> String {
+pub(crate) fn listed_title(pr: &PrOut) -> String {
     if is_critical(pr) {
         let room = TITLE_CHARS - CRITICAL_MARKER.chars().count();
         format!("{CRITICAL_MARKER}{}", title_within(&pr.title, room))
@@ -88,7 +89,7 @@ fn listed_title(pr: &PrOut) -> String {
     }
 }
 
-fn is_critical(pr: &PrOut) -> bool {
+pub(crate) fn is_critical(pr: &PrOut) -> bool {
     pr.priority == Some(Some(Priority::Critical))
 }
 
@@ -127,7 +128,7 @@ fn compact_age(since: DateTime<Utc>, now: DateTime<Utc>) -> String {
 }
 
 /// How long the PR has been in its stage, where that is recorded.
-fn stage_age(pr: &PrOut, now: DateTime<Utc>) -> Option<String> {
+pub(crate) fn stage_age(pr: &PrOut, now: DateTime<Utc>) -> Option<String> {
     recorded_start(pr).map(|since| compact_age(since, now))
 }
 
@@ -233,70 +234,93 @@ fn stale_line(view: &View) -> Option<String> {
 }
 
 #[derive(Clone)]
-struct Entry<'a> {
-    pr: &'a PrOut,
-    line: String,
+pub(crate) struct Entry<'a> {
+    pub(crate) pr: &'a PrOut,
+    pub(crate) line: String,
 }
 
 #[derive(Clone, Copy)]
-enum PersonalList {
+pub(crate) enum PersonalList {
     Reviews,
     Actions,
     Waiting,
     Queued,
 }
 
-struct List<'a> {
-    heading: String,
-    items: Vec<Entry<'a>>,
-    kind: PersonalList,
+pub(crate) struct List<'a> {
+    pub(crate) heading: String,
+    pub(crate) items: Vec<Entry<'a>>,
+    pub(crate) kind: PersonalList,
 }
 
-struct PersonalDigest<'a> {
-    grouped: bool,
-    head: String,
-    lists: Vec<List<'a>>,
-    foot: String,
+pub(crate) struct PersonalLists<'a> {
+    pub(crate) owed: Vec<(&'a Owed, &'a PrOut)>,
+    pub(crate) mine: Vec<&'a PrOut>,
+    pub(crate) awaiting: Vec<&'a PrOut>,
+    pub(crate) lists: Vec<List<'a>>,
 }
 
-fn build_personal<'a>(
+pub(crate) struct PersonalDigest<'a> {
+    pub(crate) grouped: bool,
+    pub(crate) head: String,
+    pub(crate) lists: Vec<List<'a>>,
+    pub(crate) foot: String,
+}
+
+fn bounded_your_part(owed: &Owed) -> String {
+    let mut parts: Vec<String> = owed
+        .areas
+        .iter()
+        .take(REVIEW_DETAILS)
+        .map(|a| {
+            let area = if a.area == "fallback" {
+                "files with no dedicated owner".to_string()
+            } else {
+                format!("`{}`", shorten(&a.area, 64))
+            };
+            if a.others.is_empty() {
+                area
+            } else {
+                format!("{area} (you or {})", review_names(&a.others, " or "))
+            }
+        })
+        .collect();
+    if owed.areas.len() > REVIEW_DETAILS {
+        let more = owed.areas.len() - REVIEW_DETAILS;
+        parts.push(format!(
+            "+{more} more area{}",
+            if more == 1 { "" } else { "s" }
+        ));
+    }
+    if owed.rereview {
+        parts.push("re-review or resolve your objection".to_string());
+    }
+    parts.join(" · ")
+}
+
+pub(crate) fn build_personal_lists<'a>(
     view: &'a View,
     person: &'a PersonOut,
-    dashboard: &str,
-    grouped: bool,
-) -> PersonalDigest<'a> {
+    excluded_keys: &HashSet<&str>,
+    bounded_details: bool,
+) -> PersonalLists<'a> {
     let now = view.generated_at;
-    let mut head = format!(
-        "*Good morning, {}!* Your PR Hygiene for today.\n",
-        clean(&person.login)
-    );
-    if let Some(line) = stale_line(view) {
-        if line.chars().count() + head.chars().count() > SECTION_CHARS {
-            head.push_str(&format!(
-                ":warning: data for {} repositories is stale\n",
-                view.stale_repos().len()
-            ));
-        } else {
-            head.push_str(&line);
-        }
-    }
-    let foot = format!(
-        "\n{}\n",
-        link(
-            &format!("{}/#/people/{}", board(dashboard), person.login),
-            "Open your page →"
-        )
-    );
-
-    let owed = owed_oldest_first(view, person);
-    let owed: Vec<_> = owed
+    let owed_raw: Vec<(&Owed, &PrOut)> = owed_oldest_first(view, person)
         .into_iter()
-        .map(|(o, pr)| {
+        .filter(|(_, pr)| !excluded_keys.contains(pr.key.as_str()))
+        .collect();
+    let owed_entries: Vec<_> = owed_raw
+        .iter()
+        .map(|&(o, pr)| {
             let mut details: Vec<_> = byline(pr).into_iter().collect();
             if let Some(age) = stage_age(pr, now) {
                 details.push(format!("waiting {age}"));
             }
-            let part = your_part(o);
+            let part = if bounded_details {
+                bounded_your_part(o)
+            } else {
+                your_part(o)
+            };
             if !part.is_empty() {
                 details.push(format!("your part: {part}"));
             }
@@ -304,15 +328,20 @@ fn build_personal<'a>(
             Entry { pr, line }
         })
         .collect();
-    let authored = authored(view, person);
-    let mut mine: Vec<&PrOut> = authored
+
+    let authored_all: Vec<&PrOut> = authored(view, person)
+        .into_iter()
+        .filter(|pr| !excluded_keys.contains(pr.key.as_str()))
+        .collect();
+    let mut mine_raw: Vec<&PrOut> = authored_all
         .iter()
         .copied()
         .filter(|pr| board_owner(view, pr) == Some(Owner::Author))
         .collect();
-    mine.sort_by_key(|pr| (pr.since.is_none(), pr.since, &pr.key));
-    let mine: Vec<_> = mine
-        .into_iter()
+    mine_raw.sort_by_key(|pr| (pr.since.is_none(), pr.since, &pr.key));
+    let mine_entries: Vec<_> = mine_raw
+        .iter()
+        .copied()
         .map(|pr| {
             let mut details: Vec<_> = stage_age(pr, now).into_iter().collect();
             if let Some(next) = &pr.next_action {
@@ -337,34 +366,37 @@ fn build_personal<'a>(
         })
         .collect();
 
-    let mut sections = vec![];
-    sections.push(List {
-        heading: format!("*Reviews you owe ({})* oldest first", owed.len()),
-        items: owed,
-        kind: PersonalList::Reviews,
-    });
-    sections.push(List {
-        heading: format!("*Your move ({})*", mine.len()),
-        items: mine,
-        kind: PersonalList::Actions,
-    });
-    let mut awaiting: Vec<_> = authored
+    let mut sections = vec![
+        List {
+            heading: format!("*Reviews you owe ({})* oldest first", owed_entries.len()),
+            items: owed_entries,
+            kind: PersonalList::Reviews,
+        },
+        List {
+            heading: format!("*Your move ({})*", mine_entries.len()),
+            items: mine_entries,
+            kind: PersonalList::Actions,
+        },
+    ];
+
+    let mut awaiting_raw: Vec<&PrOut> = authored_all
         .iter()
         .copied()
         .filter(|pr| awaiting_review(view, pr))
         .collect();
-    awaiting.sort_by_key(|pr| {
+    awaiting_raw.sort_by_key(|pr| {
         let start = recorded_start(pr);
         (start.is_none(), start, &pr.key)
     });
     sections.push(List {
-        heading: if awaiting.is_empty() {
+        heading: if awaiting_raw.is_empty() {
             "*Waiting on others (0)*\nNone waiting for human review.".into()
         } else {
-            format!("*Waiting on others ({})* oldest first", awaiting.len())
+            format!("*Waiting on others ({})* oldest first", awaiting_raw.len())
         },
-        items: awaiting
-            .into_iter()
+        items: awaiting_raw
+            .iter()
+            .copied()
             .map(|pr| {
                 let as_of = view
                     .repo(&pr.repo)
@@ -378,25 +410,64 @@ fn build_personal<'a>(
             .collect(),
         kind: PersonalList::Waiting,
     });
-    let mut queued: Vec<_> = authored
+
+    let mut queued_raw: Vec<&PrOut> = authored_all
         .into_iter()
         .filter(|p| p.stage == Stage::Queued)
         .collect();
-    queued.sort_by_key(|pr| (pr.since.is_none(), pr.since, &pr.key));
-    let queued: Vec<_> = queued
+    queued_raw.sort_by_key(|pr| (pr.since.is_none(), pr.since, &pr.key));
+    let queued_entries: Vec<_> = queued_raw
         .into_iter()
         .map(|pr| Entry {
             pr,
             line: personal_row(pr, &[]),
         })
         .collect();
-    if !queued.is_empty() {
+    if !queued_entries.is_empty() {
         sections.push(List {
-            heading: format!("*Your PRs queued for review ({})*", queued.len()),
-            items: queued,
+            heading: format!("*Your PRs queued for review ({})*", queued_entries.len()),
+            items: queued_entries,
             kind: PersonalList::Queued,
         });
     }
+
+    PersonalLists {
+        owed: owed_raw,
+        mine: mine_raw,
+        awaiting: awaiting_raw,
+        lists: sections,
+    }
+}
+
+fn build_personal<'a>(
+    view: &'a View,
+    person: &'a PersonOut,
+    dashboard: &str,
+    grouped: bool,
+) -> PersonalDigest<'a> {
+    let mut head = format!(
+        "*Good morning, {}!* Your PR Hygiene for today.\n",
+        clean(&person.login)
+    );
+    if let Some(line) = stale_line(view) {
+        if line.chars().count() + head.chars().count() > SECTION_CHARS {
+            head.push_str(&format!(
+                ":warning: data for {} repositories is stale\n",
+                view.stale_repos().len()
+            ));
+        } else {
+            head.push_str(&line);
+        }
+    }
+    let foot = format!(
+        "\n{}\n",
+        link(
+            &format!("{}/#/people/{}", board(dashboard), person.login),
+            "Open your page →"
+        )
+    );
+
+    let sections = build_personal_lists(view, person, &HashSet::new(), false).lists;
     if sections.iter().all(|list| list.items.is_empty()) {
         head.push_str("\nNothing waits on you today.\n");
     }
@@ -436,7 +507,7 @@ fn build_personal<'a>(
 }
 
 impl<'a> PersonalDigest<'a> {
-    fn text(&self, limit: usize) -> String {
+    pub(crate) fn text(&self, limit: usize) -> String {
         let mut out = self.head.clone();
         for list in &self.lists {
             out.push('\n');
@@ -455,7 +526,7 @@ impl<'a> PersonalDigest<'a> {
         out
     }
 
-    fn full_text(&self) -> Option<String> {
+    pub(crate) fn full_text(&self) -> Option<String> {
         // Try every row first only when the rows alone could fit. Preserve
         // the later headings, counts and footer when a long list needs trimming.
         let rows_size: usize = self
@@ -485,7 +556,7 @@ impl<'a> PersonalDigest<'a> {
 
     /// The most rows per list, three at most, that keep the text within the
     /// sender's limit.
-    fn compact_limit(&self) -> usize {
+    pub(crate) fn compact_limit(&self) -> usize {
         (1..=SECTION_ITEMS)
             .rev()
             .find(|&n| self.text(n).chars().count() <= FALLBACK_CHARS)
@@ -493,7 +564,7 @@ impl<'a> PersonalDigest<'a> {
     }
 
     /// This digest with every critical title unmarked.
-    fn unmarked(&self) -> PersonalDigest<'a> {
+    pub(crate) fn unmarked(&self) -> PersonalDigest<'a> {
         PersonalDigest {
             grouped: self.grouped,
             head: self.head.clone(),
@@ -540,7 +611,25 @@ impl<'a> PersonalDigest<'a> {
             footer.push(context_block(&[notes.trim()]));
         }
         footer.push(text_block(link));
+        self.layout_with_chrome(
+            vec![text_block(head)],
+            footer,
+            true,
+            fallback,
+            plain_fallback,
+        )
+    }
 
+    /// Assemble visible previews, budget-fitted overflow disclosures, and
+    /// surrounding `top_blocks` / `footer` with or without inter-list dividers.
+    pub(crate) fn layout_with_chrome(
+        &self,
+        mut blocks: Vec<Value>,
+        footer: Vec<Value>,
+        dividers: bool,
+        fallback: &str,
+        plain_fallback: &str,
+    ) -> (Vec<Value>, String) {
         // Reserve the visible parts of every list before distributing room to
         // overflow: as shown, and as they would be shown unmarked.
         let mut previews = Vec::new();
@@ -563,7 +652,6 @@ impl<'a> PersonalDigest<'a> {
             );
             previews.push(preview);
         }
-        let mut blocks = vec![text_block(head)];
         let hidden_count: usize = self
             .lists
             .iter()
@@ -584,13 +672,18 @@ impl<'a> PersonalDigest<'a> {
                 + 150 * overflowing // disclosure title and remaining dashboard count
         };
         let (marked_shown, plain_shown) = (shown(&previews), shown(&plain_previews));
+        let divider_blocks = if dividers {
+            self.lists.len().saturating_sub(1)
+        } else {
+            0
+        };
         let fixed_blocks = blocks
             .iter()
             .chain(&footer)
             .chain(previews.iter().flatten())
             .map(block_count)
             .sum::<usize>()
-            + self.lists.len().saturating_sub(1)
+            + divider_blocks
             + overflowing; // reserve one dashboard count or disclosure for each overflowing list
 
         // Disclosures are laid out in the room the message would leave
@@ -642,7 +735,7 @@ impl<'a> PersonalDigest<'a> {
             return (vec![], fallback.to_string());
         };
         for (idx, (preview, overflow)) in previews.into_iter().zip(overflow).enumerate() {
-            if idx > 0 {
+            if dividers && idx > 0 {
                 blocks.push(json!({"type": "divider"}));
             }
             blocks.extend(preview);
@@ -1138,7 +1231,10 @@ pub fn person_blocks(view: &View, person: &PersonOut, dashboard: &str) -> Value 
 /// the unmarked digests, so a marker never costs the text a row; the marked
 /// text is that same layout, and only where it still fits the sender's
 /// limit, else the unmarked one.
-fn fallback_texts(plain: &PersonalDigest, grouped: Option<&PersonalDigest>) -> (String, String) {
+pub(crate) fn fallback_texts(
+    plain: &PersonalDigest,
+    grouped: Option<&PersonalDigest>,
+) -> (String, String) {
     let unmarked_plain = plain.unmarked();
     let unmarked_grouped = grouped.map(PersonalDigest::unmarked);
     let (use_grouped, limit) = fallback_layout(&unmarked_plain, unmarked_grouped.as_ref());

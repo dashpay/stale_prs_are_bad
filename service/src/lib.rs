@@ -15,6 +15,7 @@ pub mod digest;
 pub mod github;
 pub mod oidc;
 pub mod overlay;
+pub mod personal_progress;
 pub mod push;
 pub mod slack;
 pub mod snapshot;
