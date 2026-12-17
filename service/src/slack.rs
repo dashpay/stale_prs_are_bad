@@ -267,10 +267,42 @@ pub(crate) struct PersonalDigest<'a> {
     pub(crate) foot: String,
 }
 
+fn bounded_your_part(owed: &Owed) -> String {
+    let mut parts: Vec<String> = owed
+        .areas
+        .iter()
+        .take(REVIEW_DETAILS)
+        .map(|a| {
+            let area = if a.area == "fallback" {
+                "files with no dedicated owner".to_string()
+            } else {
+                format!("`{}`", shorten(&a.area, 64))
+            };
+            if a.others.is_empty() {
+                area
+            } else {
+                format!("{area} (you or {})", review_names(&a.others, " or "))
+            }
+        })
+        .collect();
+    if owed.areas.len() > REVIEW_DETAILS {
+        let more = owed.areas.len() - REVIEW_DETAILS;
+        parts.push(format!(
+            "+{more} more area{}",
+            if more == 1 { "" } else { "s" }
+        ));
+    }
+    if owed.rereview {
+        parts.push("re-review or resolve your objection".to_string());
+    }
+    parts.join(" · ")
+}
+
 pub(crate) fn build_personal_lists<'a>(
     view: &'a View,
     person: &'a PersonOut,
     excluded_keys: &HashSet<&str>,
+    bounded_details: bool,
 ) -> PersonalLists<'a> {
     let now = view.generated_at;
     let owed_raw: Vec<(&Owed, &PrOut)> = owed_oldest_first(view, person)
@@ -284,7 +316,11 @@ pub(crate) fn build_personal_lists<'a>(
             if let Some(age) = stage_age(pr, now) {
                 details.push(format!("waiting {age}"));
             }
-            let part = your_part(o);
+            let part = if bounded_details {
+                bounded_your_part(o)
+            } else {
+                your_part(o)
+            };
             if !part.is_empty() {
                 details.push(format!("your part: {part}"));
             }
@@ -431,7 +467,7 @@ fn build_personal<'a>(
         )
     );
 
-    let sections = build_personal_lists(view, person, &HashSet::new()).lists;
+    let sections = build_personal_lists(view, person, &HashSet::new(), false).lists;
     if sections.iter().all(|list| list.items.is_empty()) {
         head.push_str("\nNothing waits on you today.\n");
     }

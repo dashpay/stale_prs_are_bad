@@ -1085,15 +1085,19 @@ class PersonalBlocksPilot(unittest.TestCase):
 
         fake = PilotService({})
         # Invalid channel_id and invalid unrelated login must not break personal pilot;
-        # service URL credentials/query must be stripped from persisted artifact.
+        # use a plain service origin so endpoint concatenation targets the exact path.
         code, _, artifact = self.run_pilot(
             fake,
             ['--send'],
             channel='#bad-channel',
             users={'shumkov': 'U8S925N3E', '../bad': 'NOT_A_UID'},
-            service=f'https://user:{TOKEN}@service.example?secret={TOKEN}',
+            service=SERVICE,
         )
         self.assertEqual(code, 0)
+        self.assertEqual(
+            [c[1] for c in fake.calls],
+            [SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2', 'https://slack.com/api/chat.postMessage'],
+        )
         posts = fake.posts()
         self.assertEqual(len(posts), 1)
         self.assertEqual(posts[0]['channel'], 'U8S925N3E')
@@ -1109,6 +1113,73 @@ class PersonalBlocksPilot(unittest.TestCase):
         self.assertTrue(data['receipt']['confirmed_blocks'])
         self.assertIn('[REDACTED]', data['receipt']['warning'])
         self.assertIn('[REDACTED]', data['receipt']['response_warnings'][0])
+
+    def test_personal_pilot_rejects_unsupported_service_base_and_sanitizes_urls(self):
+        # sanitize_service_url strips credentials, query, fragment, secrets, and invalid ports.
+        self.assertEqual(
+            digest.sanitize_service_url(f'https://user:{TOKEN}@service.example:8443/base/?secret={TOKEN}#frag', TOKEN),
+            'https://service.example:8443/base',
+        )
+        self.assertEqual(digest.sanitize_service_url('https://service.example:badport'), '<invalid-service-url>')
+
+        for bad_service in (
+            'https://service.example?mode=preview',
+            'https://service.example#frag',
+            f'https://user:{TOKEN}@service.example',
+            'https://service.example:badport',
+            'ftp://service.example',
+        ):
+            with self.subTest(bad_service=bad_service):
+                fake = Fake({})
+                with self.assertRaises(SystemExit):
+                    self.run_pilot(fake, ['--send'], service=bad_service)
+                self.assertEqual(fake.calls, [], f'{bad_service} must be rejected before any HTTP call')
+
+    def test_personal_pilot_rejects_raw_malformed_channel_over_64_chars_and_live_reruns(self):
+        payload = valid_personal_v2_payload()
+        calls = []
+
+        def malformed_raw_channel_transport(method, url, headers, body=None):
+            calls.append((method, url))
+            if url == SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2':
+                return 200, json.dumps(payload).encode()
+            return 200, json.dumps({
+                'ok': True,
+                'channel': 'D' + ('A' * 63) + '!',
+                'ts': '1734400000.000777',
+                'message': {'blocks': payload['blocks']},
+            }).encode()
+
+        self.summary.write_text('')
+        code, _, artifact = self.run_pilot(malformed_raw_channel_transport, ['--send'])
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            calls,
+            [
+                ('GET', SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2'),
+                ('POST', 'https://slack.com/api/chat.postMessage'),
+            ],
+        )
+        data = json.loads(artifact.read_text())
+        self.assertFalse(data['sent'])
+        self.assertIn('do not resend', data['error'].lower())
+        self.assertIn('do not resend', self.summary.read_text().lower())
+
+        # Live rerun (run_attempt > 1) must refuse before contacting service or Slack.
+        rerun_calls = []
+
+        def fail_if_called(method, url, headers, body=None):
+            rerun_calls.append((method, url))
+            raise AssertionError('must not contact service or Slack on live rerun')
+
+        self.summary.write_text('')
+        code, _, artifact = self.run_pilot(fail_if_called, ['--send', '--run-attempt', '2'])
+        self.assertEqual(code, 1)
+        self.assertEqual(rerun_calls, [])
+        data = json.loads(artifact.read_text())
+        self.assertFalse(data['sent'])
+        self.assertIn('run_attempt=2', data['error'])
+        self.assertIn('do not resend', data['error'].lower())
 
     def test_personal_pilot_dry_run_writes_preview_artifact_without_slack(self):
         payload = valid_personal_v2_payload()
@@ -1284,9 +1355,10 @@ class PersonalBlocksPilot(unittest.TestCase):
                 self.summary.write_text('')
                 code, _, artifact = self.run_pilot(transport, ['--send'])
                 self.assertEqual(code, 1)
-                slack_posts = [c for c in calls if c[1].endswith('/chat.postMessage')]
-                expected_posts = 0 if case.startswith('service_') else 1
-                self.assertEqual(len(slack_posts), expected_posts, case)
+                expected_calls = [('GET', SERVICE + '/api/v1/people/shumkov?format=slack-blocks-v2')]
+                if not case.startswith('service_'):
+                    expected_calls.append(('POST', 'https://slack.com/api/chat.postMessage'))
+                self.assertEqual(calls, expected_calls, f'{case}: unexpected request sequence')
                 data = json.loads(artifact.read_text())
                 self.assertFalse(data['sent'])
                 if case in ('stripped_blocks', 'non_dm_channel', 'missing_ts', 'timeout', 'slack_incomplete_read', 'ratelimited', 'http_500'):

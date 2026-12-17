@@ -110,6 +110,27 @@ def scrub_secret(value, secret=''):
     return value
 
 
+def validate_pilot_service_base(url):
+    """Validate `--service` for personal pilot mode: require http(s) origin with
+    optional base path only, rejecting credentials, query, fragment or invalid port."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError:
+        raise ValueError('invalid --service URL port') from None
+    if parts.scheme not in ('http', 'https') or not parts.hostname:
+        raise ValueError('--service must be an http(s) URL with a hostname')
+    if parts.username is not None or parts.password is not None:
+        raise ValueError('--service must not contain embedded credentials')
+    if parts.query or parts.fragment:
+        raise ValueError('--service must not contain query or fragment components')
+    host = parts.hostname
+    if ':' in host and not host.startswith('['):
+        host = f'[{host}]'
+    netloc = f'{host}:{port}' if port is not None else host
+    return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path.rstrip('/'), '', ''))
+
+
 def sanitize_service_url(url, secret=''):
     """Remove any embedded URL credentials, query or fragment and scrub secrets."""
     try:
@@ -639,11 +660,13 @@ def run_personal_blocks_pilot(now, recipient_uid, poster, summary, artifact_path
             # Single send attempt only: never retry or fall back to legacy/text.
             send_attempted = True
             answer = poster.slack('chat.postMessage', payload)
+            raw_channel = answer.get('channel')
+            raw_ts = answer.get('ts')
             receipt = extract_pilot_receipt(answer, secret=secret)
             artifact['receipt'] = receipt
-            if not (receipt['ok'] and receipt['ts']):
+            if not (receipt['ok'] and isinstance(raw_ts, str) and raw_ts.strip() and receipt['ts']):
                 raise Failed('Slack receipt missing delivery timestamp')
-            if not (receipt['channel'] and DM_CHANNEL_ID.fullmatch(receipt['channel'])):
+            if not (isinstance(raw_channel, str) and DM_CHANNEL_ID.fullmatch(raw_channel)):
                 raise Failed('Slack receipt did not confirm a DM channel')
             if not receipt['confirmed_blocks']:
                 raise Failed('Slack accepted the message without native personal blocks')
@@ -861,8 +884,12 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                         help='pilot mode: send only the personal Blocks v2 digest as a single DM to configured shumkov')
     parser.add_argument('--pilot-artifact', metavar='PATH',
                         help='write non-secret pilot payload and Slack receipt JSON to PATH')
+    parser.add_argument('--run-attempt', type=int, default=1,
+                        help='workflow run attempt number (live personal pilot refuses attempts > 1)')
     parser.add_argument('--service', default=SERVICE)
     args = parser.parse_args(argv)
+    if args.run_attempt < 1:
+        parser.error('--run-attempt must be >= 1')
     if args.team_blocks_pilot and args.personal_blocks_pilot:
         parser.error('--team-blocks-pilot and --personal-blocks-pilot cannot be combined')
 
@@ -880,6 +907,10 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
         if args.only is not None and args.only != PILOT_RECIPIENT:
             parser.error(f'--personal-blocks-pilot only targets {PILOT_RECIPIENT!r}')
         try:
+            service_base = validate_pilot_service_base(args.service)
+        except ValueError as e:
+            parser.error(f'--personal-blocks-pilot: {e}')
+        try:
             recipient_uid = load_pilot_recipient(config, PILOT_RECIPIENT)
         except ValueError as e:
             parser.error(f'--personal-blocks-pilot: {e}')
@@ -887,13 +918,16 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
             err = 'FAILED: --personal-blocks-pilot --send requires --pilot-artifact'
             print(f'::error::{err}')
             return 1
-        if args.send and not token:
-            err = 'FAILED: --personal-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'
+        if args.send and args.run_attempt > 1:
+            err = (
+                f'FAILED: refusing to resend on workflow rerun (run_attempt={args.run_attempt} > 1); '
+                'inspect attempt 1 and Slack DM before a fresh dispatch; do not resend'
+            )
             try:
                 write_pilot_artifact(args.pilot_artifact, {
                     'mode': 'personal-blocks-pilot',
                     'sent': False,
-                    'service': sanitize_service_url(args.service),
+                    'service': sanitize_service_url(service_base, token),
                     'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
                     'recipient_login': PILOT_RECIPIENT,
                     'payload': None,
@@ -904,7 +938,24 @@ def main(argv=None, env=os.environ, http=http, now=None, config=CONFIG):
                 print(f'::error::could not write pilot artifact: {type(e).__name__}')
             print(f'::error::{err}')
             return 1
-        poster = Poster(http, args.service, token, bool(args.send), dm_blocks=False)
+        if args.send and not token:
+            err = 'FAILED: --personal-blocks-pilot --send requires PR_REVIEW_SLACK_BOT_TOKEN'
+            try:
+                write_pilot_artifact(args.pilot_artifact, {
+                    'mode': 'personal-blocks-pilot',
+                    'sent': False,
+                    'service': sanitize_service_url(service_base),
+                    'endpoint': PERSONAL_BLOCKS_V2_ENDPOINT,
+                    'recipient_login': PILOT_RECIPIENT,
+                    'payload': None,
+                    'receipt': None,
+                    'error': err,
+                })
+            except OSError as e:
+                print(f'::error::could not write pilot artifact: {type(e).__name__}')
+            print(f'::error::{err}')
+            return 1
+        poster = Poster(http, service_base, token, bool(args.send), dm_blocks=False)
         rows = run_personal_blocks_pilot(
             now or datetime.now(timezone.utc), recipient_uid, poster, summary, args.pilot_artifact
         )

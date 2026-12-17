@@ -35,7 +35,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ (github.event_name == 'workflow_dispatch' && (inputs.team_blocks_pilot || inputs.personal_blocks_pilot)) && 'slack-digest-pilot' || 'slack-digest' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.personal_blocks_pilot && !inputs.team_blocks_pilot && 'slack-digest-personal-pilot' || (github.event_name == 'workflow_dispatch' && inputs.team_blocks_pilot && 'slack-digest-pilot') || 'slack-digest' }}
   cancel-in-progress: false
 jobs:
   post:
@@ -109,13 +109,14 @@ jobs:
           ONLY: ${{ inputs.only }}
           BLOCKS: ${{ inputs.blocks }}
           TEAM_PILOT: ${{ inputs.team_blocks_pilot }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           if [[ "$FORCE" == true || "$BLOCKS" == true || "$TEAM_PILOT" == true || ( -n "$ONLY" && "$ONLY" != shumkov ) ]]; then
             echo "::error::personal_blocks_pilot cannot be combined with force, blocks, team_blocks_pilot, or another only recipient"
             exit 1
           fi
-          args=(--personal-blocks-pilot --pilot-artifact pilot-personal-blocks.json)
+          args=(--personal-blocks-pilot --pilot-artifact pilot-personal-blocks.json --run-attempt "$RUN_ATTEMPT")
           if [[ "$SEND" == true ]]; then args+=(--send); fi
           python3 .github/scripts/slack_digest.py "${args[@]}"
       - name: Upload non-secret personal pilot payload artifact

@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use pr_hygiene::dashboard::{Dashboard, Kind, PersonOut, PrOut, RepoOut, Role, StageOut};
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A repository counts as read only when both its PRs and the engine's
 /// verdicts were: without either, its stages are unknown.
@@ -199,6 +199,12 @@ pub struct View {
     pub repos: Vec<RepoView>,
     pub prs: Vec<PrOut>,
     pub people: Vec<PersonOut>,
+    /// PR keys whose stack metadata was cleared by an `open_lists` overlay push.
+    #[serde(skip)]
+    pub stack_invalidated: HashSet<String>,
+    /// PR keys whose verdict was updated by a newer pushed verdict in `overlay`.
+    #[serde(skip)]
+    pub verdict_overlaid: HashSet<String>,
 }
 
 impl View {
@@ -276,6 +282,8 @@ pub fn assemble(
         repos,
         prs,
         people: merge_people(&d.people, parts),
+        stack_invalidated: HashSet::new(),
+        verdict_overlaid: HashSet::new(),
     }
 }
 

@@ -28,6 +28,11 @@ async fn before_the_first_snapshot_there_is_nothing_to_serve() {
     let app = app();
     let (status, body) = get_json(&app, "/api/v1/prs").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    // Personal-only format is rejected with 400 before checking snapshot state.
+    let (status, body) = get_json(&app, "/api/v1/digest?format=slack-blocks-v2").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = get_json(&app, "/api/v1/digest?format=json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
 #[tokio::test]
@@ -658,7 +663,58 @@ async fn the_scheduled_dm_posts_the_people_apis_native_disclosures() {
     data.people
         .retain(|p| !p.login.eq_ignore_ascii_case("shumkov"));
     data.people.extend([short, busy, solo, shumkov, idle_user]);
-    ingest(&app, &data).await;
+    // Seed a comparable prior morning snapshot and one in-window merge for idleuser
+    // so v2 reports nonzero merged progress while the scheduled sender still skips them.
+    {
+        use chrono::{DateTime, TimeDelta, Utc};
+        use pr_hygiene::dashboard::ClosedPr;
+        use pr_hygiene_service::store::Store;
+
+        let ts = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        let mut store = Store::open(&app.db).unwrap();
+        let mut prior = data.clone();
+        for r in &mut prior.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        prior.generated_at = ts("2026-12-15T07:05:00Z");
+        prior.closed_since = Some(prior.generated_at - TimeDelta::days(30));
+        store
+            .import(
+                &prior,
+                &serde_json::to_string(&prior).unwrap(),
+                prior.generated_at,
+            )
+            .unwrap();
+
+        for r in &mut data.repos {
+            r.engine_state_available = true;
+            r.fetch_error = None;
+            r.closed_error = None;
+        }
+        data.generated_at = ts("2026-12-16T07:05:00Z");
+        data.closed_since = Some(data.generated_at - TimeDelta::days(30));
+        data.closed.push(ClosedPr {
+            key: format!("{PLATFORM}#9999"),
+            repo: PLATFORM.into(),
+            number: 9999,
+            author: Some("idleuser".into()),
+            author_id: Some(77),
+            created_at: ts("2026-12-14T10:00:00Z"),
+            ready_at: Some(ts("2026-12-14T10:00:00Z")),
+            merged_at: Some(ts("2026-12-15T15:00:00Z")),
+            closed_at: ts("2026-12-15T15:00:00Z"),
+            reviews: vec![],
+        });
+        store
+            .import(
+                &data,
+                &serde_json::to_string(&data).unwrap(),
+                data.generated_at,
+            )
+            .unwrap();
+    }
     let mut answers = serde_json::Map::new();
     let mut paths = vec![
         "/api/v1/digest?format=slack".to_string(),

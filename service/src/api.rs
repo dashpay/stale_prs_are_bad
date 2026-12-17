@@ -390,6 +390,9 @@ pub async fn team_digest(
     q: Result<Query<FormatQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let format = query(q)?.format.unwrap_or(Format::Text);
+    if matches!(format, Format::Json | Format::SlackBlocksV2) {
+        return Err(ApiError::bad_request("format: text, slack or slack-blocks"));
+    }
     if format == Format::SlackBlocks {
         let payload = state.team_blocks().await?;
         return Ok(json_response(&headers, &payload));
@@ -398,10 +401,7 @@ pub async fn team_digest(
     let body = match format {
         Format::Text => digest::team(&view, &state.ingest.audience),
         Format::Slack => slack::team(&view, &state.ingest.audience),
-        Format::Json | Format::SlackBlocksV2 => {
-            return Err(ApiError::bad_request("format: text, slack or slack-blocks"))
-        }
-        Format::SlackBlocks => unreachable!(),
+        Format::Json | Format::SlackBlocks | Format::SlackBlocksV2 => unreachable!(),
     };
     Ok(cacheable(
         &headers,

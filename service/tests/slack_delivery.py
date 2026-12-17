@@ -401,8 +401,9 @@ with tempfile.TemporaryDirectory() as tmp:
         now=datetime(2026, 12, 7, 8, tzinfo=timezone.utc),
     )
     assert status == 0
+    idle_v2 = json.loads(answers['/api/v1/people/idleuser?format=slack-blocks-v2'])
+    assert '1 of your PRs merged.' in idle_v2['blocks'][1]['elements'][0]['text']
     channels = [p['channel'] for p in sched_posts]
     assert channels == ['CTEAM', 'UALICE'], f'idleuser and opt-out must not receive a DM: {channels}'
     assert sched_posts[1]['blocks'][0]['type'] == 'section'
     assert sched_posts[1]['blocks'][0]['text']['text'].startswith('*Good morning, alice!*')
-

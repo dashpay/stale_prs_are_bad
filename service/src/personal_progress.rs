@@ -477,14 +477,19 @@ fn select_best_next_action(
                 }
                 return Some((pr, AuthorAction::Merge));
             }
-            let action = if pr.merge_conflict {
+            let overlaid = view.verdict_overlaid.contains(pr.key.as_str());
+            let action = if !overlaid && pr.merge_conflict {
                 AuthorAction::ResolveConflicts
-            } else if pr.ci_failing {
-                AuthorAction::FixCi
-            } else if pr.changes_requested {
-                AuthorAction::AddressFeedback
             } else if pr.next_action.as_deref().is_some_and(is_self_review_action) {
                 AuthorAction::SelfReview
+            } else if pr.next_action.as_deref()
+                == Some("Author response is required after the latest human objection")
+            {
+                AuthorAction::AddressFeedback
+            } else if pr.ci_failing {
+                AuthorAction::FixCi
+            } else if !overlaid && pr.changes_requested {
+                AuthorAction::AddressFeedback
             } else {
                 return None;
             };
@@ -728,24 +733,21 @@ pub(crate) fn personal_blocks_v2(
 
     let view_prs_by_key: HashMap<&str, &PrOut> =
         view.prs.iter().map(|p| (p.key.as_str(), p)).collect();
-    let overlay_invalidated: HashSet<&str> = history
-        .cur_raw
-        .as_ref()
-        .map(|raw| {
-            raw.prs
-                .iter()
-                .filter(|rp| {
-                    rp.stack.is_some()
-                        && view_prs_by_key
-                            .get(rp.key.as_str())
-                            .is_some_and(|vp| vp.stack.is_none())
-                })
-                .map(|rp| rp.key.as_str())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut overlay_invalidated: HashSet<&str> =
+        view.stack_invalidated.iter().map(String::as_str).collect();
+    if let Some(raw) = history.cur_raw.as_ref() {
+        for rp in &raw.prs {
+            if rp.stack.is_some()
+                && view_prs_by_key
+                    .get(rp.key.as_str())
+                    .is_some_and(|vp| vp.stack.is_none())
+            {
+                overlay_invalidated.insert(rp.key.as_str());
+            }
+        }
+    }
 
-    let lists = build_personal_lists(view, person, &closed_keys);
+    let lists = build_personal_lists(view, person, &closed_keys, true);
     let owed_now = lists.owed.len();
     let mine_now = lists.mine.len();
     let waiting_now = lists.awaiting.len();
@@ -923,12 +925,18 @@ pub(crate) fn personal_blocks_v2(
 
     let (blocks, text) = if !has_stacks {
         let (text, plain_text) = fallback_texts(&plain, None);
-        plain.layout_with_chrome(top_blocks, footer_blocks, false, &text, &plain_text)
+        plain.layout_with_chrome(
+            top_blocks.clone(),
+            footer_blocks.clone(),
+            false,
+            &text,
+            &plain_text,
+        )
     } else {
         let grouped = PersonalDigest {
             grouped: true,
             head: head_text,
-            lists: build_personal_lists(view, person, &closed_keys).lists,
+            lists: build_personal_lists(view, person, &closed_keys, true).lists,
             foot: foot_text,
         };
         let (text, plain_text) = fallback_texts(&plain, Some(&grouped));
@@ -943,10 +951,23 @@ pub(crate) fn personal_blocks_v2(
             (blocks, out_text)
         } else {
             let (text, plain_text) = fallback_texts(&plain, None);
-            plain.layout_with_chrome(top_blocks, footer_blocks, false, &text, &plain_text)
+            plain.layout_with_chrome(
+                top_blocks.clone(),
+                footer_blocks.clone(),
+                false,
+                &text,
+                &plain_text,
+            )
         }
     };
 
+    let blocks = if blocks.is_empty() {
+        let mut minimal = top_blocks;
+        minimal.extend(footer_blocks);
+        minimal
+    } else {
+        blocks
+    };
     let text = bound_fallback_text(&text, &page_link);
     json!({"blocks": blocks, "text": text})
 }
@@ -2036,5 +2057,186 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Stale data for 80 repositories."));
+    }
+
+    #[test]
+    fn newer_self_review_verdict_supersedes_stale_conflict_and_changes_requested_flags() {
+        use crate::overlay::{overlay, StoredVerdict};
+        use pr_hygiene::model::PolicyState;
+
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+        let mut pr = sample_pr(&template, PLATFORM, 601);
+        pr.author = Some("alice".into());
+        pr.stage = Stage::SelfReview;
+        pr.engine_state = Some("waiting-author".into());
+        pr.merge_conflict = true;
+        pr.changes_requested = true;
+        pr.next_action =
+            Some("Author response is required after the latest human objection".into());
+        pr.since = Some(ts("2026-12-15T20:00:00Z"));
+        pr.since_basis = Some(SinceBasis::Engine);
+        d.prs = vec![pr];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored = vec![format!("{PLATFORM}#601")];
+
+        let base_view = build_view(&d, 1);
+        let verdict: PolicyState = serde_json::from_value(json!({
+            "version": 1,
+            "state": "waiting-self-review",
+            "blockers": ["Author must tick the Self-review box or post /self-reviewed abc1234"],
+            "reviewers": [],
+            "approvals": [],
+            "objectors": [],
+            "build": "green",
+            "slot_occupied": true
+        }))
+        .unwrap();
+        let overlaid = overlay(
+            &base_view,
+            &[StoredVerdict {
+                repo: PLATFORM.into(),
+                number: 601,
+                read_at: d.generated_at + TimeDelta::minutes(5),
+                verdict,
+                stage_seen_at: None,
+            }],
+            &[],
+            d.generated_at + TimeDelta::minutes(5),
+        );
+
+        let payload = personal_blocks_v2(
+            &overlaid,
+            overlaid.person("alice").unwrap(),
+            &history_from(Some(&d), None, None),
+            BOARD,
+        );
+        assert_v2_invariants(&payload);
+        let sec = payload["blocks"][2]["text"]["text"].as_str().unwrap();
+        let ctx = payload["blocks"][3]["elements"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            sec.contains("Self-review <https://github.com/dashpay/platform/pull/601|platform#601>"),
+            "newer waiting-self-review verdict must win over stale flags: {sec}"
+        );
+        assert!(
+            ctx.ends_with("Tick the Self-review checkbox on GitHub."),
+            "{ctx}"
+        );
+    }
+
+    #[test]
+    fn missing_cur_raw_still_suppresses_overlay_invalidated_stack_recommendation() {
+        use crate::overlay::{overlay, OpenList};
+
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+
+        let mut l1 = sample_pr(&template, PLATFORM, 701);
+        l1.author = Some("alice".into());
+        l1.stage = Stage::Review;
+        l1.stack = Some(Stack {
+            number: 950,
+            position: 1,
+            size: 3,
+            closed: 0,
+        });
+        let mut l2 = sample_pr(&template, PLATFORM, 702);
+        l2.author = Some("alice".into());
+        l2.stage = Stage::Mergeable;
+        l2.engine_state = Some("ready-to-merge".into());
+        l2.stack = Some(Stack {
+            number: 950,
+            position: 2,
+            size: 3,
+            closed: 0,
+        });
+        let mut l3 = sample_pr(&template, PLATFORM, 703);
+        l3.author = Some("alice".into());
+        l3.stage = Stage::Draft;
+        l3.stack = Some(Stack {
+            number: 950,
+            position: 3,
+            size: 3,
+            closed: 0,
+        });
+
+        d.prs = vec![l1, l2, l3];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.owes.clear();
+        alice.authored = vec![
+            format!("{PLATFORM}#701"),
+            format!("{PLATFORM}#702"),
+            format!("{PLATFORM}#703"),
+        ];
+
+        let base_view = build_view(&d, 1);
+        // Open-list push hides layer 3, so overlay clears stack metadata on layers 1 & 2.
+        let overlaid = overlay(
+            &base_view,
+            &[],
+            &[OpenList {
+                repo: PLATFORM.into(),
+                read_at: d.generated_at + TimeDelta::minutes(5),
+                numbers: HashSet::from([701, 702]),
+            }],
+            d.generated_at + TimeDelta::minutes(5),
+        );
+        assert!(overlaid
+            .pr(&format!("{PLATFORM}#702"))
+            .unwrap()
+            .stack
+            .is_none());
+
+        // Even when cur_raw is missing (purged), layer 2 must not be recommended to merge
+        // while layer 1 remains open.
+        let payload = personal_blocks_v2(
+            &overlaid,
+            overlaid.person("alice").unwrap(),
+            &PersonalHistory::default(),
+            BOARD,
+        );
+        assert_v2_invariants(&payload);
+        assert!(
+            !payload["blocks"].to_string().contains("*Best next action*"),
+            "layer 2 with overlay-stripped stack must not be suggested when cur_raw is absent: {payload}"
+        );
+    }
+
+    #[test]
+    fn oversized_alternate_approvers_list_keeps_table_and_pr_link_in_v2() {
+        let mut d = all_good(crate::testdata::fixture());
+        d.generated_at = ts("2026-12-16T08:00:00Z");
+        let template = d.prs.iter().find(|p| p.number == 3000).unwrap().clone();
+        let mut pr = sample_pr(&template, PLATFORM, 801);
+        pr.stage = Stage::Review;
+        pr.since = Some(ts("2026-12-15T18:00:00Z"));
+        pr.since_basis = Some(SinceBasis::Engine);
+        let others: Vec<String> = (0..80)
+            .map(|i| format!("reviewer-{i:02}-{}", "a".repeat(27)))
+            .collect();
+        d.prs = vec![pr];
+        let alice = d.people.iter_mut().find(|p| p.login == "alice").unwrap();
+        alice.authored.clear();
+        alice.owes = vec![Owed {
+            pr: format!("{PLATFORM}#801"),
+            areas: vec![AreaPart {
+                area: "dpp".into(),
+                others,
+            }],
+            rereview: false,
+        }];
+
+        let view = build_view(&d, 1);
+        let person = view.person("alice").unwrap();
+        let payload = personal_blocks_v2(&view, person, &history_from(Some(&d), None, None), BOARD);
+        assert_v2_invariants(&payload);
+        let blocks_json = payload["blocks"].to_string();
+        assert!(blocks_json.contains("platform#801"), "{blocks_json}");
+        assert!(blocks_json.contains("(+77 more)"), "{blocks_json}");
     }
 }
