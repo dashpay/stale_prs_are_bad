@@ -947,6 +947,24 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result['state'], 'waiting-bots')
         self.assertIn('thepastaclaw reviewed an earlier commit, not yet this one', next(i for i in result['checklist'] if i['item'] == 'bots')['lines'])
 
+    def test_an_approval_given_after_a_discussion_counts_as_the_bots_review(self):
+        # grovedb#1128: it withdrew its blockers in the threads and approved the same head.
+        older = 'c' * 40
+        for state, phase, sha, want in [('APPROVED', 'final', HEAD, True), ('COMMENTED', 'final', HEAD, False),
+                                        ('APPROVED', 'preliminary', HEAD, False), ('APPROVED', 'final', older, False)]:
+            with self.subTest(state=state, phase=phase, sha=sha[0]):
+                p, pr = fixture()
+                p['required_bots'] = ['thepastaclaw']
+                pr['reviews'] = [
+                    dict(id=1, user='thepastaclaw', state='CHANGES_REQUESTED', commit_id=HEAD,
+                         submitted_at='2026-09-11T10:00:00Z',
+                         body=f'<!-- thepastaclaw-review-phase v1 phase=final sha={HEAD} -->'),
+                    dict(id=2, user='thepastaclaw', state=state, commit_id=HEAD,
+                         submitted_at='2026-09-11T11:00:00Z',
+                         body=f'<!-- thepastaclaw-review-update v1 phase={phase} sha={sha} -->')]
+                state_now = evaluate(p, pr, NOW, NOW)['state']
+                self.assertEqual(state_now == 'ready-to-merge', want, state_now)
+
     def test_a_bot_that_never_reviewed_is_simply_not_yet(self):
         p, pr = fixture()
         p['required_bots'] = ['thepastaclaw']
