@@ -956,8 +956,8 @@ class PolicyTests(unittest.TestCase):
                 p, pr = fixture()
                 p['required_bots'] = ['thepastaclaw']
                 pr['reviews'] = [
-                    dict(id=1, user='thepastaclaw', state='CHANGES_REQUESTED', commit_id=HEAD,
-                         submitted_at='2026-09-11T10:00:00Z',
+                    dict(id=1, user='thepastaclaw', commit_id=HEAD, submitted_at='2026-09-11T10:00:00Z',
+                         state='CHANGES_REQUESTED' if state == 'APPROVED' else 'DISMISSED',
                          body=f'<!-- thepastaclaw-review-phase v1 phase=final sha={HEAD} -->'),
                     dict(id=2, user='thepastaclaw', state=state, commit_id=HEAD,
                          submitted_at='2026-09-11T11:00:00Z',
