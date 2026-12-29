@@ -1,7 +1,7 @@
 //! Snapshot observations from submitted reviews and linked GitHub threads.
 mod collect;
 use chrono::{DateTime, Utc};
-pub use collect::{enrich, fit_snapshot};
+pub use collect::{enrich, fit_snapshot, CLOSED_DAYS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};

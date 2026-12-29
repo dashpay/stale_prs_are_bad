@@ -55,7 +55,8 @@ struct Args {
     /// Unix timestamp after which optional collection must yield to publication.
     #[arg(long, env = "PR_HYGIENE_EVIDENCE_UNTIL")]
     evidence_until: Option<i64>,
-    /// Maximum snapshot bytes to spend on core data plus optional review evidence.
+    /// Maximum snapshot bytes. Over it, old closed PRs and then optional open-PR
+    /// details are left out; open PRs never are.
     #[arg(long, env = "PR_HYGIENE_BODY_LIMIT", default_value_t = 1024 * 1024)]
     body_limit: usize,
 
@@ -63,7 +64,8 @@ struct Args {
     /// days before the run (365 for a one-time year's backfill). A year's
     /// list is larger than the service accepts in a post (1.7 MB measured
     /// for five repositories); import that file into the service instead.
-    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=3650))]
+    /// Over the default, the list is not trimmed to --body-limit.
+    #[arg(long, default_value_t = pr_hygiene::review_evidence::CLOSED_DAYS, value_parser = clap::value_parser!(u32).range(1..=3650))]
     closed_days: u32,
 }
 

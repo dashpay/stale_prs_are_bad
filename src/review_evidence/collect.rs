@@ -2,7 +2,7 @@ use super::{actor, nodes, observation, Bot, Observation};
 use crate::dashboard::{Dashboard, PrFacts};
 use crate::fetcher::Fetcher;
 use anyhow::{bail, ensure, Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -313,9 +313,90 @@ pub async fn enrich(
     }
 }
 
+/// The analyzer's routine `--closed-days`. A snapshot listing a longer window
+/// is a backfill, imported into the service from its file and never posted.
+pub const CLOSED_DAYS: u32 = 30;
+
+/// Closures this recent are given up only when nothing else fits: the morning
+/// digests count those since the previous morning, and in the week before it.
+const RECENT_CLOSED: TimeDelta = TimeDelta::days(14);
+
 /// Bound the very bytes shared by the static site and the ingest request.
-/// Existing core-only exports (including intentional historical backfills) retain their size.
+///
+/// Over `limit`, in this order and only as far as needed: the oldest closed
+/// PRs older than [`RECENT_CLOSED`], review evidence, stacks, then the recent
+/// closed PRs, oldest first. Open PRs are never dropped, so open PR data that
+/// exceeds `limit` on its own is returned over it. A backfill keeps its closed
+/// PRs whatever its size.
 pub fn fit_snapshot(board: &mut Dashboard, limit: usize) -> Result<String> {
+    let full = serde_json::to_vec(&board)?.len();
+    let rows = board.closed.len();
+    let backfill = board
+        .closed_since
+        .is_some_and(|at| board.generated_at - at > TimeDelta::days(CLOSED_DAYS.into()));
+    if !backfill {
+        drop_oldest_closed(board, limit, board.generated_at - RECENT_CLOSED)?;
+    }
+    let mut data = shed_open_details(board, limit)?;
+    if !backfill && data.len() > limit {
+        drop_oldest_closed(board, limit, DateTime::<Utc>::MAX_UTC)?;
+        data = serde_json::to_string(board)?;
+    }
+    if data.len() < full {
+        tracing::warn!(
+            limit,
+            before = full,
+            after = data.len(),
+            closed_dropped = rows - board.closed.len(),
+            closed_since = ?board.closed_since,
+            "dashboard data trimmed to fit the size limit"
+        );
+    }
+    if data.len() > limit {
+        tracing::warn!(
+            limit,
+            bytes = data.len(),
+            "dashboard data is over the size limit; a post of it would be refused"
+        );
+    }
+    Ok(data)
+}
+
+/// Drop the oldest of the PRs closed before `before`, as few as make the
+/// snapshot fit, and move `closed_since` past them: the shorter list must not
+/// claim a window it no longer covers.
+fn drop_oldest_closed(board: &mut Dashboard, limit: usize, before: DateTime<Utc>) -> Result<()> {
+    loop {
+        let mut excess = serde_json::to_vec(&board)?.len().saturating_sub(limit);
+        if excess == 0 {
+            return Ok(());
+        }
+        let mut oldest: Vec<_> = board
+            .closed
+            .iter()
+            .filter(|c| c.closed_at < before)
+            .collect();
+        oldest.sort_by_key(|c| c.closed_at);
+        let mut cut = None;
+        for c in oldest {
+            cut = Some(c.closed_at);
+            excess = excess.saturating_sub(serde_json::to_vec(c)?.len() + 1);
+            if excess == 0 {
+                break;
+            }
+        }
+        let Some(cut) = cut else {
+            return Ok(());
+        };
+        board.closed.retain(|c| c.closed_at > cut);
+        // GitHub's times are whole seconds, so nothing closed lies between.
+        board.closed_since = Some((cut + TimeDelta::seconds(1)).min(board.generated_at));
+    }
+}
+
+/// Shed the open PRs' optional details until the snapshot fits: review
+/// evidence from the last PR backwards, then every stack.
+fn shed_open_details(board: &mut Dashboard, limit: usize) -> Result<String> {
     let mut size = serde_json::to_vec(&board)?.len();
     for pr in board.prs.iter_mut().rev() {
         if size <= limit {
@@ -544,6 +625,8 @@ mod tests {
     #[test]
     fn compaction_keeps_core_bytes_and_qualifies_truncated_evidence() {
         let mut d = board();
+        // No old closed PRs to give up ahead of the evidence.
+        d.closed.clear();
         let before = serde_json::to_string(&d).unwrap();
         let n: Value =
             serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json")).unwrap();
@@ -609,6 +692,7 @@ mod tests {
     fn a_nearly_full_snapshot_keeps_stack_positions_and_never_loses_core_prs() {
         use crate::stacks::Stack;
         let mut d = board();
+        d.closed_since = Some(d.generated_at - TimeDelta::days(365));
         let limit = 1024 * 1024;
         let original = serde_json::to_vec(&d).unwrap().len();
         let mut closed = d.closed[0].clone();
@@ -646,5 +730,174 @@ mod tests {
             core,
             "legacy core-only backfills"
         );
+    }
+
+    const MIB: usize = 1024 * 1024;
+
+    fn length(d: &Dashboard) -> usize {
+        serde_json::to_vec(d).unwrap().len()
+    }
+
+    fn with_evidence(d: &mut Dashboard) {
+        let node: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/review_6775.json")).unwrap();
+        d.prs[0].review_evidence = observation(
+            &node,
+            "dashpay/platform",
+            6775,
+            node["headRefOid"].as_str().unwrap(),
+        );
+    }
+
+    /// A routine run's board with `open` open PRs and `rows` closed PRs, each
+    /// with reviews, closed evenly over the `days` before it. Their order in
+    /// the list, by number, is unrelated to the order they closed in.
+    fn busy_board(open: usize, rows: usize, days: i64) -> Dashboard {
+        let mut d = board();
+        d.closed_since = Some(d.generated_at - TimeDelta::days(30));
+        let pr = d.prs[0].clone();
+        for i in d.prs.len()..open {
+            let mut next = pr.clone();
+            next.number = 200_000 + i as u64;
+            next.key = format!("{}#{}", next.repo, next.number);
+            d.prs.push(next);
+        }
+        let template = d.closed[1].clone();
+        assert!(!template.reviews.is_empty());
+        let step = days * 86_400 / rows as i64;
+        d.closed = (0..rows)
+            .map(|i| {
+                let mut c = template.clone();
+                c.number = 100_000 + i as u64;
+                c.key = format!("{}#{}", c.repo, c.number);
+                // 7919 is prime to every `rows` used here: a permutation.
+                let age = (i * 7919 % rows) as i64;
+                c.closed_at = d.generated_at - TimeDelta::seconds(age * step + 1);
+                c.merged_at = Some(c.closed_at);
+                c
+            })
+            .collect();
+        d
+    }
+
+    /// The closed PRs kept are exactly the newest ones, and `closed_since`
+    /// claims no window that a dropped one falls in.
+    fn assert_newest_kept(full: &Dashboard, fitted: &Dashboard) {
+        let kept: HashSet<&str> = fitted.closed.iter().map(|c| c.key.as_str()).collect();
+        let since = fitted.closed_since.unwrap();
+        for c in &full.closed {
+            assert_eq!(kept.contains(c.key.as_str()), c.closed_at >= since, "{c:?}");
+        }
+        assert!(since <= fitted.generated_at);
+        let order: Vec<_> = full
+            .closed
+            .iter()
+            .filter(|c| kept.contains(c.key.as_str()))
+            .collect();
+        assert_eq!(order, fitted.closed.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_oversized_closed_history_is_trimmed_oldest_first() {
+        let mut d = busy_board(168, 1800, 30);
+        let full = d.clone();
+        assert!(serde_json::to_vec(&d.closed).unwrap().len() > 800 * 1024);
+        assert!(length(&d) > MIB);
+
+        let data = fit_snapshot(&mut d, MIB).unwrap();
+
+        assert!(data.len() <= MIB, "{} bytes", data.len());
+        assert!(data.len() > MIB - 4096, "no more is dropped than needed");
+        let read: Dashboard = serde_json::from_str(&data).unwrap();
+        assert_eq!(read.prs, full.prs);
+        assert_eq!(read.people, full.people);
+        assert!(!read.closed.is_empty() && read.closed.len() < full.closed.len());
+        assert_newest_kept(&full, &read);
+    }
+
+    #[test]
+    fn old_closed_history_goes_before_open_pr_details() {
+        let mut d = busy_board(168, 1800, 30);
+        with_evidence(&mut d);
+        d.prs[0].stack = Some(crate::stacks::Stack {
+            number: 6913,
+            position: 1,
+            size: 7,
+            closed: 0,
+        });
+        let full = d.clone();
+
+        assert!(fit_snapshot(&mut d, MIB).unwrap().len() <= MIB);
+
+        assert_eq!(d.prs, full.prs, "stacks and evidence are kept whole");
+        assert_newest_kept(&full, &d);
+        assert!(d.closed_since.unwrap() < d.generated_at - TimeDelta::days(14));
+    }
+
+    #[test]
+    fn recent_closures_outlast_review_evidence() {
+        let mut d = busy_board(10, 100, 13);
+        with_evidence(&mut d);
+        let full = d.clone();
+
+        let limit = length(&d) - 5;
+        assert!(fit_snapshot(&mut d, limit).unwrap().len() <= limit);
+        assert_eq!(d.closed, full.closed);
+        assert_eq!(d.closed_since, full.closed_since);
+        assert_ne!(d.prs[0].review_evidence, full.prs[0].review_evidence);
+
+        // Too little room even without the optional details: the oldest
+        // recent closures go last.
+        let mut bare = full.clone();
+        bare.prs[0].review_evidence = None;
+        let limit = length(&bare) - 5_000;
+        assert!(fit_snapshot(&mut d, limit).unwrap().len() <= limit);
+        assert!(d.prs[0].review_evidence.is_none());
+        assert_eq!(d.prs, bare.prs);
+        assert_newest_kept(&bare, &d);
+    }
+
+    #[test]
+    fn a_snapshot_exactly_at_the_limit_is_untouched_and_one_byte_over_sheds_the_oldest() {
+        let mut d = busy_board(10, 100, 30);
+        let full = d.clone();
+        let before = serde_json::to_string(&d).unwrap();
+        assert_eq!(fit_snapshot(&mut d, before.len()).unwrap(), before);
+        assert_eq!(d, full);
+
+        assert!(fit_snapshot(&mut d, before.len() - 1).unwrap().len() < before.len());
+        assert_eq!(d.closed.len(), 99);
+        assert_newest_kept(&full, &d);
+    }
+
+    #[test]
+    fn a_limit_below_the_open_prs_empties_the_history_and_keeps_every_open_pr() {
+        let mut d = busy_board(10, 100, 30);
+        let full = d.clone();
+
+        let data = fit_snapshot(&mut d, 1).unwrap();
+
+        let read: Dashboard = serde_json::from_str(&data).unwrap();
+        assert!(read.closed.is_empty());
+        assert_eq!(read.prs, full.prs);
+        // The newest dropped closure is a second before the run.
+        assert_eq!(read.closed_since, Some(full.generated_at));
+
+        // Nothing left to drop: an empty history is left as it is.
+        assert_eq!(fit_snapshot(&mut d, 1).unwrap(), data);
+    }
+
+    /// A one-time year's backfill is imported into the service from its file,
+    /// never posted, so its closed PRs are all it is for.
+    #[test]
+    fn a_backfill_keeps_its_whole_history() {
+        let mut d = busy_board(10, 100, 365);
+        d.closed_since = Some(d.generated_at - TimeDelta::days(365));
+        let full = d.clone();
+
+        fit_snapshot(&mut d, 1).unwrap();
+
+        assert_eq!(d.closed, full.closed);
+        assert_eq!(d.closed_since, full.closed_since);
     }
 }
