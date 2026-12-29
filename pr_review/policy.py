@@ -803,8 +803,11 @@ def evaluate(policy, pr, admitted_at, nowISO, telemetry_states=None, *, slot_gat
             user, state = review['user'].lower(), review['state'].upper()
             if (review['commit_id'] or '').lower() not in heads:
                 continue
+            # A re-review after a discussion is a review-update on the same head.
+            # Only one that approves stands for a review.
+            kinds = 'phase|update' if state == 'APPROVED' else 'phase'
             if user == 'thepastaclaw' and state in {'APPROVED','COMMENTED'} and re.search(
-                r'(?mi)^<!-- thepastaclaw-review-phase v1 phase=final sha=(' + '|'.join(re.escape(h) for h in sorted(heads))
+                r'(?mi)^<!-- thepastaclaw-review-(?:' + kinds + r') v1 phase=final sha=(' + '|'.join(re.escape(h) for h in sorted(heads))
                     + r')(?:\s+[^<>]*?)?\s*-->', review['body']):
                 pasta.append(review['submitted_at'])
             if user in {'coderabbitai','coderabbitai[bot]'} and state == 'APPROVED':
