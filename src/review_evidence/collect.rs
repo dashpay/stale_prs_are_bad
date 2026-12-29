@@ -366,32 +366,40 @@ pub fn fit_snapshot(board: &mut Dashboard, limit: usize) -> Result<String> {
 /// snapshot fit, and move `closed_since` past them: the shorter list must not
 /// claim a window it no longer covers.
 fn drop_oldest_closed(board: &mut Dashboard, limit: usize, before: DateTime<Utc>) -> Result<()> {
-    loop {
-        let mut excess = serde_json::to_vec(&board)?.len().saturating_sub(limit);
-        if excess == 0 {
-            return Ok(());
-        }
-        let mut oldest: Vec<_> = board
-            .closed
-            .iter()
-            .filter(|c| c.closed_at < before)
-            .collect();
-        oldest.sort_by_key(|c| c.closed_at);
-        let mut cut = None;
-        for c in oldest {
-            cut = Some(c.closed_at);
-            excess = excess.saturating_sub(serde_json::to_vec(c)?.len() + 1);
-            if excess == 0 {
-                break;
-            }
-        }
-        let Some(cut) = cut else {
-            return Ok(());
-        };
-        board.closed.retain(|c| c.closed_at > cut);
-        // GitHub's times are whole seconds, so nothing closed lies between.
-        board.closed_since = Some((cut + TimeDelta::seconds(1)).min(board.generated_at));
+    let size = serde_json::to_vec(&board)?.len();
+    if size <= limit {
+        return Ok(());
     }
+    // The field's bytes in the snapshot; an absent one takes none.
+    let field = |since: Option<DateTime<Utc>>| -> Result<usize> {
+        Ok(match since {
+            Some(at) => r#","closed_since":"#.len() + serde_json::to_vec(&at)?.len(),
+            None => 0,
+        })
+    };
+    let had = field(board.closed_since)?;
+    let mut oldest: Vec<_> = board
+        .closed
+        .iter()
+        .filter(|c| c.closed_at < before)
+        .collect();
+    oldest.sort_by_key(|c| c.closed_at);
+    let mut freed = 0;
+    let mut cut = None;
+    for c in oldest {
+        freed += serde_json::to_vec(c)?.len() + 1;
+        // GitHub's times are whole seconds, so nothing closed lies between.
+        let since = (c.closed_at + TimeDelta::seconds(1)).min(board.generated_at);
+        cut = Some((c.closed_at, since));
+        if size + field(Some(since))? <= limit + had + freed {
+            break;
+        }
+    }
+    if let Some((last, since)) = cut {
+        board.closed.retain(|c| c.closed_at > last);
+        board.closed_since = Some(since);
+    }
+    Ok(())
 }
 
 /// Shed the open PRs' optional details until the snapshot fits: review
@@ -868,6 +876,38 @@ mod tests {
         assert!(fit_snapshot(&mut d, before.len() - 1).unwrap().len() < before.len());
         assert_eq!(d.closed.len(), 99);
         assert_newest_kept(&full, &d);
+    }
+
+    /// Moving `closed_since` changes its length: a fraction of a second is
+    /// shed with it, and a list that had none gains the whole field. Either
+    /// counts towards the fit, to the byte.
+    #[test]
+    fn the_change_in_closed_since_counts_towards_the_fit() {
+        let mut full = board();
+        let mut old = full.closed[1].clone();
+        old.closed_at = full.generated_at - TimeDelta::days(9);
+        let mut new = old.clone();
+        new.number += 1;
+        new.key = format!("{}#{}", new.repo, new.number);
+        new.closed_at = full.generated_at - TimeDelta::hours(1);
+        full.closed = vec![old.clone(), new.clone()];
+        let fractional = full.generated_at - TimeDelta::days(30) + TimeDelta::milliseconds(123);
+
+        for since in [Some(fractional), None] {
+            full.closed_since = since;
+            let mut one_row = full.clone();
+            one_row.closed = vec![new.clone()];
+            one_row.closed_since = Some(old.closed_at + TimeDelta::seconds(1));
+            let limit = length(&one_row);
+
+            let mut d = full.clone();
+            assert_eq!(fit_snapshot(&mut d, limit).unwrap().len(), limit);
+            assert_eq!(d, one_row, "from {since:?}");
+
+            let mut d = full.clone();
+            assert!(fit_snapshot(&mut d, limit - 1).unwrap().len() < limit);
+            assert!(d.closed.is_empty(), "from {since:?}");
+        }
     }
 
     #[test]
