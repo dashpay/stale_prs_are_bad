@@ -364,7 +364,8 @@ pub fn fit_snapshot(board: &mut Dashboard, limit: usize) -> Result<String> {
 
 /// Drop the oldest of the PRs closed before `before`, as few as make the
 /// snapshot fit, and move `closed_since` past them: the shorter list must not
-/// claim a window it no longer covers.
+/// claim a window it no longer covers. PRs closed in the same second go
+/// together, so the list stays exactly those closed since `closed_since`.
 fn drop_oldest_closed(board: &mut Dashboard, limit: usize, before: DateTime<Utc>) -> Result<()> {
     let size = serde_json::to_vec(&board)?.len();
     if size <= limit {

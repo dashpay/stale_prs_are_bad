@@ -52,7 +52,7 @@ App with no permissions.
 | `PR_HYGIENE_JOB_WORKFLOW_REF` | `dashpay/stale_prs_are_bad/.github/workflows/pr-hygiene-post.yml@refs/heads/master` | The only code that may hold a posting token (the token's `job_workflow_ref`): the reusable post workflow. Every other job of the caller — the Pages deploy, which also holds `id-token: write`, included — carries the caller's ref here and is refused. |
 | `PR_HYGIENE_VERDICT_REPOS` | the five governed repositories, `424232911=dashpay/platform,…` | The repositories whose PR Hygiene runs may push verdicts, as `id=owner/name`, comma-separated. A token's `repository_id` picks the entry and its `repository` must be that name. |
 | `PR_HYGIENE_VERDICT_JOB_WORKFLOW_REF` | `dashpay/stale_prs_are_bad/.github/workflows/pr-review-reusable.yml@refs/heads/master` | The only code that may push verdicts (the token's `job_workflow_ref`): the reusable PR Hygiene workflow at master. A caller pinned to a SHA is refused. |
-| `PR_HYGIENE_BODY_LIMIT` | `1048576` | Largest snapshot accepted, in bytes. Five repositories with 139 open PRs measured 109 KB. The analyzer trims its snapshot to the same variable: closed PRs older than 14 days first (moving `closed_since` forward), then review evidence, stacks, and recent closed PRs; never open PRs. A proxy in front of the service needs a body limit at least this large. |
+| `PR_HYGIENE_BODY_LIMIT` | `1048576` | Largest snapshot accepted, in bytes. Five repositories with 139 open PRs measured 109 KB. The analyzer trims its snapshot to the same variable: closed PRs older than 14 days first (moving `closed_since` forward), then review evidence, stacks, and recent closed PRs; never open PRs. A proxy in front of the service must not set a lower one ([In front of it](#in-front-of-it)). |
 | `PR_HYGIENE_JOB_TIMEOUT_SECS` | `1800` | How long before the token was minted the snapshot may have been generated: the analyze job's `timeout-minutes` (20) plus the post job's start-up. 60 to 86400. |
 | `PR_HYGIENE_SIGNIN_CLIENT_ID` | — | The sign-in App's **client id** (`Iv23li…`, not its numeric App id). See [sign-in](#sign-in-with-github). |
 | `PR_HYGIENE_SIGNIN_CLIENT_SECRET_FILE` | — | A file holding the sign-in App's client secret, e.g. a mounted secret. Preferred. |
@@ -129,8 +129,9 @@ limit, and nothing else. The reverse proxy that terminates TLS must also:
 - time out slow and idle connections (request headers within about 10 s);
 - cap connections, and rate-limit `/api/v1/*` per client;
 - pass `POST /ingest` and `POST /ingest/verdicts` through unbuffered or
-  with a body limit no larger than the service's, and never log their
-  `Authorization` header;
+  with a body limit equal to the service's (a lower one answers 413 to
+  posts the service would take), and never log their `Authorization`
+  header;
 - never log `Cookie` or `Set-Cookie` headers, nor the query string of
   `/auth/callback` (it carries GitHub's one-time code);
 - rate-limit `/auth/*` and `/api/v1/me*` per client, tighter than the
