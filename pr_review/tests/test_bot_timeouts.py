@@ -24,6 +24,63 @@ def waiting(hours_since_seen=0, **overrides):
 
 
 class BotTimeoutTests(unittest.TestCase):
+    def test_platform_8080_final_update_after_discussion_prevents_a_nudge(self):
+        head = '6e10cdb9a76a9405806ac7830802a41c25314410'
+        seen = '2026-12-29T16:24:42Z'
+        policy, pr = waiting(number=8080, head=head, head_seen_at=seen, comments=[], author='shumkov')
+        policy['required_bots'] = ['thepastaclaw']
+        policy['areas'][0]['owners'] = [pr['author']]
+        pr['permissions'][pr['author']] = 'write'
+        objection = dict(id=6548476503, user='thepastaclaw', state='CHANGES_REQUESTED', commit_id=head,
+                         submitted_at='2026-12-29T17:09:32Z',
+                         body='<!-- thepastaclaw-review v1 -->\n'
+                              f'<!-- thepastaclaw-review-phase v1 phase=final sha={head} policy=ab7f21bd48ccdeb3 -->')
+        reply = dict(id=6548495702, user=pr['author'], state='COMMENTED', commit_id=head,
+                     submitted_at='2026-12-29T17:11:09Z', body='')
+        approval = dict(id=6548528149, user='thepastaclaw', state='APPROVED', commit_id=head,
+                        submitted_at='2026-12-29T17:13:51Z',
+                        body=f'<!-- thepastaclaw-review-update v1 phase=final sha={head} -->\n'
+                             '## Re-review after discussion — commit 6e10cdb9')
+        pr['reviews'] = [objection, reply]
+        self.assertEqual(evaluate(policy, pr, seen, reply['submitted_at'])['state'], 'waiting-author')
+        pr['reviews'].append(approval)
+        after_approval = evaluate(policy, pr, seen, '2026-12-29T17:14:46Z')
+        pr['comments'] = [dict(id=3, user=pr['author'], body='/self-reviewed',
+                               created_at='2026-12-30T02:08:29Z', updated_at='2026-12-30T02:08:29Z')]
+        result = evaluate(policy, pr, seen, '2026-12-30T02:10:18Z')
+        self.assertEqual((result['state'], result['status'], result['nudge'], result['waived']),
+                         ('ready-to-merge', 'success', [], []))
+        self.assertEqual(after_approval['state'], 'waiting-self-review')
+        pr['threads'] = [dict(id=1, author='thepastaclaw', is_resolved=False, created_at=objection['submitted_at'])]
+        self.assertEqual(evaluate(policy, pr, seen, '2026-12-30T02:10:18Z')['state'], 'waiting-author')
+
+    def test_final_update_respects_the_standing_review(self):
+        policy, pr = waiting(9)
+        head = pr['head']
+        update = dict(id=5, user='thepastaclaw', commit_id=head, submitted_at=ago(7),
+                      body=f'<!-- thepastaclaw-review-update v1 phase=final sha={head} -->')
+        objection = dict(update, id=4, state='CHANGES_REQUESTED', submitted_at=ago(8))
+        for prior, state, expected in [
+                ([], 'COMMENTED', 'ready-to-merge'),
+                ([objection], 'COMMENTED', 'waiting-author'),
+                ([dict(objection, state='APPROVED')], 'CHANGES_REQUESTED', 'waiting-author'),
+                ([dict(objection, commit_id='b' * 40)], 'APPROVED', 'ready-to-merge')]:
+            with self.subTest(prior=prior, state=state):
+                reviews = pr['reviews'] + [dict(update, state=state)] + prior
+                result = evaluate(policy, dict(pr, reviews=reviews), NOW, NOW)
+                self.assertEqual((result['state'], result['nudge'], result['waived']), (expected, [], []))
+
+    def test_update_needs_a_final_receipt_on_the_current_diff(self):
+        policy, pr = waiting(9)
+        head, other = pr['head'], 'c' * 40
+        for commit, sha, phase in [(head, head, 'preliminary'), (head, other, 'final'),
+                                   (other, head, 'final'), (other, other, 'final')]:
+            with self.subTest(commit=commit, sha=sha, phase=phase):
+                update = dict(id=5, user='thepastaclaw', state='APPROVED', commit_id=commit, submitted_at=ago(7),
+                              body=f'<!-- thepastaclaw-review-update v1 phase={phase} sha={sha} -->')
+                result = evaluate(policy, dict(pr, reviews=pr['reviews'] + [update]), NOW, NOW)
+                self.assertEqual((result['state'], result['nudge']), ('waiting-bots', ['thepastaclaw']))
+
     def test_platform_5014_status_only_rate_limit_after_pasta_approved(self):
         policy, pr = fixture()
         policy['bot_timeouts'] = {'nudge_after_hours': 6, 'waive_after_hours': 16}
